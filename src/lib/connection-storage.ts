@@ -64,12 +64,15 @@ export interface ConnectionFolder {
 function shouldPersistPasswords(): boolean {
   try {
     const raw = localStorage.getItem('sshClientSettings');
-    if (!raw) return false;
+    if (!raw) return true;
     const parsed = JSON.parse(raw) as { savePasswords?: unknown };
-    // Secrets are persisted only after the user explicitly enables the setting.
-    return parsed.savePasswords === true;
+    // Password saving is the default. Only an explicit opt-out disables
+    // persistence; older installs may not have this setting at all.
+    return parsed.savePasswords !== false;
   } catch {
-    return false;
+    // A malformed settings blob must not silently discard newly entered
+    // credentials. The Security switch can still explicitly disable saving.
+    return true;
   }
 }
 
