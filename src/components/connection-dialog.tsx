@@ -633,49 +633,56 @@ const handleCancelConnectionAttempt = async () => {
   const handleSave = async () => {
     if (!editingConnection?.id) return;
 
-    const secretsForStorage = await encryptConnectionSecrets({
-      password: config.password,
-      passphrase: config.passphrase,
-      privateKeyData: config.privateKeyData,
-      proxyPassword: config.proxyPassword,
-    });
+    try {
+      const secretsForStorage = await encryptConnectionSecrets({
+        password: config.password,
+        passphrase: config.passphrase,
+        privateKeyData: config.privateKeyData,
+        proxyPassword: config.proxyPassword,
+      });
 
-    // Save updated connection to storage
-    ConnectionStorageManager.updateConnection(editingConnection.id, {
-      name: config.name,
-      host: config.host,
-      port: config.port || 22,
-      username: config.username,
-      protocol: config.protocol,
-      authMethod: config.authMethod,
-      password: secretsForStorage.password,
-      privateKeyPath: config.privateKeyPath,
-      privateKeyData: secretsForStorage.privateKeyData,
-      passphrase: secretsForStorage.passphrase,
-      ftpsEnabled: config.ftpsEnabled,
-      proxyType: config.proxyType,
-      proxyHost: config.proxyHost,
-      proxyPort: config.proxyPort,
-      proxyUsername: config.proxyUsername,
-      proxyPassword: secretsForStorage.proxyPassword,
-      compression: config.compression,
-      keepAlive: config.keepAlive,
-      keepAliveInterval: config.keepAliveInterval,
-      serverAliveCountMax: config.serverAliveCountMax,
-      domain: config.domain,
-      rdpResolution: config.rdpResolution,
-      vncColorDepth: config.vncColorDepth,
-    });
+      // Save updated connection to storage
+      ConnectionStorageManager.updateConnection(editingConnection.id, {
+        name: config.name,
+        host: config.host,
+        port: config.port || 22,
+        username: config.username,
+        protocol: config.protocol,
+        authMethod: config.authMethod,
+        password: secretsForStorage.password,
+        privateKeyPath: config.privateKeyPath,
+        privateKeyData: secretsForStorage.privateKeyData,
+        passphrase: secretsForStorage.passphrase,
+        ftpsEnabled: config.ftpsEnabled,
+        proxyType: config.proxyType,
+        proxyHost: config.proxyHost,
+        proxyPort: config.proxyPort,
+        proxyUsername: config.proxyUsername,
+        proxyPassword: secretsForStorage.proxyPassword,
+        compression: config.compression,
+        keepAlive: config.keepAlive,
+        keepAliveInterval: config.keepAliveInterval,
+        serverAliveCountMax: config.serverAliveCountMax,
+        domain: config.domain,
+        rdpResolution: config.rdpResolution,
+        vncColorDepth: config.vncColorDepth,
+      });
 
-    // Notify parent to update tab display info (e.g. tab title)
-    // May also trigger a connection attempt if there's no open tab
-    await onSave?.({
-      ...config,
-      id: editingConnection.id,
-    });
+      // Notify parent to update tab display info (e.g. tab title)
+      // May also trigger a connection attempt if there's no open tab
+      await onSave?.({
+        ...config,
+        id: editingConnection.id,
+      });
 
-    onOpenChange(false);
-    resetConnectionState();
+      onOpenChange(false);
+      resetConnectionState();
+    } catch (error) {
+      console.error('[Credential] Failed to save connection credentials:', error);
+      toast.error(t('connectionDialog.toast.credentialSaveFailed'), {
+        description: error instanceof Error ? error.message : String(error),
+      });
+    }
   };
 
   const updateConfig = (updates: Partial<ConnectionConfig>) => {

@@ -2,21 +2,23 @@
  * Credential encryption helpers backed by Tauri AES-256-GCM commands.
  *
  * The outer `enc:v1:` marker remains stable for storage compatibility. New
- * backend payloads start with `v2:` and use an OS-keychain-backed master key.
- * Legacy payloads are decrypted and re-sealed the next time a profile is saved.
+ * backend payloads start with `v2:` and use a platform master key. macOS
+ * persists that key in the app data directory; other platforms use the OS
+ * keychain. Legacy payloads are decrypted and re-sealed the next time a
+ * profile is saved.
  */
 
 import { invoke } from '@tauri-apps/api/core';
 
 const ENC_PREFIX = 'enc:v1:';
-const KEYCHAIN_PAYLOAD_PREFIX = 'v2:';
+const V2_PAYLOAD_PREFIX = 'v2:';
 
 export function isEncryptedSecret(value: string | undefined | null): boolean {
   return typeof value === 'string' && value.startsWith(ENC_PREFIX);
 }
 
 export function isKeychainEncryptedSecret(value: string | undefined | null): boolean {
-  return typeof value === 'string' && value.startsWith(`${ENC_PREFIX}${KEYCHAIN_PAYLOAD_PREFIX}`);
+  return typeof value === 'string' && value.startsWith(`${ENC_PREFIX}${V2_PAYLOAD_PREFIX}`);
 }
 
 export async function encryptSecret(value: string): Promise<string> {
@@ -24,7 +26,7 @@ export async function encryptSecret(value: string): Promise<string> {
   if (isKeychainEncryptedSecret(value)) return value;
 
   // Legacy encrypted values must be opened with the historical file key and
-  // immediately re-sealed with the OS-keychain-backed key. This makes migration
+  // immediately re-sealed with the current platform master key. This makes migration
   // incremental and avoids a destructive one-shot conversion at startup.
   const plaintext = isEncryptedSecret(value) ? await decryptSecret(value) : value;
   const cipher = await invoke<string>('secrets_encrypt', { plaintext });

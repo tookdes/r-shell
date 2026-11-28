@@ -93,7 +93,7 @@ export function SettingsModal({ open, onOpenChange, onAppearanceChange, onCheckF
     
     // Security settings
     hostKeyVerification: true,
-    savePasswords: false,
+    savePasswords: true,
     autoLockTimeout: 30,
     
     // Interface settings
@@ -255,7 +255,7 @@ export function SettingsModal({ open, onOpenChange, onAppearanceChange, onCheckF
         keepAliveInterval: 60,
         autoReconnect: true,
         hostKeyVerification: true,
-        savePasswords: false,
+        savePasswords: true,
         autoLockTimeout: 30,
         theme: 'dark',
         showConnectionManager: true,

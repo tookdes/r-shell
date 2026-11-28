@@ -1,16 +1,20 @@
 //! AES-256-GCM encryption for credentials stored by the frontend.
 //!
-//! New writes use a random app master key stored in the OS keychain and the
-//! versioned payload `v2:<nonce-b64>:<ciphertext-b64>`. Legacy payloads remain
-//! readable with the historical `{data_dir}/r-shell/.secrets_key` so existing
-//! saved credentials are not lost during migration.
+//! New writes use a random app master key and the versioned payload
+//! `v2:<nonce-b64>:<ciphertext-b64>`. On macOS the master key is file-backed
+//! under the app data directory so ad-hoc/re-signed app bundles do not lose
+//! access to saved credentials; other platforms keep using the OS keychain.
+//! Legacy payloads remain readable with the historical
+//! `{data_dir}/r-shell/.secrets_key` so existing saved credentials are not
+//! lost during migration.
 
 use aes_gcm::aead::{Aead, KeyInit};
 use aes_gcm::{Aes256Gcm, Nonce};
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine as _;
-use std::fs;
-use std::path::PathBuf;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 const NONCE_LEN: usize = 12;
@@ -18,6 +22,7 @@ const KEY_LEN: usize = 32;
 const V2_PREFIX: &str = "v2:";
 const MASTER_KEY_SERVICE: &str = "com.aiden.r-shell.dataprotection";
 const MASTER_KEY_USER: &str = "connection-secrets";
+const FILE_MASTER_KEY_NAME: &str = ".master_key";
 
 static MASTER_KEY_CACHE: Mutex<Option<[u8; KEY_LEN]>> = Mutex::new(None);
 
@@ -32,8 +37,178 @@ fn legacy_key_path() -> PathBuf {
     data_dir().join(".secrets_key")
 }
 
+fn file_master_key_path() -> PathBuf {
+    data_dir().join(FILE_MASTER_KEY_NAME)
+}
+
+fn decode_file_master_key(bytes: &[u8], path: &Path) -> Result<[u8; KEY_LEN], String> {
+    if bytes.len() != KEY_LEN {
+        return Err(format!(
+            "file-backed master key at {} has wrong length",
+            path.display()
+        ));
+    }
+    let mut key = [0u8; KEY_LEN];
+    key.copy_from_slice(bytes);
+    Ok(key)
+}
+
+fn read_file_master_key(path: &Path) -> Result<Option<[u8; KEY_LEN]>, String> {
+    match fs::read(path) {
+        Ok(bytes) => decode_file_master_key(&bytes, path).map(Some),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!(
+            "failed to read file-backed master key at {}: {e}",
+            path.display()
+        )),
+    }
+}
+
+fn persist_file_master_key(path: &Path, key: &[u8; KEY_LEN]) -> Result<[u8; KEY_LEN], String> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| {
+            format!(
+                "failed to create master key directory {}: {e}",
+                parent.display()
+            )
+        })?;
+    }
+
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+
+    match options.open(path) {
+        Ok(mut file) => {
+            file.write_all(key).map_err(|e| {
+                format!(
+                    "failed to write file-backed master key at {}: {e}",
+                    path.display()
+                )
+            })?;
+            file.sync_all().map_err(|e| {
+                format!(
+                    "failed to sync file-backed master key at {}: {e}",
+                    path.display()
+                )
+            })?;
+            Ok(*key)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => read_file_master_key(path)?
+            .ok_or_else(|| {
+                format!(
+                    "file-backed master key disappeared while creating {}",
+                    path.display()
+                )
+            }),
+        Err(e) => Err(format!(
+            "failed to create file-backed master key at {}: {e}",
+            path.display()
+        )),
+    }
+}
+
+fn load_or_create_file_master_key(
+    path: &Path,
+    seed: Option<[u8; KEY_LEN]>,
+) -> Result<[u8; KEY_LEN], String> {
+    if let Some(key) = read_file_master_key(path)? {
+        return Ok(key);
+    }
+
+    let key = match seed {
+        Some(key) => key,
+        None => {
+            let mut key = [0u8; KEY_LEN];
+            random_fill(&mut key)?;
+            key
+        }
+    };
+    persist_file_master_key(path, &key)
+}
+
 fn random_fill(buf: &mut [u8]) -> Result<(), String> {
     getrandom::fill(buf).map_err(|e| format!("rng failed: {e}"))
+}
+
+fn decode_keychain_master_key(stored: &str) -> Result<[u8; KEY_LEN], String> {
+    let decoded = BASE64
+        .decode(stored.trim())
+        .map_err(|e| format!("stored master key is corrupt: {e}"))?;
+    if decoded.len() != KEY_LEN {
+        return Err("stored master key has wrong length".into());
+    }
+    let mut key = [0u8; KEY_LEN];
+    key.copy_from_slice(&decoded);
+    Ok(key)
+}
+
+fn read_keychain_master_key() -> Result<Option<[u8; KEY_LEN]>, String> {
+    let entry = keyring::Entry::new(MASTER_KEY_SERVICE, MASTER_KEY_USER)
+        .map_err(|e| format!("failed to open OS keychain entry: {e}"))?;
+    match entry.get_password() {
+        Ok(stored) => decode_keychain_master_key(&stored).map(Some),
+        Err(keyring::Error::NoEntry) => Ok(None),
+        Err(e) => Err(format!("failed to read master key from OS keychain: {e}")),
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn load_or_create_keychain_master_key() -> Result<[u8; KEY_LEN], String> {
+    if let Some(key) = read_keychain_master_key()? {
+        return Ok(key);
+    }
+
+    let entry = keyring::Entry::new(MASTER_KEY_SERVICE, MASTER_KEY_USER)
+        .map_err(|e| format!("failed to open OS keychain entry: {e}"))?;
+    let mut key = [0u8; KEY_LEN];
+    random_fill(&mut key)?;
+    entry
+        .set_password(&BASE64.encode(key))
+        .map_err(|e| format!("failed to store master key in OS keychain: {e}"))?;
+    Ok(key)
+}
+
+#[cfg(target_os = "macos")]
+fn load_platform_master_key() -> Result<[u8; KEY_LEN], String> {
+    let path = file_master_key_path();
+    if let Some(key) = read_file_master_key(&path)? {
+        return Ok(key);
+    }
+
+    // Preserve existing v2 ciphertext when an older build successfully stored
+    // its master key in Keychain. Keychain access is best-effort only: ad-hoc
+    // or changed signatures can make the old entry unreadable, which is the
+    // failure mode this file-backed store is intended to eliminate.
+    let seed = match read_keychain_master_key() {
+        Ok(Some(key)) => {
+            tracing::info!(
+                "Migrating macOS credential master key from Keychain to {}",
+                path.display()
+            );
+            Some(key)
+        }
+        Ok(None) => None,
+        Err(error) => {
+            tracing::warn!(
+                "Unable to read legacy macOS Keychain master key: {}; creating a file-backed key at {}",
+                error,
+                path.display()
+            );
+            None
+        }
+    };
+
+    load_or_create_file_master_key(&path, seed)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn load_platform_master_key() -> Result<[u8; KEY_LEN], String> {
+    load_or_create_keychain_master_key()
 }
 
 fn master_key() -> Result<[u8; KEY_LEN], String> {
@@ -44,32 +219,7 @@ fn master_key() -> Result<[u8; KEY_LEN], String> {
         return Ok(key);
     }
 
-    let entry = keyring::Entry::new(MASTER_KEY_SERVICE, MASTER_KEY_USER)
-        .map_err(|e| format!("failed to open OS keychain entry: {e}"))?;
-
-    let key = match entry.get_password() {
-        Ok(stored) => {
-            let decoded = BASE64
-                .decode(stored.trim())
-                .map_err(|e| format!("stored master key is corrupt: {e}"))?;
-            if decoded.len() != KEY_LEN {
-                return Err("stored master key has wrong length".into());
-            }
-            let mut key = [0u8; KEY_LEN];
-            key.copy_from_slice(&decoded);
-            key
-        }
-        Err(keyring::Error::NoEntry) => {
-            let mut key = [0u8; KEY_LEN];
-            random_fill(&mut key)?;
-            entry
-                .set_password(&BASE64.encode(key))
-                .map_err(|e| format!("failed to store master key in OS keychain: {e}"))?;
-            key
-        }
-        Err(e) => return Err(format!("failed to read master key from OS keychain: {e}")),
-    };
-
+    let key = load_platform_master_key()?;
     *MASTER_KEY_CACHE
         .lock()
         .map_err(|e| format!("key cache lock poisoned: {e}"))? = Some(key);
@@ -174,6 +324,36 @@ pub fn looks_encrypted(value: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn file_master_key_round_trip_is_stable() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("master.key");
+        let first = load_or_create_file_master_key(&path, None).unwrap();
+        let second = load_or_create_file_master_key(&path, None).unwrap();
+        assert_eq!(first, second);
+        assert_eq!(fs::read(path).unwrap().len(), KEY_LEN);
+    }
+
+    #[test]
+    fn file_master_key_can_seed_keychain_migration() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("master.key");
+        let seed = [23u8; KEY_LEN];
+        assert_eq!(
+            load_or_create_file_master_key(&path, Some(seed)).unwrap(),
+            seed
+        );
+        assert_eq!(read_file_master_key(&path).unwrap(), Some(seed));
+    }
+
+    #[test]
+    fn file_master_key_rejects_wrong_length() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("master.key");
+        fs::write(&path, [1u8; KEY_LEN - 1]).unwrap();
+        assert!(read_file_master_key(&path).is_err());
+    }
 
     #[test]
     fn v2_round_trip_is_versioned() {
