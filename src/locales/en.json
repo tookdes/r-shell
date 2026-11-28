@@ -231,6 +231,7 @@
       "loadedProfile": "Loaded profile: {{name}}",
       "profileDeleted": "Profile deleted",
       "failedToSaveProfile": "Failed to save profile",
+      "credentialSaveFailed": "Failed to save connection credentials",
       "connectionCancelled": "Connection cancelled",
       "connectionFailed": "Connection Failed",
       "connectionFailedDesc": "Unable to connect to the server. Please check your credentials and try again.",
