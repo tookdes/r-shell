@@ -64,10 +64,7 @@ fn read_file_master_key(path: &Path) -> Result<Option<[u8; KEY_LEN]>, String> {
     }
 }
 
-fn persist_file_master_key(
-    path: &Path,
-    key: &[u8; KEY_LEN],
-) -> Result<[u8; KEY_LEN], String> {
+fn persist_file_master_key(path: &Path, key: &[u8; KEY_LEN]) -> Result<[u8; KEY_LEN], String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| {
             format!(
@@ -101,14 +98,13 @@ fn persist_file_master_key(
             })?;
             Ok(*key)
         }
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-            read_file_master_key(path)?.ok_or_else(|| {
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => read_file_master_key(path)?
+            .ok_or_else(|| {
                 format!(
                     "file-backed master key disappeared while creating {}",
                     path.display()
                 )
-            })
-        }
+            }),
         Err(e) => Err(format!(
             "failed to create file-backed master key at {}: {e}",
             path.display()
