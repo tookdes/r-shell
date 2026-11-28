@@ -5,6 +5,43 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.8.0] - 2026-11-28
+
+### 🔖 R-Shell 2.8 — Stability, ZMODEM & macOS Credentials
+
+This release consolidates the post-2.7 work around terminal reliability, ZMODEM transfers, authenticated local bridge access, safer connection handling, and stable encrypted credential persistence on macOS.
+
+### New Features 🎉
+
+- feat(terminal): add ZMODEM sz and rz transfers by tooktang
+- feat(terminal): add Close All Tabs + unify dark-mode borders and search input icons by @sunxiaobin89 in #84
+- feat(i18n): localize hardcoded strings across components by @sunxiaobin89 in #83
+- feat: absorb upstream 2.9.2 reliability improvements by @tookdes
+
+### Bug Fixes 🐛
+
+- fix: persist saved passwords reliably on macOS by @tookdes in #15
+- fix(macos): harden connection opening and packaged app identity by @tookdes
+- fix: stabilize large ZMODEM uploads by @tookdes
+- fix: allow repeated ZMODEM sz transfers by @tookdes
+- fix: allow confirmed changed host keys by @tookdes in #6
+- fix(security): authenticate local WebSocket bridge by @tookdes
+- fix(installer): never wipe app data on upgrade and auto-backup connections by tooktang
+- fix(ssh): disable time-based rekey that drops idle LAN sessions by tooktang
+- fix(connections): duplicate keeps advanced and protocol-specific fields by @sunxiaobin89 in #92
+- fix(terminal): reconnect existing SSH tab via RECONNECT_TAB by @sunxiaobin89 in #90
+
+### Other Changes
+
+- ci(release): build Linux artifacts on Ubuntu 22.04 by @tookdes
+- chore(linux): bump Tauri CLI to 2.12.0 by @tookdes
+
+### Contributors
+
+Thanks to @tookdes, tooktang, @sunxiaobin89, and @GOODBOY008 for contributions included since the 2.7.0 version bump.
+
+**Full Changelog**: https://github.com/tookdes/r-shell/compare/8f59e7a1942874a40c7a07b8384dee1a4fc15433...v2.8.0
+
 ## [2.7.0] - 2026-08-08
 
 ### 🖥️ R-Shell 2.7 — Terminal-Integrated File Browser & Connections
