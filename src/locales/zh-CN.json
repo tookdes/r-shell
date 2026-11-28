@@ -231,6 +231,7 @@
       "loadedProfile": "已加载配置文件：{{name}}",
       "profileDeleted": "配置文件已删除",
       "failedToSaveProfile": "保存配置文件失败",
+      "credentialSaveFailed": "保存连接凭据失败",
       "connectionCancelled": "连接已取消",
       "connectionFailed": "连接失败",
       "connectionFailedDesc": "无法连接到服务器，请检查您的凭据并重试。",
