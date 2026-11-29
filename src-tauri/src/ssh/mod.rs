@@ -1,3 +1,5 @@
+pub(crate) mod remote_shell;
+
 use anyhow::Result;
 use russh::*;
 use russh_keys::*;
