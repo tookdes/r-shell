@@ -35,6 +35,6 @@ mod tests {
         assert!(command.contains("\\0134"));
         assert!(command.contains("\\0041"));
         assert!(command.contains("\\0012"));
-        assert!(command.contains("\\0347"));
+        assert!(command.contains("\\0351"));
     }
 }
