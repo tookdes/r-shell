@@ -599,11 +599,66 @@ fn ensure_safe_remote_path(path: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Escape a path for use inside a POSIX single-quoted shell argument.
-/// Single quotes cannot appear inside a single-quoted string, so we end the
-/// quote, emit the escaped quote, and reopen the quote: `'` → `'\''`.
-fn shell_escape_single_quoted(path: &str) -> String {
-    path.replace('\'', "'\\''")
+fn exact_remote_path_command(operation: &str, path: &str) -> String {
+    crate::ssh::remote_shell::sh_with_args(&format!(r#"{operation} -- "$1""#), &[path])
+}
+
+fn exact_remote_file_command(operation: &str, source_path: &str, dest_path: &str) -> String {
+    crate::ssh::remote_shell::sh_with_args(
+        &format!(
+            r#"if [ -d "$2" ]; then printf "Destination is an existing directory: %s\\n" "$2" >&2; exit 1; fi; exec {operation} -- "$1" "$2""#
+        ),
+        &[source_path, dest_path],
+    )
+}
+
+fn remote_file_size_command(path: &str) -> String {
+    crate::ssh::remote_shell::sh_with_args(
+        r#"stat -c %s -- "$1" 2>/dev/null || stat -f %z -- "$1""#,
+        &[path],
+    )
+}
+
+fn remote_base64_command(path: &str) -> String {
+    crate::ssh::remote_shell::sh_with_args(
+        r#"base64 -w0 -- "$1" 2>/dev/null || base64 -- "$1" | tr -d "\\n""#,
+        &[path],
+    )
+}
+
+fn log_sizes_command(paths: &[&str]) -> String {
+    crate::ssh::remote_shell::sh_with_args(r#"du -h -- "$@" 2>/dev/null"#, paths)
+}
+
+fn read_log_command(source_type: &str, path: &str, lines: u32) -> String {
+    let script = match source_type {
+        "journal" => format!(r#"journalctl -u "$1" -n {lines} --no-pager 2>/dev/null"#),
+        "docker" => format!(r#"docker logs --tail {lines} "$1" 2>&1"#),
+        _ => format!(r#"tail -n {lines} -- "$1" 2>/dev/null"#),
+    };
+    crate::ssh::remote_shell::sh_with_args(&script, &[path])
+}
+
+fn search_log_command(
+    source_type: &str,
+    path: &str,
+    pattern: &str,
+    is_regex: bool,
+    limit: u32,
+) -> String {
+    let grep = if is_regex {
+        "grep -nE -i"
+    } else {
+        "grep -nF -i"
+    };
+    let script = match source_type {
+        "journal" => format!(
+            r#"journalctl -u "$1" --no-pager 2>/dev/null | {grep} -- "$2" | tail -n {limit}"#
+        ),
+        "docker" => format!(r#"docker logs "$1" 2>&1 | {grep} -- "$2" | tail -n {limit}"#),
+        _ => format!(r#"{grep} -- "$2" "$1" 2>/dev/null | tail -n {limit}"#),
+    };
+    crate::ssh::remote_shell::sh_with_args(&script, &[path, pattern])
 }
 
 #[tauri::command]
@@ -619,7 +674,7 @@ pub async fn create_directory(
         .ok_or("Connection not found")?;
 
     let client = connection.read().await;
-    let command = format!("mkdir -p '{}'", shell_escape_single_quoted(&path));
+    let command = exact_remote_path_command("mkdir -p", &path);
 
     match client.execute_command(&command).await {
         Ok(_) => Ok(true),
@@ -642,9 +697,9 @@ pub async fn delete_file(
 
     let client = connection.read().await;
     let command = if is_directory {
-        format!("rm -rf '{}'", shell_escape_single_quoted(&path))
+        exact_remote_path_command("rm -rf", &path)
     } else {
-        format!("rm -f '{}'", shell_escape_single_quoted(&path))
+        exact_remote_path_command("rm -f", &path)
     };
 
     match client.execute_command(&command).await {
@@ -668,11 +723,7 @@ pub async fn rename_file(
         .ok_or("Connection not found")?;
 
     let client = connection.read().await;
-    let command = format!(
-        "mv '{}' '{}'",
-        shell_escape_single_quoted(&old_path),
-        shell_escape_single_quoted(&new_path)
-    );
+    let command = exact_remote_file_command("mv", &old_path, &new_path);
 
     match client.execute_command(&command).await {
         Ok(_) => Ok(true),
@@ -716,7 +767,7 @@ pub async fn read_file_content(
         .ok_or("Connection not found")?;
 
     let client = connection.read().await;
-    let command = format!("cat '{}'", shell_escape_single_quoted(&path));
+    let command = exact_remote_path_command("cat", &path);
 
     match client.execute_command(&command).await {
         Ok(output) => Ok(output),
@@ -748,11 +799,7 @@ pub async fn read_remote_file_base64(
     let client = connection.read().await;
 
     // Refuse very large files to avoid memory / performance issues
-    let escaped_path = shell_escape_single_quoted(&path);
-    let size_cmd = format!(
-        "stat -c '%s' '{}' 2>/dev/null || stat -f '%z' '{}'",
-        escaped_path, escaped_path
-    );
+    let size_cmd = remote_file_size_command(&path);
     let size_str = client
         .execute_command(&size_cmd)
         .await
@@ -770,10 +817,7 @@ pub async fn read_remote_file_base64(
     // Read raw bytes via `cat` then base64-encode on the remote side.
     // `base64 -w0` (GNU) disables line wrapping; on macOS `base64` wraps by default,
     // so we pipe through `tr -d '\n'` as a portable fallback.
-    let b64_cmd = format!(
-        "base64 -w0 '{}' 2>/dev/null || base64 '{}' | tr -d '\\n'",
-        escaped_path, escaped_path
-    );
+    let b64_cmd = remote_base64_command(&path);
     let b64_data = client
         .execute_command(&b64_cmd)
         .await
@@ -816,11 +860,7 @@ pub async fn copy_file(
         .ok_or("Connection not found")?;
 
     let client = connection.read().await;
-    let command = format!(
-        "cp -r '{}' '{}'",
-        shell_escape_single_quoted(&source_path),
-        shell_escape_single_quoted(&dest_path)
-    );
+    let command = exact_remote_file_command("cp -R", &source_path, &dest_path);
 
     match client.execute_command(&command).await {
         Ok(_) => Ok(true),
@@ -959,7 +999,7 @@ pub async fn tail_log(
     let client = connection.read().await;
 
     let line_count = lines.unwrap_or(50);
-    let command = format!("tail -n {} '{}'", line_count, log_path);
+    let command = read_log_command("file", &log_path, line_count);
 
     match client.execute_command(&command).await {
         Ok(output) => Ok(CommandResponse {
@@ -1094,14 +1134,14 @@ pub async fn discover_log_sources(
 
     // Get file sizes using du -h
     if !sources.is_empty() {
-        let file_paths: Vec<String> = sources
+        let file_paths: Vec<&str> = sources
             .iter()
             .filter(|s| s.source_type == "file")
-            .map(|s| format!("'{}'", s.path))
+            .map(|s| s.path.as_str())
             .collect();
 
         if !file_paths.is_empty() {
-            let size_cmd = format!("du -h {} 2>/dev/null", file_paths.join(" "));
+            let size_cmd = log_sizes_command(&file_paths);
             if let Ok(output) = client.execute_command(&size_cmd).await {
                 for line in output.lines() {
                     let parts: Vec<&str> = line.trim().split('\t').collect();
@@ -1197,14 +1237,7 @@ pub async fn read_log(
 
     let line_count = lines.unwrap_or(200);
 
-    let cmd = match source_type.as_str() {
-        "journal" => format!(
-            "journalctl -u '{}' -n {} --no-pager 2>/dev/null",
-            path, line_count
-        ),
-        "docker" => format!("docker logs --tail {} '{}' 2>&1", line_count, path),
-        _ => format!("tail -n {} '{}' 2>/dev/null", line_count, path),
-    };
+    let cmd = read_log_command(&source_type, &path, line_count);
 
     match client.execute_command(&cmd).await {
         Ok(output) => Ok(CommandResponse {
@@ -1237,27 +1270,13 @@ pub async fn search_log(
     let client = connection.read().await;
 
     let limit = max_results.unwrap_or(500);
-    let escaped = pattern.replace('\'', "'\\''");
-    let grep_flag = if is_regex.unwrap_or(false) {
-        "-nE"
-    } else {
-        "-nF"
-    };
-
-    let cmd = match source_type.as_str() {
-        "journal" => format!(
-            "journalctl -u '{}' --no-pager 2>/dev/null | grep {} -i '{}' | tail -n {}",
-            path, grep_flag, escaped, limit
-        ),
-        "docker" => format!(
-            "docker logs '{}' 2>&1 | grep {} -i '{}' | tail -n {}",
-            path, grep_flag, escaped, limit
-        ),
-        _ => format!(
-            "grep {} -i '{}' '{}' 2>/dev/null | tail -n {}",
-            grep_flag, escaped, path, limit
-        ),
-    };
+    let cmd = search_log_command(
+        &source_type,
+        &path,
+        &pattern,
+        is_regex.unwrap_or(false),
+        limit,
+    );
 
     match client.execute_command(&cmd).await {
         Ok(output) => Ok(CommandResponse {

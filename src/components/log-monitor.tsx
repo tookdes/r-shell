@@ -862,7 +862,10 @@ export function LogMonitor({
               placeholder={t('logMonitor.customPathPlaceholder')}
               value={customPath}
               onChange={(e) => setCustomPath(e.target.value)}
-              onKeyDown={(e) => e.key === "Enter" && handleAddCustomPath()}
+              onKeyDown={(e) => {
+                if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                if (e.key === "Enter") handleAddCustomPath();
+              }}
               className="h-7 text-xs flex-1"
               autoFocus
             />
