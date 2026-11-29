@@ -19,7 +19,12 @@ fn invoke_handler_acl_manifest_and_main_capability_stay_in_sync() {
 
     let mut commands = Vec::new();
     for line in handler.lines() {
-        let line = line.split("//").next().unwrap_or("").trim().trim_end_matches(',');
+        let line = line
+            .split("//")
+            .next()
+            .unwrap_or("")
+            .trim()
+            .trim_end_matches(',');
         if line.is_empty() {
             continue;
         }
