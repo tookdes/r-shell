@@ -14,14 +14,11 @@ export interface WebSocketEndpoint {
  */
 export async function getWebSocketUrl(): Promise<string> {
   const { port, token } = await invoke<WebSocketEndpoint>('get_websocket_endpoint');
-  if (
-    !Number.isInteger(port) ||
-    port < 1 ||
-    port > 65535 ||
-    typeof token !== 'string' ||
-    !token.trim()
-  ) {
-    throw new Error('Invalid WebSocket bridge endpoint');
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new Error('Invalid WebSocket bridge port');
+  }
+  if (typeof token !== 'string' || !token.trim()) {
+    throw new Error('WebSocket bridge token unavailable');
   }
   return `ws://127.0.0.1:${port}/?token=${encodeURIComponent(token)}`;
 }
