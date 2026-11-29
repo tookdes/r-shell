@@ -6,7 +6,7 @@ use std::fmt::Write;
 pub(crate) fn sh_with_args(script: &str, args: &[&str]) -> String {
     debug_assert!(!script.contains(['\'', '\n', '!']));
     let mut command = format!(
-        r#"sh -c 'for arg; do arg=$(printf "%b." "$arg"); shift; set -- "$@" "${arg%.}"; done; {script}' sh"#
+        r#"sh -c 'for arg; do arg=$(printf "%b." "$arg"); shift; set -- "$@" "${{arg%.}}"; done; {script}' sh"#
     );
     for arg in args {
         command.push_str(" '");
