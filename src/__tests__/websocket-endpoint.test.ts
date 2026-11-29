@@ -35,4 +35,10 @@ describe('getWebSocketUrl', () => {
 
     await expect(getWebSocketUrl()).rejects.toThrow('Invalid WebSocket bridge port');
   });
+
+  it.each([['   '], [null], [123]])('rejects an invalid authentication token: %j', async (token) => {
+    invoke.mockResolvedValue({ port: 9001, token });
+
+    await expect(getWebSocketUrl()).rejects.toThrow('WebSocket bridge token unavailable');
+  });
 });
