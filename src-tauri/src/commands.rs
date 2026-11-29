@@ -646,7 +646,11 @@ fn search_log_command(
     is_regex: bool,
     limit: u32,
 ) -> String {
-    let grep = if is_regex { "grep -nE -i" } else { "grep -nF -i" };
+    let grep = if is_regex {
+        "grep -nE -i"
+    } else {
+        "grep -nF -i"
+    };
     let script = match source_type {
         "journal" => format!(
             r#"journalctl -u "$1" --no-pager 2>/dev/null | {grep} -- "$2" | tail -n {limit}"#
