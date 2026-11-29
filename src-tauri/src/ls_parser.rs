@@ -71,7 +71,9 @@ pub fn parse_ls_long_line(line: &str) -> Option<FileEntry> {
     let name_raw = line.get(name_offset..)?.strip_prefix(' ')?;
     // For symlinks, strip the " -> target" suffix.
     let name = if matches!(file_type, FileEntryType::Symlink) {
-        name_raw.split_once(" -> ").map_or(name_raw, |(name, _)| name)
+        name_raw
+            .split_once(" -> ")
+            .map_or(name_raw, |(name, _)| name)
     } else {
         name_raw
     };
