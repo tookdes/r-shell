@@ -2,32 +2,32 @@
  * Credential encryption helpers backed by Tauri AES-256-GCM commands.
  *
  * The outer `enc:v1:` marker remains stable for storage compatibility. New
- * backend payloads start with `v2:` and use a platform master key. macOS
- * persists that key in the app data directory; other platforms use the OS
- * keychain. Legacy payloads are decrypted and re-sealed the next time a
- * profile is saved.
+ * backend payloads start with `v3:` and use a platform master key. macOS
+ * persists that key in the app data directory without touching Keychain for
+ * new writes; other platforms use the OS keychain. Older `v2:` payloads are
+ * decrypted through the compatibility path and re-sealed on the next save.
  */
 
 import { invoke } from '@tauri-apps/api/core';
 
 const ENC_PREFIX = 'enc:v1:';
-const V2_PAYLOAD_PREFIX = 'v2:';
+const CURRENT_PAYLOAD_PREFIX = 'v3:';
 
 export function isEncryptedSecret(value: string | undefined | null): boolean {
   return typeof value === 'string' && value.startsWith(ENC_PREFIX);
 }
 
 export function isKeychainEncryptedSecret(value: string | undefined | null): boolean {
-  return typeof value === 'string' && value.startsWith(`${ENC_PREFIX}${V2_PAYLOAD_PREFIX}`);
+  return typeof value === 'string' && value.startsWith(`${ENC_PREFIX}${CURRENT_PAYLOAD_PREFIX}`);
 }
 
 export async function encryptSecret(value: string): Promise<string> {
   if (!value) return value;
   if (isKeychainEncryptedSecret(value)) return value;
 
-  // Legacy encrypted values must be opened with the historical file key and
-  // immediately re-sealed with the current platform master key. This makes migration
-  // incremental and avoids a destructive one-shot conversion at startup.
+  // Older encrypted values (including v2 Keychain-backed values) must be
+  // opened and immediately re-sealed with the current platform key. This makes
+  // migration incremental and keeps normal macOS saves away from Keychain.
   const plaintext = isEncryptedSecret(value) ? await decryptSecret(value) : value;
   const cipher = await invoke<string>('secrets_encrypt', { plaintext });
   return `${ENC_PREFIX}${cipher}`;
