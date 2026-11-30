@@ -65,9 +65,18 @@ function shouldPersistPasswords(): boolean {
   try {
     const raw = localStorage.getItem('sshClientSettings');
     if (!raw) return true;
-    const parsed = JSON.parse(raw) as { savePasswords?: unknown };
-    // Password saving is the default. Only an explicit opt-out disables
-    // persistence; older installs may not have this setting at all.
+    const parsed = JSON.parse(raw) as {
+      savePasswords?: unknown;
+      savePasswordsExplicit?: unknown;
+    };
+
+    // Older builds wrote savePasswords=false as the default. That value did
+    // not represent a user opt-out, but it survives upgrades and would make
+    // every newly entered password disappear immediately after encryption.
+    // Only the new explicit marker is allowed to disable persistence.
+    if (parsed.savePasswordsExplicit !== true) {
+      return true;
+    }
     return parsed.savePasswords !== false;
   } catch {
     // A malformed settings blob must not silently discard newly entered
