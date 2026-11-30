@@ -131,14 +131,14 @@ export function SettingsModal({ open, onOpenChange, onAppearanceChange, onCheckF
         if (savedSettings) {
           const parsed = JSON.parse(savedSettings) as Partial<typeof settings>;
           const keyboardShortcuts = loadKeyboardShortcutSettings();
-          const migratedPasswordSettings =
-            parsed.savePasswordsExplicit === true
-              ? {}
-              : { savePasswords: true, savePasswordsExplicit: false };
+          const savePasswordsExplicit = parsed.savePasswordsExplicit === true;
           setSettings(prev => ({
             ...prev,
             ...parsed,
-            ...migratedPasswordSettings,
+            savePasswords: savePasswordsExplicit
+              ? (parsed.savePasswords ?? prev.savePasswords)
+              : true,
+            savePasswordsExplicit,
             closeSession: keyboardShortcuts.closeTab,
             nextTab: keyboardShortcuts.nextTab,
             previousTab: keyboardShortcuts.prevTab,
