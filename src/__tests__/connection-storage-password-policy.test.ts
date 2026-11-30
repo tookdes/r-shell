@@ -24,8 +24,18 @@ describe('connection password persistence policy', () => {
       .toBe('enc:v1:v2:test-ciphertext');
   });
 
-  it('strips credentials only when password saving is explicitly disabled', () => {
+  it('migrates the legacy default false value to password saving enabled', () => {
     localStorage.setItem('sshClientSettings', JSON.stringify({ savePasswords: false }));
+    savePasswordConnection('legacy-default-false');
+    expect(ConnectionStorageManager.getConnection('legacy-default-false')?.password)
+      .toBe('enc:v1:v2:test-ciphertext');
+  });
+
+  it('strips credentials only when password saving was explicitly disabled by the user', () => {
+    localStorage.setItem(
+      'sshClientSettings',
+      JSON.stringify({ savePasswords: false, savePasswordsExplicit: true }),
+    );
     savePasswordConnection('disabled-save');
     expect(ConnectionStorageManager.getConnection('disabled-save')?.password).toBeUndefined();
   });
