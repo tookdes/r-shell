@@ -94,6 +94,7 @@ export function SettingsModal({ open, onOpenChange, onAppearanceChange, onCheckF
     // Security settings
     hostKeyVerification: true,
     savePasswords: true,
+    savePasswordsExplicit: false,
     autoLockTimeout: 30,
     
     // Interface settings
@@ -128,11 +129,16 @@ export function SettingsModal({ open, onOpenChange, onAppearanceChange, onCheckF
       try {
         const savedSettings = localStorage.getItem(APP_SETTINGS_STORAGE_KEY);
         if (savedSettings) {
-          const parsed = JSON.parse(savedSettings);
+          const parsed = JSON.parse(savedSettings) as Record<string, unknown>;
           const keyboardShortcuts = loadKeyboardShortcutSettings();
+          const migratedPasswordSettings =
+            parsed.savePasswordsExplicit === true
+              ? {}
+              : { savePasswords: true, savePasswordsExplicit: false };
           setSettings(prev => ({
             ...prev,
             ...parsed,
+            ...migratedPasswordSettings,
             closeSession: keyboardShortcuts.closeTab,
             nextTab: keyboardShortcuts.nextTab,
             previousTab: keyboardShortcuts.prevTab,
@@ -256,6 +262,7 @@ export function SettingsModal({ open, onOpenChange, onAppearanceChange, onCheckF
         autoReconnect: true,
         hostKeyVerification: true,
         savePasswords: true,
+        savePasswordsExplicit: true,
         autoLockTimeout: 30,
         theme: 'dark',
         showConnectionManager: true,
@@ -960,7 +967,13 @@ export function SettingsModal({ open, onOpenChange, onAppearanceChange, onCheckF
                   </div>
                   <Switch
                     checked={settings.savePasswords}
-                    onCheckedChange={(checked) => updateSetting('savePasswords', checked)}
+                    onCheckedChange={(checked) =>
+                      setSettings(prev => ({
+                        ...prev,
+                        savePasswords: checked,
+                        savePasswordsExplicit: true,
+                      }))
+                    }
                   />
                 </div>
 
