@@ -129,7 +129,7 @@ export function SettingsModal({ open, onOpenChange, onAppearanceChange, onCheckF
       try {
         const savedSettings = localStorage.getItem(APP_SETTINGS_STORAGE_KEY);
         if (savedSettings) {
-          const parsed = JSON.parse(savedSettings) as Record<string, unknown>;
+          const parsed = JSON.parse(savedSettings) as Partial<typeof settings>;
           const keyboardShortcuts = loadKeyboardShortcutSettings();
           const migratedPasswordSettings =
             parsed.savePasswordsExplicit === true
