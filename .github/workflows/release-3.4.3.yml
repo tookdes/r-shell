@@ -1,0 +1,36 @@
+name: Release v3.4.3
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - '.github/workflows/release-3.4.3.yml'
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  release:
+    if: github.repository == 'tookdes/r-shell'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Tag clean v3.4.3 release commit
+        run: |
+          TARGET_SHA="$(git rev-parse "$GITHUB_SHA^")"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git push origin :refs/tags/v3.4.3 || true
+          git tag -fa v3.4.3 "$TARGET_SHA" -m "v3.4.3"
+          git push origin refs/tags/v3.4.3
+
+      - name: Dispatch release workflow
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run release.yml --ref v3.4.3
