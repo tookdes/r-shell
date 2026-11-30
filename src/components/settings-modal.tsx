@@ -105,10 +105,10 @@ export function SettingsModal({ open, onOpenChange, onAppearanceChange, onCheckF
     enableNotifications: true,
     
     // Keyboard shortcuts
-    newSession: DEFAULT_APP_KEYBOARD_SHORTCUTS.newSession,
-    closeSession: DEFAULT_APP_KEYBOARD_SHORTCUTS.closeSession,
-    nextTab: DEFAULT_APP_KEYBOARD_SHORTCUTS.nextTab,
-    previousTab: DEFAULT_APP_KEYBOARD_SHORTCUTS.previousTab,
+    newSession: DEFAULT_APP_KEYBOARD_SHORTCUTS.newSession as string,
+    closeSession: DEFAULT_APP_KEYBOARD_SHORTCUTS.closeSession as string,
+    nextTab: DEFAULT_APP_KEYBOARD_SHORTCUTS.nextTab as string,
+    previousTab: DEFAULT_APP_KEYBOARD_SHORTCUTS.previousTab as string,
     
     // Advanced settings
     logLevel: 'info',
