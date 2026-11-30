@@ -1,9 +1,9 @@
 //! AES-256-GCM encryption for credentials stored by the frontend.
 //!
 //! New writes use a random app master key and the versioned payload
-//! `v2:<nonce-b64>:<ciphertext-b64>`. On macOS the master key is file-backed
-//! under the app data directory so ad-hoc/re-signed app bundles do not lose
-//! access to saved credentials; other platforms keep using the OS keychain.
+//! `v3:<nonce-b64>:<ciphertext-b64>`. On macOS the master key is file-backed
+//! under the app data directory and new saves never touch Keychain; other
+//! platforms keep using the OS keychain. Older v2 payloads remain readable.
 //! Legacy payloads remain readable with the historical
 //! `{data_dir}/r-shell/.secrets_key` so existing saved credentials are not
 //! lost during migration.
@@ -403,7 +403,7 @@ mod tests {
     }
 
     #[test]
-    fn v2_round_trip_is_versioned() {
+    fn v3_round_trip_is_versioned() {
         let key = [7u8; KEY_LEN];
         let sealed = encrypt_v3_with_key("secret-value", &key).unwrap();
         assert!(sealed.starts_with("v3:"));
@@ -411,9 +411,17 @@ mod tests {
     }
 
     #[test]
-    fn v2_rejects_wrong_key() {
+    fn v3_rejects_wrong_key() {
         let sealed = encrypt_v3_with_key("secret-value", &[7u8; KEY_LEN]).unwrap();
         assert!(decrypt_v3_with_key(&sealed, &[8u8; KEY_LEN]).is_err());
+    }
+
+    #[test]
+    fn v2_payload_remains_readable_with_its_key() {
+        let key = [11u8; KEY_LEN];
+        let sealed = encrypt_versioned_with_key("v2", "old-secret", &key).unwrap();
+        assert!(sealed.starts_with("v2:"));
+        assert_eq!(decrypt_v2_with_key(&sealed, &key).unwrap(), "old-secret");
     }
 
     #[test]
