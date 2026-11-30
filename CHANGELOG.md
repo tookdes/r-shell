@@ -5,6 +5,37 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.4.2] - 2026-11-30
+
+### R-Shell 3.4.2 — Selected Upstream Stability Merge
+
+This release aligns the fork version with the selected GOODBOY008/r-shell v3.4.2 baseline while intentionally keeping the fork's stability-first scope. It absorbs targeted correctness and security fixes without taking the upstream 3.1–3.4 feature expansion.
+
+### Fixed
+
+- protect unreadable connection and folder storage from accidental overwrite
+- preserve exact remote filenames, including repeated spaces and tabs
+- accept setuid, setgid, and sticky permission bits in remote listings
+- run remote file and log commands through POSIX `sh` with exact argument transport
+- ignore Enter while IME composition is active
+- validate authenticated WebSocket bridge endpoint data strictly
+
+### Security
+
+- declare Tauri application command ACLs and keep them synchronized with `invoke_handler!`
+- remove unrestricted filesystem scope from the main capability
+- restrict file-viewer command access
+- enable a restrictive webview Content Security Policy
+
+### Validation
+
+- add storage-corruption regression coverage
+- add Tauri ACL consistency coverage
+- pass the full frontend/Rust/i18n matrix on Ubuntu, Windows, and macOS
+- pass Windows package and macOS app-bundle validation
+
+**Full Changelog**: https://github.com/tookdes/r-shell/compare/v2.8.0...v3.4.2
+
 ## [2.8.0] - 2026-11-28
 
 ### 🔖 R-Shell 2.8 — Stability, ZMODEM & macOS Credentials
