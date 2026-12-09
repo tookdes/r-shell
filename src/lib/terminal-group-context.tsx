@@ -56,6 +56,17 @@ export function TerminalGroupProvider({ children }: { children: React.ReactNode 
   const isInitialMount = useRef(true);
   const prevGroupCountRef = useRef(Object.keys(state.groups).length);
 
+  // Empty splits have no selected tab. Only an SSH terminal can lend its
+  // connection to the file and monitoring panels until the split gets a tab.
+  const lastSshTabId = useRef<string | null>(null);
+  useEffect(() => {
+    const group = state.groups[state.activeGroupId];
+    const tab = group?.tabs.find(t => t.id === group.activeTabId);
+    if (!tab) return;
+    lastSshTabId.current = (!tab.tabType || tab.tabType === 'terminal')
+      && (!tab.protocol || tab.protocol === 'SSH') ? tab.id : null;
+  }, [state.groups, state.activeGroupId]);
+
   // Save state on every change (skip the initial mount to avoid re-saving loaded state)
   useEffect(() => {
     if (isInitialMount.current) {
@@ -84,14 +95,19 @@ export function TerminalGroupProvider({ children }: { children: React.ReactNode 
   const contextValue = useMemo(() => {
     const activeGroup = state.groups[state.activeGroupId] ?? null;
     const activeTab = activeGroup?.tabs.find((t) => t.id === activeGroup.activeTabId) ?? null;
-    const activeConnection = activeTab
+    const previousId = lastSshTabId.current;
+    const previousGroup = previousId && state.groups[state.tabToGroupMap[previousId]];
+    const connectionTab = activeTab ?? (previousGroup
+      ? previousGroup.tabs.find(tab => tab.id === previousId)
+      : undefined);
+    const activeConnection = connectionTab
       ? {
-          connectionId: activeTab.id,
-          name: activeTab.name,
-          protocol: activeTab.protocol ?? '',
-          host: activeTab.host,
-          username: activeTab.username,
-          status: activeTab.connectionStatus,
+          connectionId: connectionTab.id,
+          name: connectionTab.name,
+          protocol: connectionTab.protocol ?? '',
+          host: connectionTab.host,
+          username: connectionTab.username,
+          status: connectionTab.connectionStatus,
         }
       : null;
 
