@@ -44,3 +44,30 @@ it.each([
   expect(result.current.activeTab).toBeNull();
   expect(result.current.activeConnection).toBeNull();
 });
+
+it('binds to the source tab when adding and splitting in one batch', () => {
+  const { result, groupId, dispatch, add } = mountGroups();
+  add(ssh);
+  const next = { ...ssh, id: 'new-session' };
+  act(() => {
+    dispatch({ type: 'ADD_TAB', groupId, tab: next });
+    dispatch({ type: 'SPLIT_GROUP', groupId, direction: 'right' });
+  });
+  expect(result.current.activeTab).toBeNull();
+  expect(result.current.activeConnection?.connectionId).toBe(next.id);
+});
+
+it('keeps each empty split bound to its own source after refocusing and splitting again', () => {
+  const { result, groupId, dispatch, add, split } = mountGroups();
+  add(ssh);
+  split();
+  const firstSplit = result.current.state.activeGroupId;
+  act(() => dispatch({ type: 'ACTIVATE_GROUP', groupId }));
+  add({ ...ssh, id: 'second-session' });
+  split();
+  expect(result.current.activeConnection?.connectionId).toBe('second-session');
+  act(() => dispatch({ type: 'ACTIVATE_GROUP', groupId: firstSplit }));
+  expect(result.current.activeConnection?.connectionId).toBe(ssh.id);
+  act(() => dispatch({ type: 'SPLIT_GROUP', groupId: firstSplit, direction: 'down' }));
+  expect(result.current.activeConnection?.connectionId).toBe(ssh.id);
+});

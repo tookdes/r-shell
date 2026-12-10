@@ -142,7 +142,7 @@ function maybeRemoveEmptyGroup(state: TerminalGroupState, groupId: string): Term
 }
 
 function findGroupIdForTab(state: TerminalGroupState, tabId: string): string | null {
-  const mappedGroupId = state.tabToGroupMap[tabId];
+  const mappedGroupId = state.tabToGroupMap?.[tabId];
   if (mappedGroupId && state.groups[mappedGroupId]?.tabs.some((tab) => tab.id === tabId)) {
     return mappedGroupId;
   }
@@ -220,6 +220,22 @@ function removeGroupFromState(state: TerminalGroupState, groupId: string): Termi
   };
 }
 
+function isSshTerminal(tab: TerminalTab | undefined): tab is TerminalTab {
+  return !!tab && (!tab.tabType || tab.tabType === 'terminal')
+    && (!tab.protocol || tab.protocol === 'SSH');
+}
+
+/** Resolve the current tab data, even if the source tab moved or disconnected. */
+export function getGroupPanelTab(state: TerminalGroupState, group: TerminalGroup | null) {
+  if (!group) return undefined;
+  if (group.activeTabId) return group.tabs.find(tab => tab.id === group.activeTabId);
+  const id = group.panelSourceTabId;
+  if (!id) return undefined;
+  const sourceGroup = findGroupIdForTab(state, id);
+  const tab = sourceGroup ? state.groups[sourceGroup].tabs.find(tab => tab.id === id) : undefined;
+  return isSshTerminal(tab) ? tab : undefined;
+}
+
 // ── Main reducer ──
 
 export function terminalGroupReducer(
@@ -229,7 +245,9 @@ export function terminalGroupReducer(
   switch (action.type) {
     case 'SPLIT_GROUP': {
       const { groupId, direction, newTab } = action;
-      if (!state.groups[groupId]) return state;
+      const source = state.groups[groupId];
+      if (!source) return state;
+      const sourceTab = getGroupPanelTab(state, source);
 
       const newGroupId = String(state.nextGroupId);
       const tab = newTab ?? undefined;
@@ -237,6 +255,7 @@ export function terminalGroupReducer(
         id: newGroupId,
         tabs: tab ? [tab] : [],
         activeTabId: tab ? tab.id : null,
+        ...(!tab && isSshTerminal(sourceTab) ? { panelSourceTabId: sourceTab.id } : {}),
       };
 
       return {
@@ -294,6 +313,7 @@ export function terminalGroupReducer(
             ...group,
             tabs: [...group.tabs, tab],
             activeTabId: tab.id,
+            panelSourceTabId: undefined,
           },
         },
         tabToGroupMap: { ...state.tabToGroupMap, [tab.id]: groupId },
@@ -396,6 +416,7 @@ export function terminalGroupReducer(
             ...targetGroup,
             tabs: newTargetTabs,
             activeTabId: tab.id,
+            panelSourceTabId: undefined,
           },
         },
         tabToGroupMap: { ...state.tabToGroupMap, [tabId]: targetGroupId },
