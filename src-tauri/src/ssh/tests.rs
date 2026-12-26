@@ -183,8 +183,9 @@ mod shell_integration_tests {
     use crate::sftp_client::list_sftp_dir;
     use crate::ssh::{
         bash_shell_integration_command, bash_version_from_probe, login_shell_from_probe,
-        remote_shell_from_probe, shell_integration_command, zsh_version_from_probe,
-        truecolor_login_shell_command, AuthMethod, BashVersion, RemoteShell, PtySession, SshClient, SshConfig,
+        remote_shell_from_probe, shell_integration_command, truecolor_login_shell_command,
+        zsh_version_from_probe, AuthMethod, BashVersion, PtySession, RemoteShell, SshClient,
+        SshConfig,
     };
     use std::time::Duration;
     use tokio::time::{timeout, Instant};
@@ -294,9 +295,7 @@ mod shell_integration_tests {
     #[test]
     fn prefers_bash_when_both_version_variables_are_set() {
         assert_eq!(
-            remote_shell_from_probe(
-                "__RSHELL_BASH_VERSION__5.2.15__RSHELL_ZSH_VERSION__5.9"
-            ),
+            remote_shell_from_probe("__RSHELL_BASH_VERSION__5.2.15__RSHELL_ZSH_VERSION__5.9"),
             Some(RemoteShell::Bash(BashVersion { major: 5, minor: 2 }))
         );
     }
@@ -365,8 +364,13 @@ mod shell_integration_tests {
                     .unwrap_or_else(|| panic!("{program} emitted {stdout:?}"));
                 assert!(path.ends_with(encoded_name), "{program} emitted {path:?}");
                 // tempfile's parent may itself contain reserved characters.
-                let encoded_root = root.to_str().unwrap().replace('%', "%25")
-                    .replace(' ', "%20").replace('#', "%23").replace('?', "%3F");
+                let encoded_root = root
+                    .to_str()
+                    .unwrap()
+                    .replace('%', "%25")
+                    .replace(' ', "%20")
+                    .replace('#', "%23")
+                    .replace('?', "%3F");
                 assert_eq!(path, format!("{encoded_root}/{encoded_name}"), "{program}");
             }
         }
