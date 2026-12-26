@@ -22,6 +22,7 @@ import {
   encodeModifiedEnterCsiU,
   normalizePtyInput,
   waitForPtySendCapacity,
+  PtyInputBarrier,
 } from '../lib/pty-input';
 import { routePtyOutputFrame } from '../lib/pty-output-frame';
 import { getWebSocketUrl } from '../lib/websocket-endpoint';
@@ -32,6 +33,7 @@ import {
   shortConnectionHash,
 } from '../lib/terminal-diagnostics';
 import i18n from '../lib/i18n';
+import { registerMacTerminalInput } from '../lib/terminal-mac-input';
 import { registerTerminalWorkingDirectoryHandler } from '../lib/terminal-working-directory';
 import { TERMINAL_COMMAND_EVENT, type TerminalCommandDetail } from '../lib/terminal-commands';
 import {
@@ -311,6 +313,7 @@ export function PtyTerminal({
     clipboardAddonRef.current = clipboardAddon;
     
     term.open(terminalRef.current);
+    const macInputDisposable = registerMacTerminalInput(term);
     
     // WebGL is intentionally disabled on the current stable xterm stack.
     // Equal Terminal instances can share a WebGL texture atlas; clearing that
@@ -538,9 +541,22 @@ export function PtyTerminal({
     // RAF write batching state — lifted to effect scope so cleanup can cancel.
     let writeBuffer = '';
     let watermark = 0;
-    let bufferedFrameCredits = 0;
+    let bufferedFrameBytes: number[] = [];
     let rafId: number | null = null;
+    let flushTimer: ReturnType<typeof setTimeout> | null = null;
+    let flushWhenBackgrounded = () => {};
+    const onVisibilityChange = () => {
+      if (document.hidden) flushWhenBackgrounded();
+    };
+    const onWindowBlur = () => flushWhenBackgrounded();
+    const clearScheduledFlush = () => {
+      if (rafId !== null) cancelAnimationFrame(rafId);
+      if (flushTimer !== null) clearTimeout(flushTimer);
+      rafId = null;
+      flushTimer = null;
+    };
     let zmodemController: ZmodemTransferController | null = null;
+    let inputBarrier: PtyInputBarrier | null = null;
     let zmodemActive = false;
 
     // If StartPty never confirms, escalate to the fork's full reconnect path
@@ -590,6 +606,7 @@ export function PtyTerminal({
       let startPtyDims: { cols: number; rows: number } | null = null;
       // CRITICAL: Wait for terminal to be properly sized before starting PTY
       await waitForProperSize();
+      if (!isRunning) return;
       
       // Notify parent that we're connecting
       if (connectionStatusRef.current !== 'connecting') {
@@ -601,10 +618,12 @@ export function PtyTerminal({
       // Never guess a port or omit the per-launch token.
       let wsUrl: string | null = null;
       for (let attempt = 0; attempt < 12; attempt += 1) {
+        if (!isRunning) return;
         try {
           wsUrl = await getWebSocketUrl();
           break;
         } catch (_error) {
+          if (!isRunning) return;
           if (attempt === 11) {
             term.write('\r\n\x1b[31m[Failed to resolve WebSocket endpoint]\x1b[0m\r\n');
             connectionStatusRef.current = 'disconnected';
@@ -614,6 +633,7 @@ export function PtyTerminal({
         }
         await new Promise((resolve) => setTimeout(resolve, 50 * (attempt + 1)));
       }
+      if (!isRunning) return;
       if (!wsUrl) {
         term.write('\r\n\x1b[31m[WebSocket endpoint unavailable]\x1b[0m\r\n');
         connectionStatusRef.current = 'disconnected';
@@ -631,8 +651,19 @@ export function PtyTerminal({
       // multi-byte sequences that may be split across successive output frames.
       const outputDecoder = new TextDecoder('utf-8');
       wsRef.current = ws;
+      // A socket can be replaced without remounting this effect, and already-
+      // dispatched frame/timer callbacks may run after cancellation.
+      let socketClosed = false;
+      const isCurrentSocket = () => isRunning && !socketClosed && wsRef.current === ws;
+      const socketClosedError = () => new Error(i18n.t('ptyTerminal.zmodem.socketClosed'));
+      const writerBarrier = new PtyInputBarrier(barrier_id => {
+        if (!isCurrentSocket() || ws.readyState !== WebSocket.OPEN) throw socketClosedError();
+        ws.send(JSON.stringify({ type: 'InputBarrier', connection_id: connectionId, barrier_id }));
+      });
+      inputBarrier = writerBarrier;
 
       ws.onopen = () => {
+        if (!isCurrentSocket()) return;
         console.log(`[PTY Terminal] [${connectionId}] WebSocket connected`);
         recordTerminalDiagnostic({
           event: 'websocket_open',
@@ -666,8 +697,8 @@ export function PtyTerminal({
         ptyHandshakeDone = false;
         if (startPtyWatchdog) clearTimeout(startPtyWatchdog);
         startPtyWatchdog = setTimeout(() => {
+          if (!isCurrentSocket() || ptyHandshakeDone) return;
           startPtyWatchdog = null;
-          if (!isRunning || ptyHandshakeDone) return;
           console.warn(`[PTY Terminal] [${connectionId}] StartPty handshake timed out; escalating to full reconnect`);
           if (connectionStatusRef.current !== 'disconnected') {
             connectionStatusRef.current = 'disconnected';
@@ -715,56 +746,84 @@ export function PtyTerminal({
       //    without shrinking the window when several frames coalesce into one write.
       // =========================================================================
 
-      const grantCredits = (count: number) => {
-        if (ws.readyState !== WebSocket.OPEN || count <= 0) {
-          return;
-        }
-        const msg = JSON.stringify({ type: 'Resume', connection_id: connectionId });
-        for (let i = 0; i < count; i++) {
-          ws.send(msg);
-        }
+      // The initial window is seeded without a byte count. Subsequent Resume
+      // messages identify the actual consumed payload size, so SSH can reopen
+      // only the corresponding receive window after disk/xterm processing.
+      const grantCredit = (outputBytes?: number) => {
+        if (!isCurrentSocket() || ws.readyState !== WebSocket.OPEN) return;
+        ws.send(JSON.stringify({
+          type: 'Resume',
+          connection_id: connectionId,
+          ...(outputBytes === undefined ? {} : { output_bytes: outputBytes }),
+        }));
       };
 
       const flushWriteBuffer = () => {
-        rafId = null;
+        if (!isCurrentSocket()) return;
+        flushTimer = null;
         if (!writeBuffer) return;
 
         const data = writeBuffer;
-        const creditsToReturn = bufferedFrameCredits;
+        const bytesToReturn = bufferedFrameBytes;
         writeBuffer = '';
-        bufferedFrameCredits = 0;
+        bufferedFrameBytes = [];
 
         // Single write per animation frame — the key optimisation.
         // Reduces term.write() calls from hundreds/s to ~60/s.
         term.write(data, () => {
+          if (!isRunning) return;
           // xterm finished processing this batch — update the diagnostic byte
           // watermark, then return one backend permit for every frame batched.
           watermark = Math.max(watermark - data.length, 0);
           outputWatermarkRef.current = watermark;
-          grantCredits(creditsToReturn);
+          for (const outputBytes of bytesToReturn) grantCredit(outputBytes);
         });
 
         // If more data arrived during the write, schedule another flush
         if (writeBuffer) {
-          rafId = requestAnimationFrame(flushWriteBuffer);
+          scheduleOutputFlush();
         }
       };
 
-      const enqueueOutput = (text: string, creditsToReturn = 1) => {
+      const scheduleOutputFlush = () => {
+        if (!isCurrentSocket() || flushTimer !== null) return;
+        // A frame still pending after its timer fired means rendering is
+        // paused. Drain subsequent credit windows without another 1s wait.
+        if (document.hidden || rafId !== null) {
+          flushTimer = setTimeout(flushWriteBuffer, 0);
+          return;
+        }
+        rafId = requestAnimationFrame(() => {
+          if (!isCurrentSocket()) return;
+          rafId = null;
+          if (flushTimer !== null) clearTimeout(flushTimer);
+          flushWriteBuffer();
+        });
+        // WKWebView can pause frames even when the page reports visible.
+        // Keep this frame queued so its arrival restores normal batching.
+        flushTimer = setTimeout(flushWriteBuffer, 1000);
+      };
+
+      flushWhenBackgrounded = () => {
+        if (!isCurrentSocket() || !writeBuffer) return;
+        if (flushTimer !== null) clearTimeout(flushTimer);
+        flushTimer = setTimeout(flushWriteBuffer, 0);
+      };
+
+      const enqueueOutput = (text: string, outputBytes = 0) => {
+        if (!isCurrentSocket()) return;
         // A streaming TextDecoder can retain an incomplete UTF-8 sequence and
         // produce no text for a consumed frame. Return that frame's permit now
         // or the two-credit pipeline can stall on a split multibyte character.
         if (!text) {
-          grantCredits(creditsToReturn);
+          if (outputBytes > 0) grantCredit(outputBytes);
           return;
         }
         writeBuffer += text;
         watermark += text.length;
-        bufferedFrameCredits += creditsToReturn;
+        if (outputBytes > 0) bufferedFrameBytes.push(outputBytes);
         outputWatermarkRef.current = watermark;
-        if (rafId === null) {
-          rafId = requestAnimationFrame(flushWriteBuffer);
-        }
+        scheduleOutputFlush();
       };
 
       // ZMODEM detection runs as a side-channel. Normal terminal output is
@@ -786,14 +845,13 @@ export function PtyTerminal({
             return false;
           }
         },
-        async waitForSendDrain() {
-          if (wsRef.current !== ws || ws.readyState !== WebSocket.OPEN) {
-            throw new Error(i18n.t('ptyTerminal.zmodem.socketClosed'));
-          }
-          const ready = await waitForPtySendCapacity(ws);
-          if (!ready || wsRef.current !== ws) {
-            throw new Error(i18n.t('ptyTerminal.zmodem.socketClosed'));
-          }
+        async waitForSendDrain(signal) {
+          if (!isCurrentSocket() || ws.readyState !== WebSocket.OPEN) throw socketClosedError();
+          const ready = await waitForPtySendCapacity(ws, { signal });
+          if (!ready || !isCurrentSocket()) throw socketClosedError();
+          // Ordered behind all binary writes for this 64 KiB file chunk,
+          // not merely behind writes to WebView's local TCP queue.
+          await writerBarrier.wait(signal);
         },
         writeTerminal(bytes) {
           if (bytes.length > 0) {
@@ -813,8 +871,9 @@ export function PtyTerminal({
           toast.info(message);
         },
       }).then((controller) => {
-        if (!isRunning || ws.readyState === WebSocket.CLOSED) {
-          controller.abort();
+        if (!isRunning || wsRef.current !== ws || ws.readyState >= WebSocket.CLOSING) {
+          // A never-installed, idle controller has nothing to abort; its
+          // setActive callback would stomp the new socket's transfer state.
           return;
         }
         zmodemController = controller;
@@ -823,6 +882,7 @@ export function PtyTerminal({
       });
 
       ws.onmessage = (event) => {
+        if (!isCurrentSocket()) return;
         // Binary frames carry raw PTY output.
         // Format: [0x01][id_len: u16 BE][connection_id bytes][payload bytes]
         if (event.data instanceof ArrayBuffer) {
@@ -850,33 +910,40 @@ export function PtyTerminal({
           framesReceivedRef.current += 1;
           bytesReceivedRef.current += routed.payloadBytes;
           onOutputRef.current?.(connectionId);
+          // A protocol frame may complete asynchronously or throw. The
+          // exact same payload is acknowledged at most once in either case.
+          let released = false;
+          const releaseZmodemFrame = () => {
+            if (released) return;
+            released = true;
+            grantCredit(payload.byteLength);
+          };
           if (zmodemController) {
             const wasActive = zmodemController.isActive();
             if (!wasActive) {
               // No active ZMODEM session: display this frame immediately and
               // byte-identically to the pre-ZMODEM build, then feed the sentry
               // as a detection side-channel (its echo is suppressed while idle).
-              enqueueOutput(outputDecoder.decode(payload, { stream: true }));
+              enqueueOutput(outputDecoder.decode(payload, { stream: true }), payload.byteLength);
             }
             try {
-              zmodemController.consume(payload);
+              // Data frames earn their credit only after the file sink consumes
+              // their bytes. Control-only frames earn it immediately: deferring
+              // them until ZEOF (or the dialog closes) would stall the protocol.
+              zmodemController.consume(payload, wasActive ? releaseZmodemFrame : undefined);
             } catch (error) {
               console.error('[PTY Terminal] ZMODEM protocol error:', error);
               if (wasActive) {
                 // Never lose terminal output: recover this frame directly.
-                // The active-ZMODEM path returns this frame's credit below.
+                // Return its credit once in this error path.
                 enqueueOutput(outputDecoder.decode(payload, { stream: true }), 0);
               }
-              zmodemController.abort();
-            }
-            if (wasActive) {
-              // The sentry consumed this frame as ZMODEM protocol data without
-              // waiting for xterm's write queue — return the flow permit now.
-              grantCredits(1);
+              zmodemController.abort(true, error);
+              if (wasActive) releaseZmodemFrame();
             }
           } else {
             // ZMODEM not initialized yet: display immediately, never buffer.
-            enqueueOutput(outputDecoder.decode(payload, { stream: true }));
+            enqueueOutput(outputDecoder.decode(payload, { stream: true }), payload.byteLength);
           }
           return;
         }
@@ -933,7 +1000,7 @@ export function PtyTerminal({
                 // Ongoing credits are managed by the watermark-based flow
                 // control in the flush callback above.
                 const INITIAL_WINDOW = 2;
-                grantCredits(INITIAL_WINDOW);
+                for (let index = 0; index < INITIAL_WINDOW; index++) grantCredit();
                 ptyHandshakeDone = true;
                 if (startPtyWatchdog) { clearTimeout(startPtyWatchdog); startPtyWatchdog = null; }
 
@@ -962,10 +1029,16 @@ export function PtyTerminal({
               break;
             }
               
+            case 'InputBarrierAck':
+              if (msg.connection_id === connectionId && Number.isSafeInteger(msg.barrier_id)) {
+                writerBarrier.acknowledge(msg.barrier_id, typeof msg.error === 'string' ? msg.error : null);
+              }
+              break;
+
             case 'Output':
               if (msg.data && msg.data.length > 0) {
                 onOutputRef.current?.(connectionId);
-                enqueueOutput(new TextDecoder().decode(new Uint8Array(msg.data)));
+                enqueueOutput(new TextDecoder().decode(new Uint8Array(msg.data)), msg.data.length);
               }
               break;
               
@@ -1004,6 +1077,7 @@ export function PtyTerminal({
       };
 
       ws.onerror = (error) => {
+        if (!isCurrentSocket()) return;
         console.error('[PTY Terminal] WebSocket error (will trigger onclose reconnect):', error);
         term.write('\r\n\x1b[31m[WebSocket error]\x1b[0m\r\n');
         // Report disconnected status on WebSocket error
@@ -1014,6 +1088,22 @@ export function PtyTerminal({
       };
 
       ws.onclose = (event) => {
+        if (!isCurrentSocket()) return;
+        // Preserve the last received text, but neither pending credits nor a
+        // stalled RAF belongs to the replacement WebSocket.
+        clearScheduledFlush();
+        flushWriteBuffer();
+        socketClosed = true;
+        flushWhenBackgrounded = () => {};
+        if (startPtyWatchdog) {
+          clearTimeout(startPtyWatchdog);
+          startPtyWatchdog = null;
+        }
+        writerBarrier.cancel(socketClosedError().message);
+        if (inputBarrier === writerBarrier) inputBarrier = null;
+        zmodemController?.abort();
+        zmodemController = null;
+        zmodemActive = false;
         console.log('[PTY Terminal] WebSocket closed', {
           code: event?.code,
           reason: event?.reason,
@@ -1084,7 +1174,7 @@ export function PtyTerminal({
             reconnectAttemptsRef.current = 0;
 
             setTimeout(() => {
-              if (!isRunning) return;
+              if (!isRunning || wsRef.current !== ws) return;
               const fullReconnect = onReconnectTabRef.current;
               if (fullReconnect) {
                 void fullReconnect(connectionId);
@@ -1116,7 +1206,7 @@ export function PtyTerminal({
           }
           term.write(`\r\n\x1b[33m[${i18n.t('ptyTerminal.autoReconnecting', { seconds: Math.round(delay / 1000), attempt: attempts + 1, max: MAX_RECONNECT_ATTEMPTS })}]\x1b[0m\r\n`);
           setTimeout(() => {
-            if (isRunning) {
+            if (isRunning && wsRef.current === ws) {
               connectWebSocket();
             }
           }, delay);
@@ -1236,6 +1326,9 @@ export function PtyTerminal({
       resizeObserver.observe(terminalRef.current);
     }
 
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    window.addEventListener('blur', onWindowBlur);
+
     // Cleanup
     return () => {
       console.log(`[PTY Terminal] [${connectionId}] Cleaning up`);
@@ -1244,14 +1337,15 @@ export function PtyTerminal({
 
       // Cancel any pending RAF write batch and discard queued data so no
       // stale writes reach a terminal that is about to be disposed.
-      if (rafId !== null) {
-        cancelAnimationFrame(rafId);
-        rafId = null;
-      }
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.removeEventListener('blur', onWindowBlur);
+      clearScheduledFlush();
       writeBuffer = '';
       watermark = 0;
-      bufferedFrameCredits = 0;
+      bufferedFrameBytes = [];
       outputWatermarkRef.current = 0;
+      inputBarrier?.cancel(i18n.t('ptyTerminal.zmodem.socketClosed'));
+      inputBarrier = null;
       zmodemController?.abort();
       zmodemController = null;
       zmodemActive = false;
@@ -1301,6 +1395,7 @@ export function PtyTerminal({
       wsRef.current = null;
       
       inputDisposable.dispose();
+      macInputDisposable?.dispose();
       resizeDisposable.dispose();
       lineFeedDisposable.dispose();
       workingDirectoryDisposable.dispose();

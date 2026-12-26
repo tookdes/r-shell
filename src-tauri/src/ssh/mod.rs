@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
 /// Preferred host-key algorithms advertised to the server, ordered from most to
@@ -323,15 +323,71 @@ pub struct SshClient {
     startup_command: Option<String>,
 }
 
+/// Ordered work for the SSH PTY input writer. A barrier is acknowledged
+/// only after all preceding data has been written and flushed.
+pub enum PtyInput {
+    Data(Vec<u8>),
+    Barrier(oneshot::Sender<Result<(), String>>),
+}
+
 // PTY session handle for interactive shell
 pub struct PtySession {
-    pub input_tx: mpsc::Sender<Vec<u8>>,
+    pub(crate) generation: u64,
+    pub(crate) receive_window: Option<client::ReceiveWindowReleaser>,
+    pub input_tx: mpsc::Sender<PtyInput>,
     pub output_rx: Arc<tokio::sync::Mutex<mpsc::Receiver<Vec<u8>>>>,
     /// Sender for resize requests (cols, rows) — forwarded to the SSH channel
     pub resize_tx: mpsc::Sender<(u32, u32)>,
     /// Cancellation token — cancelled when this session is torn down.
     /// The WebSocket reader task should select on this to stop promptly.
     pub cancel: CancellationToken,
+}
+
+/// One ordered writer for binary and ordinary keyboard input. Cancelling an
+/// active session must interrupt a blocked SSH write, not wait for remote flow
+/// control; the failed/cancelled writer wakes every queued barrier.
+pub(crate) async fn run_pty_input_writer<W: tokio::io::AsyncWrite + Unpin>(
+    mut writer: W,
+    mut input_rx: mpsc::Receiver<PtyInput>,
+    cancel: CancellationToken,
+) {
+    let failure = loop {
+        let input = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => break "PTY input cancelled".to_string(),
+            input = input_rx.recv() => match input {
+                Some(input) => input,
+                None => break "PTY input queue closed".to_string(),
+            },
+        };
+        match input {
+            PtyInput::Data(data) => {
+                let result = tokio::select! {
+                    biased;
+                    _ = cancel.cancelled() => break "PTY input cancelled".to_string(),
+                    result = async {
+                        writer.write_all(&data).await?;
+                        writer.flush().await
+                    } => result,
+                };
+                if let Err(error) = result {
+                    let failure = format!("PTY SSH input write failed: {error}");
+                    tracing::warn!("[PTY] {}", failure);
+                    break failure;
+                }
+            }
+            PtyInput::Barrier(ack) => {
+                let _ = ack.send(Ok(()));
+            }
+        }
+    };
+    input_rx.close();
+    while let Ok(input) = input_rx.try_recv() {
+        if let PtyInput::Barrier(ack) = input {
+            let _ = ack.send(Err(failure.clone()));
+        }
+    }
+    cancel.cancel();
 }
 
 /// russh client handler. Carries host identity so check_server_key can
@@ -741,6 +797,8 @@ impl SshClient {
         rows: u32,
     ) -> Result<PtySession> {
         if let Some(session) = &self.session {
+            // Install the interactive cwd hook only in Bash. Zsh's ZLE can
+            // redraw injected startup commands even with PTY ECHO disabled.
             // Run the probes on separate exec channels: `BASH_VERSION` is an
             // unexported shell variable, while the POSIX login-shell probe must
             // also work when the account's remote shell is fish/csh/etc.
@@ -767,7 +825,9 @@ impl SshClient {
                 .and_then(bash_version_from_probe);
 
             // Open a new SSH channel
-            let mut channel = session.channel_open_session().await?;
+            let mut channel = session
+                .channel_open_session_manual_window(512 * 1024)
+                .await?;
             let bash_terminal_modes = [(Pty::ECHO, 0), (Pty::ECHONL, 0)];
             let terminal_modes = if bash_version.is_some() {
                 bash_terminal_modes.as_slice()
@@ -804,7 +864,9 @@ impl SshClient {
                         "[PTY] TrueColor login-shell exec wrapper rejected; reopening a fresh channel for request_shell"
                     );
                     let _ = channel.close().await;
-                    channel = session.channel_open_session().await?;
+                    channel = session
+                        .channel_open_session_manual_window(512 * 1024)
+                        .await?;
                     channel
                         .request_pty(true, "xterm-256color", cols, rows, 0, 0, terminal_modes)
                         .await?;
@@ -820,9 +882,14 @@ impl SshClient {
                 channel.request_shell(true).await?;
             }
 
+            // Bound the bytes pending in every receive queue, including russh's
+            // internal channel queue. Only frontend consumption replenishes
+            // this independent PTY receive window.
+            let receive_window = Some(channel.receive_window_releaser());
+
             // Create channels for bidirectional communication (like ttyd's pty_buf)
             // Increased capacity for better buffering during fast input
-            let (input_tx, mut input_rx) = mpsc::channel::<Vec<u8>>(1000); // Increased from 100
+            let (input_tx, input_rx) = mpsc::channel::<PtyInput>(1000); // Keyboard paste + bounded upload batches
             let (output_tx, output_rx) = mpsc::channel::<Vec<u8>>(128); // Bounded: back-pressure to SSH window
 
             // Clone channel for input task
@@ -842,26 +909,11 @@ impl SshClient {
             let cancel = CancellationToken::new();
 
             // Spawn task to handle input (frontend → SSH)
-            let input_cancel = cancel.clone();
-            tokio::spawn(async move {
-                let mut writer = input_channel;
-                loop {
-                    tokio::select! {
-                        _ = input_cancel.cancelled() => break,
-                        data = input_rx.recv() => {
-                            let Some(data) = data else { break };
-                            if let Err(e) = writer.write_all(&data).await {
-                                tracing::warn!("[PTY] Failed to send data to SSH: {}", e);
-                                break;
-                            }
-                            if let Err(e) = writer.flush().await {
-                                tracing::warn!("[PTY] Failed to flush data to SSH: {}", e);
-                                break;
-                            }
-                        }
-                    }
-                }
-            });
+            tokio::spawn(run_pty_input_writer(
+                input_channel,
+                input_rx,
+                cancel.clone(),
+            ));
 
             // Optional startup command. Injected the first time the shell produces
             // output (a much more reliable "shell ready" signal than a fixed sleep:
@@ -916,10 +968,11 @@ impl SshClient {
                         msg = channel.wait() => {
                             match msg {
                                 Some(ChannelMsg::Data { data }) => {
+                                    if data.is_empty() { continue; }
                                     stats.record_data(data.len());
                                     // First shell output: inject the startup command now.
                                     if let Some(bytes) = pending_startup.take() {
-                                        if startup_input_tx.send(bytes).await.is_err() {
+                                        if startup_input_tx.send(PtyInput::Data(bytes)).await.is_err() {
                                             break;
                                         }
                                     }
@@ -928,6 +981,7 @@ impl SshClient {
                                     }
                                 }
                                 Some(ChannelMsg::ExtendedData { data, .. }) => {
+                                    if data.is_empty() { continue; }
                                     stats.record_extended_data(data.len());
                                     if output_tx.send(data.to_vec()).await.is_err() {
                                         break;
@@ -1019,6 +1073,8 @@ impl SshClient {
             });
 
             Ok(PtySession {
+                generation,
+                receive_window,
                 input_tx,
                 output_rx: Arc::new(tokio::sync::Mutex::new(output_rx)),
                 resize_tx,

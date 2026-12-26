@@ -4,6 +4,7 @@ import {
   encodeModifiedEnterCsiU,
   normalizePtyInput,
   waitForPtySendCapacity,
+  PtyInputBarrier,
 } from '../lib/pty-input';
 
 describe('buildPtyInputFrame', () => {
@@ -134,5 +135,61 @@ describe('waitForPtySendCapacity', () => {
         sleep,
       }),
     ).resolves.toBe(false);
+  });
+});
+
+describe('PtyInputBarrier', () => {
+  it('waits for the exact SSH-writer acknowledgment even when local bufferedAmount is zero', async () => {
+    const send = vi.fn();
+    const barrier = new PtyInputBarrier(send);
+    const done = vi.fn();
+    const first = barrier.wait().then(done);
+    expect(send).toHaveBeenCalledWith(1);
+    barrier.acknowledge(99);
+    await Promise.resolve();
+    expect(done).not.toHaveBeenCalled();
+    await expect(barrier.wait()).rejects.toThrow('already pending');
+    barrier.acknowledge(1, null);
+    await first;
+    expect(done).toHaveBeenCalledOnce();
+
+    const second = barrier.wait();
+    expect(send).toHaveBeenLastCalledWith(2);
+    barrier.acknowledge(1, 'old error');
+    barrier.acknowledge(2, 'writer closed');
+    await expect(second).rejects.toThrow('writer closed');
+  });
+
+  it('rejects when the transfer aborts or the socket closes, ignoring stale ACKs', async () => {
+    const send = vi.fn();
+    const barrier = new PtyInputBarrier(send);
+    const cancel = new AbortController();
+    const first = barrier.wait(cancel.signal);
+    cancel.abort();
+    await expect(first).rejects.toThrow('cancelled');
+
+    const second = barrier.wait();
+    barrier.acknowledge(1);
+    barrier.cancel('socket closed');
+    await expect(second).rejects.toThrow('socket closed');
+    const third = barrier.wait();
+    barrier.acknowledge(2, 'stale');
+    barrier.acknowledge(3);
+    await third;
+  });
+
+  it('times out only the blocked barrier and remains reusable', async () => {
+    vi.useFakeTimers();
+    try {
+      const barrier = new PtyInputBarrier(vi.fn(), 100);
+      const result = expect(barrier.wait()).rejects.toThrow('Timed out');
+      await vi.advanceTimersByTimeAsync(100);
+      await result;
+      const second = barrier.wait();
+      barrier.acknowledge(2);
+      await second;
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
