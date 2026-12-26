@@ -515,6 +515,8 @@ pub(crate) struct ChannelParams {
     sender_channel: ChannelId,
     recipient_window_size: u32,
     sender_window_size: u32,
+    // Optional fixed receive window replenished only by application consumption.
+    manual_receive_window: Option<u32>,
     recipient_maximum_packet_size: u32,
     sender_maximum_packet_size: u32,
     /// Has the other side confirmed the channel?

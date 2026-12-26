@@ -10,6 +10,7 @@ impl Session {
     fn channel_open_generic<F>(
         &mut self,
         kind: &[u8],
+        manual_window: Option<u32>,
         write_suffix: F,
     ) -> Result<ChannelId, crate::Error>
     where
@@ -18,10 +19,21 @@ impl Session {
         let result = if let Some(ref mut enc) = self.common.encrypted {
             match enc.state {
                 EncryptedState::Authenticated => {
-                    let sender_channel = enc.new_channel(
-                        self.common.config.window_size,
-                        self.common.config.maximum_packet_size,
-                    );
+                    let window = manual_window
+                        .unwrap_or(self.common.config.window_size)
+                        .min(self.common.config.window_size);
+                    let max_packet = if manual_window.is_some() {
+                        if window == 0 { return Err(crate::Error::Inconsistent); }
+                        self.common.config.maximum_packet_size.min(window)
+                    } else {
+                        self.common.config.maximum_packet_size
+                    };
+                    let sender_channel = enc.new_channel(window, max_packet);
+                    if manual_window.is_some() {
+                        if let Some(channel) = enc.channels.get_mut(&sender_channel) {
+                            channel.manual_receive_window = Some(window);
+                        }
+                    }
                     push_packet!(enc.write, {
                         enc.write.push(msg::CHANNEL_OPEN);
                         enc.write.extend_ssh_string(kind);
@@ -30,12 +42,10 @@ impl Session {
                         enc.write.push_u32_be(sender_channel.0);
 
                         // window.
-                        enc.write
-                            .push_u32_be(self.common.config.as_ref().window_size);
+                        enc.write.push_u32_be(window);
 
                         // max packet size.
-                        enc.write
-                            .push_u32_be(self.common.config.as_ref().maximum_packet_size);
+                        enc.write.push_u32_be(max_packet);
 
                         write_suffix(&mut enc.write);
                     });
@@ -50,7 +60,14 @@ impl Session {
     }
 
     pub fn channel_open_session(&mut self) -> Result<ChannelId, crate::Error> {
-        self.channel_open_generic(b"session", |_| ())
+        self.channel_open_generic(b"session", None, |_| ())
+    }
+
+    pub fn channel_open_session_manual_window(
+        &mut self,
+        window_size: u32,
+    ) -> Result<ChannelId, crate::Error> {
+        self.channel_open_generic(b"session", Some(window_size), |_| ())
     }
 
     pub fn channel_open_x11(
@@ -58,7 +75,7 @@ impl Session {
         originator_address: &str,
         originator_port: u32,
     ) -> Result<ChannelId, crate::Error> {
-        self.channel_open_generic(b"x11", |write| {
+        self.channel_open_generic(b"x11", None, |write| {
             write.extend_ssh_string(originator_address.as_bytes());
             write.push_u32_be(originator_port); // sender channel id.
         })
@@ -71,7 +88,7 @@ impl Session {
         originator_address: &str,
         originator_port: u32,
     ) -> Result<ChannelId, crate::Error> {
-        self.channel_open_generic(b"direct-tcpip", |write| {
+        self.channel_open_generic(b"direct-tcpip", None, |write| {
             write.extend_ssh_string(host_to_connect.as_bytes());
             write.push_u32_be(port_to_connect); // sender channel id.
             write.extend_ssh_string(originator_address.as_bytes());
@@ -83,7 +100,7 @@ impl Session {
         &mut self,
         socket_path: &str,
     ) -> Result<ChannelId, crate::Error> {
-        self.channel_open_generic(b"direct-streamlocal@openssh.com", |write| {
+        self.channel_open_generic(b"direct-streamlocal@openssh.com", None, |write| {
             write.extend_ssh_string(socket_path.as_bytes());
             write.extend_ssh_string("".as_bytes()); // reserved
             write.push_u32_be(0); // reserved

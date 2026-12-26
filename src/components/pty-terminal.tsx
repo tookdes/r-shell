@@ -541,7 +541,7 @@ export function PtyTerminal({
     // RAF write batching state — lifted to effect scope so cleanup can cancel.
     let writeBuffer = '';
     let watermark = 0;
-    let bufferedFrameCredits = 0;
+    let bufferedFrameBytes: number[] = [];
     let rafId: number | null = null;
     let flushTimer: ReturnType<typeof setTimeout> | null = null;
     let flushWhenBackgrounded = () => {};
@@ -746,14 +746,16 @@ export function PtyTerminal({
       //    without shrinking the window when several frames coalesce into one write.
       // =========================================================================
 
-      const grantCredits = (count: number) => {
-        if (!isCurrentSocket() || ws.readyState !== WebSocket.OPEN || count <= 0) {
-          return;
-        }
-        const msg = JSON.stringify({ type: 'Resume', connection_id: connectionId });
-        for (let i = 0; i < count; i++) {
-          ws.send(msg);
-        }
+      // The initial window is seeded without a byte count. Subsequent Resume
+      // messages identify the actual consumed payload size, so SSH can reopen
+      // only the corresponding receive window after disk/xterm processing.
+      const grantCredit = (outputBytes?: number) => {
+        if (!isCurrentSocket() || ws.readyState !== WebSocket.OPEN) return;
+        ws.send(JSON.stringify({
+          type: 'Resume',
+          connection_id: connectionId,
+          ...(outputBytes === undefined ? {} : { output_bytes: outputBytes }),
+        }));
       };
 
       const flushWriteBuffer = () => {
@@ -762,9 +764,9 @@ export function PtyTerminal({
         if (!writeBuffer) return;
 
         const data = writeBuffer;
-        const creditsToReturn = bufferedFrameCredits;
+        const bytesToReturn = bufferedFrameBytes;
         writeBuffer = '';
-        bufferedFrameCredits = 0;
+        bufferedFrameBytes = [];
 
         // Single write per animation frame — the key optimisation.
         // Reduces term.write() calls from hundreds/s to ~60/s.
@@ -774,7 +776,7 @@ export function PtyTerminal({
           // watermark, then return one backend permit for every frame batched.
           watermark = Math.max(watermark - data.length, 0);
           outputWatermarkRef.current = watermark;
-          grantCredits(creditsToReturn);
+          for (const outputBytes of bytesToReturn) grantCredit(outputBytes);
         });
 
         // If more data arrived during the write, schedule another flush
@@ -808,18 +810,18 @@ export function PtyTerminal({
         flushTimer = setTimeout(flushWriteBuffer, 0);
       };
 
-      const enqueueOutput = (text: string, creditsToReturn = 1) => {
+      const enqueueOutput = (text: string, outputBytes = 0) => {
         if (!isCurrentSocket()) return;
         // A streaming TextDecoder can retain an incomplete UTF-8 sequence and
         // produce no text for a consumed frame. Return that frame's permit now
         // or the two-credit pipeline can stall on a split multibyte character.
         if (!text) {
-          grantCredits(creditsToReturn);
+          if (outputBytes > 0) grantCredit(outputBytes);
           return;
         }
         writeBuffer += text;
         watermark += text.length;
-        bufferedFrameCredits += creditsToReturn;
+        if (outputBytes > 0) bufferedFrameBytes.push(outputBytes);
         outputWatermarkRef.current = watermark;
         scheduleOutputFlush();
       };
@@ -879,7 +881,6 @@ export function PtyTerminal({
         console.error('[PTY Terminal] Failed to initialize ZMODEM support:', error);
       });
 
-      const releaseZmodemFrame = () => grantCredits(1);
       ws.onmessage = (event) => {
         if (!isCurrentSocket()) return;
         // Binary frames carry raw PTY output.
@@ -909,13 +910,21 @@ export function PtyTerminal({
           framesReceivedRef.current += 1;
           bytesReceivedRef.current += routed.payloadBytes;
           onOutputRef.current?.(connectionId);
+          // A protocol frame may complete asynchronously or throw. The
+          // exact same payload is acknowledged at most once in either case.
+          let released = false;
+          const releaseZmodemFrame = () => {
+            if (released) return;
+            released = true;
+            grantCredit(payload.byteLength);
+          };
           if (zmodemController) {
             const wasActive = zmodemController.isActive();
             if (!wasActive) {
               // No active ZMODEM session: display this frame immediately and
               // byte-identically to the pre-ZMODEM build, then feed the sentry
               // as a detection side-channel (its echo is suppressed while idle).
-              enqueueOutput(outputDecoder.decode(payload, { stream: true }));
+              enqueueOutput(outputDecoder.decode(payload, { stream: true }), payload.byteLength);
             }
             try {
               // Data frames earn their credit only after the file sink consumes
@@ -934,7 +943,7 @@ export function PtyTerminal({
             }
           } else {
             // ZMODEM not initialized yet: display immediately, never buffer.
-            enqueueOutput(outputDecoder.decode(payload, { stream: true }));
+            enqueueOutput(outputDecoder.decode(payload, { stream: true }), payload.byteLength);
           }
           return;
         }
@@ -991,7 +1000,7 @@ export function PtyTerminal({
                 // Ongoing credits are managed by the watermark-based flow
                 // control in the flush callback above.
                 const INITIAL_WINDOW = 2;
-                grantCredits(INITIAL_WINDOW);
+                for (let index = 0; index < INITIAL_WINDOW; index++) grantCredit();
                 ptyHandshakeDone = true;
                 if (startPtyWatchdog) { clearTimeout(startPtyWatchdog); startPtyWatchdog = null; }
 
@@ -1029,7 +1038,7 @@ export function PtyTerminal({
             case 'Output':
               if (msg.data && msg.data.length > 0) {
                 onOutputRef.current?.(connectionId);
-                enqueueOutput(new TextDecoder().decode(new Uint8Array(msg.data)));
+                enqueueOutput(new TextDecoder().decode(new Uint8Array(msg.data)), msg.data.length);
               }
               break;
               
@@ -1333,7 +1342,7 @@ export function PtyTerminal({
       clearScheduledFlush();
       writeBuffer = '';
       watermark = 0;
-      bufferedFrameCredits = 0;
+      bufferedFrameBytes = [];
       outputWatermarkRef.current = 0;
       inputBarrier?.cancel(i18n.t('ptyTerminal.zmodem.socketClosed'));
       inputBarrier = null;

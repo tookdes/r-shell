@@ -55,7 +55,13 @@ pub enum WsMessage {
     /// Pause output (flow control - like ttyd)
     Pause { connection_id: String },
     /// Resume output (flow control - like ttyd)
-    Resume { connection_id: String },
+    Resume {
+        connection_id: String,
+        // None seeds the initial frame window, or acknowledges an oldest frame
+        // for an older frontend. New clients report the processed byte length.
+        #[serde(default)]
+        output_bytes: Option<u32>,
+    },
     /// Close PTY connection
     Close {
         connection_id: String,
@@ -122,8 +128,9 @@ pub struct WebSocketServer {
 
 /// Back-pressure bound: maximum binary output frames queued between the PTY
 /// reader task and the WebSocket sender task.  When this fills up the PTY
-/// reader *blocks*, propagating pressure back through output_tx → SSH channel
-/// → TCP window → the remote process (e.g. `yes`).
+/// reader *blocks*, while the PTY's manual SSH receive window is replenished
+/// only after frontend consumption, bounding transport data queued ahead of
+/// the remote process (e.g. `yes`).
 const WS_OUTPUT_QUEUE_CAPACITY: usize = 256;
 
 /// Batch PTY output into frames of at most this size before sending.
@@ -160,8 +167,89 @@ type WsTx = mpsc::Sender<Message>;
 /// each flush; the frontend grants 1 permit per processed frame via Resume.
 /// Starting with 0 permits guarantees the reader blocks until the frontend is
 /// ready, bounding the WKWebView message queue to INITIAL_WINDOW frames.
-type OutputCredits = Arc<Semaphore>;
-type OutputControls = Arc<Mutex<HashMap<String, OutputCredits>>>;
+struct OutputCreditState {
+    initial_grants: u8,
+    outstanding: std::collections::VecDeque<u32>,
+}
+
+struct OutputCredits {
+    permits: Semaphore,
+    state: std::sync::Mutex<OutputCreditState>,
+    receive_window: Option<russh::client::ReceiveWindowReleaser>,
+    cancel: CancellationToken,
+}
+
+impl OutputCredits {
+    fn new(
+        receive_window: Option<russh::client::ReceiveWindowReleaser>,
+        cancel: CancellationToken,
+    ) -> Self {
+        Self {
+            permits: Semaphore::new(0),
+            state: std::sync::Mutex::new(OutputCreditState {
+                initial_grants: 0,
+                outstanding: std::collections::VecDeque::new(),
+            }),
+            receive_window,
+            cancel,
+        }
+    }
+
+    fn record_frame(&self, bytes: u32) {
+        self.state
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .outstanding
+            .push_back(bytes);
+    }
+
+    /// Separate initial frame credits from consumption. Explicit byte lengths
+    /// also support an older xterm batch callback finishing after ZMODEM.
+    fn take_ack(&self, bytes: Option<u32>) -> Option<u32> {
+        let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        if bytes.is_none() && state.initial_grants < 2 {
+            state.initial_grants += 1;
+            return Some(0);
+        }
+        match bytes {
+            Some(0) => None,
+            Some(bytes) => {
+                let position = state.outstanding.iter().position(|&n| n == bytes)?;
+                state.outstanding.remove(position)
+            }
+            None => state.outstanding.pop_front(),
+        }
+    }
+
+    fn resume(self: &Arc<Self>, bytes: Option<u32>) {
+        if let Some(bytes) = self.take_ack(bytes) {
+            if bytes > 0 {
+                if let Some(window) = self.receive_window.clone() {
+                    // Waiting for the SSH sender queue must not block WebSocket
+                    // Pong/control or upload input. Only two frame credits can
+                    // be in flight, including these tasks until release returns.
+                    let credits = Arc::clone(self);
+                    tokio::spawn(async move {
+                        tokio::select! {
+                            biased;
+                            _ = credits.cancel.cancelled() => return,
+                            result = window.release(bytes) => {
+                                if let Err(error) = result {
+                                    tracing::debug!("PTY receive credit arrived after channel closed: {error}");
+                                }
+                            }
+                        }
+                        credits.permits.add_permits(1);
+                    });
+                    return;
+                }
+            }
+            self.permits.add_permits(1);
+        }
+    }
+}
+
+type OutputControls = Arc<Mutex<HashMap<String, Arc<OutputCredits>>>>;
 
 #[derive(Debug, PartialEq, Eq)]
 enum SendOutcome {
@@ -229,11 +317,15 @@ async fn flush_output(
     connection_id: &str,
     accumulated: &mut Vec<u8>,
     cancel: &CancellationToken,
+    credits: &OutputCredits,
 ) -> SendOutcome {
     if accumulated.is_empty() {
         return SendOutcome::Sent;
     }
     let frame = encode_output_frame(connection_id, accumulated);
+    // Every frame has consumed exactly one permit. Publish its size before
+    // the WebSocket send, so even an immediate frontend Resume can match it.
+    credits.record_frame(accumulated.len() as u32);
     accumulated.clear();
     tokio::select! {
         biased;
@@ -636,7 +728,11 @@ impl WebSocketServer {
                 // Credit semaphore: 0 initial permits.  The PTY reader acquires
                 // 1 permit before each flush; the frontend grants permits via
                 // Resume messages (1 per frame processed by xterm).
-                let credits: OutputCredits = Arc::new(Semaphore::new(0));
+                let receive_window = self
+                    .connection_manager
+                    .get_pty_receive_window(&connection_id, generation)
+                    .await;
+                let credits = Arc::new(OutputCredits::new(receive_window, cancel_token.clone()));
                 output_controls
                     .lock()
                     .await
@@ -654,8 +750,8 @@ impl WebSocketServer {
                 send_control(&tx, &started).await?;
 
                 // Spawn the PTY reader task.
-                // `flush_output` blocks when the WS channel is full — this
-                // propagates back-pressure through output_tx to the SSH window.
+                // `flush_output` blocks when the WS channel is full. SSH window
+                // credits are returned separately, after actual frontend consumption.
                 let connection_manager = self.connection_manager.clone();
                 let connection_id_clone = connection_id.clone();
                 let tx_clone = tx.clone();
@@ -678,12 +774,6 @@ impl WebSocketServer {
                                     "PTY reader task cancelled for {}",
                                     connection_id_clone
                                 );
-                                let _ = flush_output(
-                                    &tx_clone,
-                                    &connection_id_clone,
-                                    &mut accumulated,
-                                    &cancel_token,
-                                ).await;
                                 return;
                             }
                             result = connection_manager.read_from_pty(
@@ -697,7 +787,7 @@ impl WebSocketServer {
                                 let ok = tokio::select! {
                                     biased;
                                     _ = cancel_token.cancelled() => false,
-                                    r = credits.acquire() => r.map(|p| { p.forget(); true }).unwrap_or(false),
+                                    r = credits.permits.acquire() => r.map(|p| { p.forget(); true }).unwrap_or(false),
                                 };
                                 if !ok {
                                     break;
@@ -707,6 +797,7 @@ impl WebSocketServer {
                                     &connection_id_clone,
                                     &mut accumulated,
                                     &cancel_token,
+                                    &credits,
                                 )
                                 .await
                                     == SendOutcome::Closed
@@ -731,7 +822,7 @@ impl WebSocketServer {
                                 let ok = tokio::select! {
                                     biased;
                                     _ = cancel_token.cancelled() => false,
-                                    r = credits.acquire() => r.map(|p| { p.forget(); true }).unwrap_or(false),
+                                    r = credits.permits.acquire() => r.map(|p| { p.forget(); true }).unwrap_or(false),
                                 };
                                 if !ok {
                                     break;
@@ -741,6 +832,7 @@ impl WebSocketServer {
                                     &connection_id_clone,
                                     &mut accumulated,
                                     &cancel_token,
+                                    &credits,
                                 )
                                 .await
                                     == SendOutcome::Closed
@@ -750,6 +842,28 @@ impl WebSocketServer {
                                 flush_deadline = None;
                             }
                             Err(e) => {
+                                if !accumulated.is_empty() {
+                                    let ok = tokio::select! {
+                                        biased;
+                                        _ = cancel_token.cancelled() => false,
+                                        r = credits.permits.acquire() => r.map(|p| { p.forget(); true }).unwrap_or(false),
+                                    };
+                                    if !ok {
+                                        break;
+                                    }
+                                    if flush_output(
+                                        &tx_clone,
+                                        &connection_id_clone,
+                                        &mut accumulated,
+                                        &cancel_token,
+                                        &credits,
+                                    )
+                                    .await
+                                        == SendOutcome::Closed
+                                    {
+                                        break;
+                                    }
+                                }
                                 tracing::error!(
                                     "Error reading from PTY {}: {}",
                                     connection_id_clone,
@@ -815,10 +929,14 @@ impl WebSocketServer {
                 );
                 Ok(PtyLifecycleEvent::None)
             }
-            WsMessage::Resume { connection_id } => {
+            WsMessage::Resume {
+                connection_id,
+                output_bytes,
+            } => {
                 tracing::debug!("Credit granted for connection: {}", connection_id);
-                if let Some(credits) = output_controls.lock().await.get(&connection_id) {
-                    credits.add_permits(1);
+                let credits = output_controls.lock().await.get(&connection_id).cloned();
+                if let Some(credits) = credits {
+                    credits.resume(output_bytes);
                 }
                 Ok(PtyLifecycleEvent::None)
             }
@@ -1161,5 +1279,50 @@ mod handshake_tests {
                 || character == '-'
                 || character == '_'));
         assert_ne!(first, second);
+    }
+}
+
+#[cfg(test)]
+mod receive_credit_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn initial_credits_cannot_ack_or_exceed_two_frames() {
+        let credits = Arc::new(OutputCredits::new(None, CancellationToken::new()));
+        credits.resume(Some(123));
+        assert_eq!(credits.permits.available_permits(), 0);
+        credits.resume(None);
+        credits.resume(None);
+        credits.resume(None);
+        assert_eq!(credits.permits.available_permits(), 2);
+    }
+
+    #[tokio::test]
+    async fn exact_ack_matches_out_of_order_frame_and_prevents_overcredit() {
+        let credits = Arc::new(OutputCredits::new(None, CancellationToken::new()));
+        credits.resume(None);
+        credits.resume(None);
+        for len in [32768, 17] {
+            credits.permits.acquire().await.unwrap().forget();
+            credits.record_frame(len);
+        }
+        credits.resume(Some(18));
+        assert_eq!(credits.permits.available_permits(), 0);
+        credits.resume(Some(17));
+        credits.resume(Some(17));
+        assert_eq!(credits.permits.available_permits(), 1);
+        credits.resume(Some(32768));
+        assert_eq!(credits.permits.available_permits(), 2);
+    }
+
+    #[tokio::test]
+    async fn older_frontend_ack_credits_the_oldest_outstanding_frame() {
+        let credits = Arc::new(OutputCredits::new(None, CancellationToken::new()));
+        credits.resume(None);
+        credits.resume(None);
+        credits.permits.acquire().await.unwrap().forget();
+        credits.record_frame(123);
+        assert_eq!(credits.take_ack(None), Some(123));
+        assert_eq!(credits.take_ack(None), None);
     }
 }

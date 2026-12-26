@@ -131,6 +131,14 @@ pub enum Msg {
     ChannelOpenSession {
         channel_ref: ChannelRef,
     },
+    ChannelOpenSessionManualWindow {
+        channel_ref: ChannelRef,
+        window_size: u32,
+    },
+    ReleaseReceiveWindow {
+        channel: ChannelId,
+        bytes: u32,
+    },
     ChannelOpenX11 {
         originator_address: String,
         originator_port: u32,
@@ -214,6 +222,35 @@ pub struct RemoteDisconnectInfo {
 pub enum DisconnectReason<E: From<crate::Error> + Send> {
     ReceivedDisconnect(RemoteDisconnectInfo),
     Error(E),
+}
+
+/// Replenishes the receive window of an opt-in manual-window channel.
+#[derive(Debug, Clone)]
+pub struct ReceiveWindowReleaser {
+    channel: ChannelId,
+    sender: Sender<Msg>,
+}
+
+impl ReceiveWindowReleaser {
+    /// Credit only bytes already consumed by the application.
+    pub async fn release(&self, bytes: u32) -> Result<(), crate::Error> {
+        self.sender
+            .send(Msg::ReleaseReceiveWindow {
+                channel: self.channel,
+                bytes,
+            })
+            .await
+            .map_err(|_| crate::Error::SendError)
+    }
+}
+
+impl Channel<Msg> {
+    pub fn receive_window_releaser(&self) -> ReceiveWindowReleaser {
+        ReceiveWindowReleaser {
+            channel: self.id,
+            sender: self.sender.clone(),
+        }
+    }
 }
 
 /// Handle to a session, used to send messages to a client outside of
@@ -472,6 +509,27 @@ impl<H: Handler> Handle<H> {
 
         self.sender
             .send(Msg::ChannelOpenSession { channel_ref })
+            .await
+            .map_err(|_| crate::Error::SendError)?;
+        self.wait_channel_confirmation(receiver, window_size_ref)
+            .await
+    }
+
+    /// Open a session with an explicitly replenished receive window.
+    /// Consumers must acknowledge processed data via its releaser.
+    pub async fn channel_open_session_manual_window(
+        &self,
+        window_size: u32,
+    ) -> Result<Channel<Msg>, crate::Error> {
+        if window_size == 0 { return Err(crate::Error::Inconsistent); }
+        let (sender, receiver) = unbounded_channel();
+        let channel_ref = ChannelRef::new(sender);
+        let window_size_ref = channel_ref.window_size().clone();
+        self.sender
+            .send(Msg::ChannelOpenSessionManualWindow {
+                channel_ref,
+                window_size,
+            })
             .await
             .map_err(|_| crate::Error::SendError)?;
         self.wait_channel_confirmation(receiver, window_size_ref)
@@ -1079,6 +1137,18 @@ impl Session {
             Msg::ChannelOpenSession { channel_ref } => {
                 let id = self.channel_open_session()?;
                 self.channels.insert(id, channel_ref);
+            }
+            Msg::ChannelOpenSessionManualWindow {
+                channel_ref,
+                window_size,
+            } => {
+                let id = self.channel_open_session_manual_window(window_size)?;
+                self.channels.insert(id, channel_ref);
+            }
+            Msg::ReleaseReceiveWindow { channel, bytes } => {
+                if let Some(ref mut enc) = self.common.encrypted {
+                    enc.release_receive_window(channel, bytes);
+                }
             }
             Msg::ChannelOpenX11 {
                 originator_address,

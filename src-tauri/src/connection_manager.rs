@@ -399,6 +399,21 @@ impl ConnectionManager {
             .map(|s| s.cancel.clone())
     }
 
+    /// A generation-specific receive-window handle; no session-map lock is held
+    /// when the WebSocket acknowledges frontend consumption.
+    pub async fn get_pty_receive_window(
+        &self,
+        connection_id: &str,
+        generation: u64,
+    ) -> Option<russh::client::ReceiveWindowReleaser> {
+        self.pty_sessions
+            .read()
+            .await
+            .get(connection_id)
+            .filter(|s| s.generation == generation)
+            .and_then(|s| s.receive_window.clone())
+    }
+
     /// Resize PTY terminal (send window-change to remote SSH channel).
     ///
     /// StartPty inserts the session only after SSH channel setup has completed.
@@ -608,6 +623,7 @@ mod tests {
         let (input_tx, _input_rx) = mpsc::channel::<PtyInput>(1);
         let (_output_tx, output_rx) = mpsc::channel::<Vec<u8>>(8);
         PtySession {
+            receive_window: None,
             generation: 1,
             input_tx,
             output_rx: Arc::new(tokio::sync::Mutex::new(output_rx)),
@@ -630,6 +646,7 @@ mod tests {
         let (output_tx, output_rx) = tokio::sync::mpsc::channel::<Vec<u8>>(8);
         let (resize_tx, _resize_rx) = tokio::sync::mpsc::channel::<(u32, u32)>(1);
         let session = PtySession {
+            receive_window: None,
             generation: 1,
             input_tx,
             output_rx: Arc::new(tokio::sync::Mutex::new(output_rx)),
@@ -673,6 +690,7 @@ mod tests {
         resize_tx.send((1, 1)).await.unwrap();
 
         let session = PtySession {
+            receive_window: None,
             generation: 1,
             input_tx,
             output_rx: Arc::new(tokio::sync::Mutex::new(output_rx)),
@@ -728,6 +746,7 @@ mod tests {
         let (_output_tx, output_rx) = mpsc::channel::<Vec<u8>>(1);
         let (resize_tx, _resize_rx) = mpsc::channel::<(u32, u32)>(1);
         let session = Arc::new(PtySession {
+            receive_window: None,
             generation: 9,
             input_tx,
             output_rx: Arc::new(tokio::sync::Mutex::new(output_rx)),

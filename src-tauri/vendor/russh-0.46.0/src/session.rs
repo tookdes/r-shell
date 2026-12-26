@@ -243,6 +243,43 @@ impl Encrypted {
         false
     }
 
+    pub fn account_received_data(
+        &mut self,
+        channel: ChannelId,
+        data: &[u8],
+        target: u32,
+    ) -> Result<bool, crate::Error> {
+        if let Some(parameters) = self.channels.get_mut(&channel) {
+            if parameters.manual_receive_window.is_some() {
+                let length = <u32 as std::convert::TryFrom<usize>>::try_from(data.len()).map_err(|_| crate::Error::Inconsistent)?;
+                parameters.sender_window_size = parameters
+                    .sender_window_size
+                    .checked_sub(length)
+                    .ok_or(crate::Error::Inconsistent)?;
+                return Ok(false);
+            }
+        }
+        Ok(self.adjust_window_size(channel, data, target))
+    }
+
+    pub fn release_receive_window(&mut self, id: ChannelId, bytes: u32) {
+        let Some(channel) = self.channels.get_mut(&id) else {
+            return;
+        };
+        let Some(limit) = channel.manual_receive_window else {
+            return;
+        };
+        if !channel.confirmed || bytes == 0 || bytes > limit - channel.sender_window_size {
+            return;
+        }
+        channel.sender_window_size += bytes;
+        push_packet!(self.write, {
+            self.write.push(msg::CHANNEL_WINDOW_ADJUST);
+            self.write.push_u32_be(channel.recipient_channel);
+            self.write.push_u32_be(bytes);
+        });
+    }
+
     fn flush_channel(write: &mut CryptoVec, channel: &mut ChannelParams) -> ChannelFlushResult {
         let mut pending_size = 0;
         while let Some((buf, a, from)) = channel.pending_data.pop_front() {
@@ -451,6 +488,7 @@ impl Encrypted {
                     recipient_channel: 0,
                     sender_channel: ChannelId(self.last_channel_id.0),
                     sender_window_size: window_size,
+                    manual_receive_window: None,
                     recipient_window_size: 0,
                     sender_maximum_packet_size: maxpacket,
                     recipient_maximum_packet_size: 0,

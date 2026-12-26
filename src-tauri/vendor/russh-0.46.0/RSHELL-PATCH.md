@@ -23,3 +23,17 @@ verification, strict KEX, key derivation, or rekey thresholds.
 The published standalone development Cargo.lock is omitted; R-Shell's own
 Cargo.lock controls dependency resolution. Remove this override after a planned
 migration to an upstream release carrying these fixes.
+
+## PTY receive-window extension
+
+R-Shell additionally opts only persistent interactive PTY session channels
+into a fixed manual receive window (`channel_open_session_manual_window`).
+The original automatic window adjustment remains the default for SFTP,
+noninteractive commands, forwarding, and server-side channels. The client
+emits WINDOW_ADJUST only for data bytes explicitly acknowledged through its
+channel-specific `ReceiveWindowReleaser`, and rejects data exceeding the
+advertised window. This keeps the existing unbounded internal channel queue
+from accumulating a whole ZMODEM transfer before the frontend consumes it.
+The normal SSH packet loop, control messages, rekey checks and ciphers are
+unchanged. The application returns credits after its frontend frame
+consumption; the protocol extension is local to the SSH client.

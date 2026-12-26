@@ -61,11 +61,15 @@ async function writeChunk(file: FileHandle, chunk: Uint8Array): Promise<void> {
 class ReceiveWriter {
   private chunks: Uint8Array[] = [];
   tail = Promise.resolve();
+  receivedBytes = 0;
 
   constructor(private file: FileHandle) {}
 
   append(bytes: number[]) {
-    if (bytes.length) this.chunks.push(Uint8Array.from(bytes));
+    if (bytes.length) {
+      this.receivedBytes += bytes.length;
+      this.chunks.push(Uint8Array.from(bytes));
+    }
   }
 
   flushFrame(): Promise<void> | undefined {
@@ -89,6 +93,10 @@ class ReceiveWriter {
 interface ReceiveState {
   cancel: AbortController;
   writer?: ReceiveWriter;
+  sawFin?: boolean;
+  released?: boolean;
+  finPrefix?: Uint8Array;
+  endProtocol?: () => void;
 }
 
 async function receiveFile(offer: ReceiveTransfer, state: ReceiveState): Promise<boolean> {
@@ -122,6 +130,11 @@ async function receiveFile(offer: ReceiveTransfer, state: ReceiveState): Promise
       cancelled,
     ]);
     await writer.tail;
+    // zmodem.js verifies ZEOF against the number of parsed bytes, but not
+    // against the size originally advertised in ZFILE.
+    if (!signal.aborted && details.size !== null && writer.receivedBytes !== details.size) {
+      throw new Error(`Received file size mismatch: expected ${details.size}, received ${writer.receivedBytes}`);
+    }
     return !signal.aborted;
   } finally {
     signal.removeEventListener('abort', cancelWait);
@@ -242,6 +255,42 @@ async function selectAndSendFiles(
   return { sent, cancelled: false };
 }
 
+// lrzsz can finish successfully yet its final "OO" be swallowed by a
+// terminal driver as it restores termios. Only recover if there is actual
+// terminal output after the CRC-validated ZFIN; binary protocol bytes and
+// CAN sequences must still be processed as errors, never as completion.
+function ignoredZmodemFlow(byte: number): boolean {
+  return byte === 0x11 || byte === 0x13 || byte === 0x91 || byte === 0x93;
+}
+
+function exactTerminalSuffix(raw: Uint8Array, parsed: number[]): Uint8Array | undefined {
+  // The library strips XON/XOFF and their high-bit forms before parsing.
+  // They can also be legitimate UTF-8 continuation bytes after ZFIN. Map
+  // back to the original bytes only if the garbage exactly matches the
+  // final suffix of the raw frame, ignoring those protocol flow bytes.
+  let at = raw.length - 1;
+  for (let i = parsed.length - 1; i >= 0; i--) {
+    while (at >= 0 && ignoredZmodemFlow(raw[at])) at--;
+    if (at < 0 || raw[at] !== parsed[i]) return;
+    at--;
+  }
+  return raw.subarray(at + 1);
+}
+
+function terminalTail(bytes: Uint8Array): boolean {
+  if (bytes.length === 0) return false;
+  for (const byte of bytes) {
+    if (byte < 32 && byte !== 8 && byte !== 9 && byte !== 10 && byte !== 13 && byte !== 27) {
+      return false;
+    }
+  }
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(bytes, { stream: true }).length > 0;
+  } catch {
+    return false;
+  }
+}
+
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
@@ -269,7 +318,7 @@ export async function createZmodemTransferController(
     activeReceive?.cancel.abort();
     activeSend?.abort();
     try {
-      if (!session.has_ended()) session.abort();
+      if (!activeReceive?.released && !session.has_ended()) session.abort();
     } catch (_abortError) {
       // The peer may already have ended the session.
     }
@@ -280,7 +329,7 @@ export async function createZmodemTransferController(
   const handleReceiveSession = (session: Session) => {
     const state: ReceiveState = { cancel: new AbortController() };
     activeReceive = state;
-    let received = 0;
+    const received: string[] = [];
     // ZEOF makes the protocol request the next offer immediately, possibly
     // before the preceding destination has flushed or closed. Opening the
     // same selected path for the next file must not race the previous writer.
@@ -291,24 +340,32 @@ export async function createZmodemTransferController(
       lastFile = lastFile.then(() => receiveFile(offer, state))
         .then((saved) => {
           if (saved && !state.cancel.signal.aborted) {
-            received += 1;
-            callbacks.notifySuccess(i18n.t('ptyTerminal.zmodem.fileReceived', {
-              name: safeReceivedFilename(offer.get_details().name),
-            }));
+            received.push(safeReceivedFilename(offer.get_details().name));
           }
         })
         .catch((error: unknown) => fail(session, error));
     });
-    session.on('session_end', () => {
+    // The library's receive event is emitted only for a CRC-checked header
+    // or subpacket. The ZFIN handler itself must also return successfully;
+    // any earlier unexpected header throws and the caller aborts.
+    session.on('receive', (event) => {
+      if (event.NAME === 'ZFIN') state.sawFin = true;
+    });
+    state.endProtocol = () => {
       if (sessionEnded) return;
       sessionEnded = true;
+      state.released = true;
       void lastFile.then(() => {
-        if (received > 0 && !state.cancel.signal.aborted) {
-          callbacks.notifySuccess(i18n.t('ptyTerminal.zmodem.downloadComplete', { count: received }));
+        if (received.length > 0 && !state.cancel.signal.aborted) {
+          for (const name of received) {
+            callbacks.notifySuccess(i18n.t('ptyTerminal.zmodem.fileReceived', { name }));
+          }
+          callbacks.notifySuccess(i18n.t('ptyTerminal.zmodem.downloadComplete', { count: received.length }));
         }
         finish(session);
       });
-    });
+    };
+    session.on('session_end', () => state.endProtocol?.());
     void session.start().catch((error: unknown) => fail(session, error));
   };
 
@@ -345,11 +402,16 @@ export async function createZmodemTransferController(
   // must still happen for the frame in which a session ends so the trailing
   // bytes after the ZMODEM "OO" marker are not lost.
   let consumeHadActiveSession = false;
+  let postFinGarbage: number[] | undefined;
 
-  const sentry: Sentry = new zmodem.Sentry({
+  const makeSentry = (): Sentry => new zmodem.Sentry({
     to_terminal(octets) {
       if (consumeHadActiveSession && octets.length > 0) {
-        callbacks.writeTerminal(Uint8Array.from(octets));
+        if (postFinGarbage && activeReceive?.sawFin && !activeReceive.released) {
+          for (const byte of octets) postFinGarbage.push(byte);
+        } else {
+          callbacks.writeTerminal(Uint8Array.from(octets));
+        }
       }
     },
     sender(octets) {
@@ -374,12 +436,89 @@ export async function createZmodemTransferController(
     on_retract() {},
   });
 
+  let sentry = makeSentry();
+
+  const consumeFinTail = (receive: ReceiveState, bytes: Uint8Array, alreadyParsed = false) => {
+    // The only protocol bytes left after the checked ZFIN are "OO".
+    // Preserve arbitrary terminal bytes after that marker (including
+    // UTF-8 continuation bytes which otherwise look like XON/XOFF).
+    const tail = receive.finPrefix
+      ? Uint8Array.from([...receive.finPrefix, ...bytes])
+      : bytes;
+    let first = 0;
+    while (first < tail.length && ignoredZmodemFlow(tail[first])) first++;
+    if (first === tail.length) {
+      receive.finPrefix = undefined;
+      return;
+    }
+    let second = first + 1;
+    if (tail[first] === 0x4f) {
+      while (second < tail.length && ignoredZmodemFlow(tail[second])) second++;
+    }
+    if (second === tail.length) {
+      receive.finPrefix = tail.slice(first, first + 1);
+      return;
+    }
+    const prefix = tail[first];
+    const haveOO = prefix === 0x4f && tail[second] === 0x4f;
+    const shell = tail.subarray(first);
+    if (!haveOO && shell.length < 3 && shell.every(byte => byte === 0x2a)) {
+      // A retransmitted ZMODEM header begins with one or two '*'.
+      // Wait for the third byte rather than mistaking it for a prompt.
+      receive.finPrefix = shell;
+      return;
+    }
+    receive.finPrefix = undefined;
+    if (haveOO || terminalTail(shell)) {
+      // Valid ZEOF + ZFIN were already handled. Accept the final OO,
+      // or evidence that the shell resumed without it. Release local
+      // detection without sending CAN into a process that has exited.
+      sentry = makeSentry();
+      receive.endProtocol?.();
+      const trailing = haveOO ? tail.subarray(second + 1) : shell;
+      if (trailing.length) callbacks.writeTerminal(trailing);
+    } else {
+      // Not a terminal tail; let the library reject unexpected/abort
+      // bytes rather than hiding an actual protocol failure.
+      if (alreadyParsed) throw new Error('Unexpected binary data after ZFIN');
+      sentry.consume(tail);
+    }
+  };
+
   return {
     consume(bytes, acknowledge) {
       consumeHadActiveSession = activeSession !== null;
-      sentry.consume(bytes);
+      const receive = activeReceive;
+      if (receive?.released) {
+        // The wire transfer is finished; the disk writer may still be
+        // settling. Do not let a stale ZMODEM parser eat real shell output.
+        callbacks.writeTerminal(bytes);
+        acknowledge?.();
+        return;
+      }
+      if (receive?.sawFin) {
+        consumeFinTail(receive, bytes);
+        acknowledge?.();
+        return;
+      }
+      // Some peers/PTYs coalesce ZFIN with the returning shell prompt.
+      // The library may report the prompt as garbage while keeping the
+      // receive state active. Capture it only after the validated ZFIN.
+      postFinGarbage = [];
+      let coalesced: number[];
+      try {
+        sentry.consume(bytes);
+        coalesced = postFinGarbage;
+      } finally {
+        postFinGarbage = undefined;
+      }
       const session = activeSession;
       const written = activeReceive?.writer?.flushFrame();
+      if (activeReceive?.sawFin && coalesced.length) {
+        const tail = exactTerminalSuffix(bytes, coalesced);
+        if (tail) consumeFinTail(activeReceive, tail, true);
+        else callbacks.writeTerminal(Uint8Array.from(coalesced));
+      }
       if (session && written) {
         void written.then(acknowledge, (error: unknown) => {
           fail(session, error);
@@ -393,13 +532,14 @@ export async function createZmodemTransferController(
       return activeSession !== null;
     },
     abort(silent = true) {
+      const released = activeReceive?.released;
       activeReceive?.cancel.abort();
       activeSend?.abort();
       activeReceive = undefined;
       activeSend = undefined;
       const session = activeSession;
       try {
-        if (session && !session.has_ended()) session.abort();
+        if (session && !released && !session.has_ended()) session.abort();
       } catch (_error) {
         // Best-effort cleanup during protocol recovery or socket/component teardown.
       }

@@ -333,6 +333,7 @@ pub enum PtyInput {
 // PTY session handle for interactive shell
 pub struct PtySession {
     pub(crate) generation: u64,
+    pub(crate) receive_window: Option<client::ReceiveWindowReleaser>,
     pub input_tx: mpsc::Sender<PtyInput>,
     pub output_rx: Arc<tokio::sync::Mutex<mpsc::Receiver<Vec<u8>>>>,
     /// Sender for resize requests (cols, rows) — forwarded to the SSH channel
@@ -824,7 +825,9 @@ impl SshClient {
                 .and_then(bash_version_from_probe);
 
             // Open a new SSH channel
-            let mut channel = session.channel_open_session().await?;
+            let mut channel = session
+                .channel_open_session_manual_window(512 * 1024)
+                .await?;
             let bash_terminal_modes = [(Pty::ECHO, 0), (Pty::ECHONL, 0)];
             let terminal_modes = if bash_version.is_some() {
                 bash_terminal_modes.as_slice()
@@ -861,7 +864,9 @@ impl SshClient {
                         "[PTY] TrueColor login-shell exec wrapper rejected; reopening a fresh channel for request_shell"
                     );
                     let _ = channel.close().await;
-                    channel = session.channel_open_session().await?;
+                    channel = session
+                        .channel_open_session_manual_window(512 * 1024)
+                        .await?;
                     channel
                         .request_pty(true, "xterm-256color", cols, rows, 0, 0, terminal_modes)
                         .await?;
@@ -876,6 +881,11 @@ impl SshClient {
                 let _ = channel.set_env(false, "RUNEWIDTH_EASTASIAN", "0").await;
                 channel.request_shell(true).await?;
             }
+
+            // Bound the bytes pending in every receive queue, including russh's
+            // internal channel queue. Only frontend consumption replenishes
+            // this independent PTY receive window.
+            let receive_window = Some(channel.receive_window_releaser());
 
             // Create channels for bidirectional communication (like ttyd's pty_buf)
             // Increased capacity for better buffering during fast input
@@ -958,6 +968,7 @@ impl SshClient {
                         msg = channel.wait() => {
                             match msg {
                                 Some(ChannelMsg::Data { data }) => {
+                                    if data.is_empty() { continue; }
                                     stats.record_data(data.len());
                                     // First shell output: inject the startup command now.
                                     if let Some(bytes) = pending_startup.take() {
@@ -970,6 +981,7 @@ impl SshClient {
                                     }
                                 }
                                 Some(ChannelMsg::ExtendedData { data, .. }) => {
+                                    if data.is_empty() { continue; }
                                     stats.record_extended_data(data.len());
                                     if output_tx.send(data.to_vec()).await.is_err() {
                                         break;
@@ -1062,6 +1074,7 @@ impl SshClient {
 
             Ok(PtySession {
                 generation,
+                receive_window,
                 input_tx,
                 output_rx: Arc::new(tokio::sync::Mutex::new(output_rx)),
                 resize_tx,

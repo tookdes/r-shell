@@ -36,6 +36,7 @@ declare module 'zmodem.js' {
     get_role(): 'send' | 'receive';
     on(event: 'offer', callback: (offer: ReceiveTransfer) => void): this;
     on(event: 'session_end', callback: () => void): this;
+    on(event: 'receive', callback: (event: { NAME?: string }) => void): this;
     start(): Promise<ReceiveTransfer | void>;
     send_offer(details: {
       name: string;

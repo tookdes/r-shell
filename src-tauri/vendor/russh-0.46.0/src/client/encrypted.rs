@@ -513,7 +513,7 @@ impl Session {
                 let data = r.read_string().map_err(crate::Error::from)?;
                 let target = self.common.config.window_size;
                 if let Some(ref mut enc) = self.common.encrypted {
-                    if enc.adjust_window_size(channel_num, data, target) {
+                    if enc.account_received_data(channel_num, data, target)? {
                         let next_window =
                             client.adjust_window(channel_num, self.target_window_size);
                         if next_window > 0 {
@@ -538,7 +538,7 @@ impl Session {
                 let data = r.read_string().map_err(crate::Error::from)?;
                 let target = self.common.config.window_size;
                 if let Some(ref mut enc) = self.common.encrypted {
-                    if enc.adjust_window_size(channel_num, data, target) {
+                    if enc.account_received_data(channel_num, data, target)? {
                         let next_window =
                             client.adjust_window(channel_num, self.target_window_size);
                         if next_window > 0 {
@@ -760,6 +760,7 @@ impl Session {
                         sender_channel: id,
                         recipient_window_size: msg.recipient_window_size,
                         sender_window_size: self.common.config.window_size,
+                        manual_receive_window: None,
                         recipient_maximum_packet_size: msg.recipient_maximum_packet_size,
                         sender_maximum_packet_size: self.common.config.maximum_packet_size,
                         confirmed: true,

@@ -109,6 +109,87 @@ describe('ZMODEM receive frame credits', () => {
     expect(errors).toEqual([]);
   });
 
+  it('keeps prompt bytes when a real peer finishes ZFIN without emitting OO', async () => {
+    const finalWrite = deferred();
+    const { controller, file, notices, terminal, errors } = await receive(3, async (bytes) => {
+      await finalWrite.promise;
+      return bytes.length;
+    });
+    controller.consume(packet(Uint8Array.of(1, 2, 3), 'end_no_ack'));
+    controller.consume(header('ZEOF', 3));
+    controller.consume(header('ZFIN'));
+    const prompt = Buffer.from('\n云端$ ');
+    controller.consume(prompt);
+    expect(Buffer.concat(terminal).toString()).toContain('云端$ ');
+    expect(controller.isActive()).toBe(true);
+    expect(notices).toEqual([]);
+    finalWrite.resolve();
+    await vi.waitFor(() => expect(controller.isActive()).toBe(false));
+    expect(file.close).toHaveBeenCalledOnce();
+    expect(errors).toEqual([]);
+    expect(notices).toHaveLength(2);
+  });
+
+  it('handles a verified ZFIN and terminal prompt coalesced in one PTY frame', async () => {
+    const { controller, notices, terminal, errors } = await receive(1, async b => b.length);
+    controller.consume(packet(Uint8Array.of(1), 'end_no_ack'));
+    controller.consume(header('ZEOF', 1));
+    controller.consume(join(header('ZFIN'), Buffer.from('\n云端$ ')));
+    await vi.waitFor(() => expect(controller.isActive()).toBe(false));
+    expect(Buffer.concat(terminal).toString()).toContain('云端$ ');
+    expect(errors).toEqual([]);
+    expect(notices).toHaveLength(2);
+  });
+
+  it('preserves UTF-8 prompt after OO coalesced with verified ZFIN', async () => {
+    const { controller, notices, terminal, errors } = await receive(1, async b => b.length);
+    controller.consume(packet(Uint8Array.of(1), 'end_no_ack'));
+    controller.consume(header('ZEOF', 1));
+    controller.consume(join(header('ZFIN'), Buffer.from('OO云$ ')));
+    await vi.waitFor(() => expect(controller.isActive()).toBe(false));
+    expect(Buffer.concat(terminal).toString()).toContain('云$ ');
+    expect(errors).toEqual([]);
+    expect(notices).toHaveLength(2);
+  });
+
+  it('handles a fragmented OO marker without swallowing subsequent UTF-8 terminal bytes', async () => {
+    const { controller, notices, terminal } = await receive(1, async b => b.length);
+    controller.consume(packet(Uint8Array.of(1), 'end_no_ack'));
+    controller.consume(header('ZEOF', 1));
+    controller.consume(header('ZFIN'));
+    controller.consume(Buffer.from('O'));
+    expect(controller.isActive()).toBe(true);
+    const prompt = Buffer.from('云端$ '); // 云 encodes to E4 BA 91
+    controller.consume(Buffer.concat([Buffer.from('O'), prompt]));
+    await vi.waitFor(() => expect(controller.isActive()).toBe(false));
+    expect(Buffer.concat(terminal).toString()).toContain('云端$ ');
+    expect(notices).toHaveLength(2);
+  });
+
+  it('does not report success for a short file even after ZEOF and ZFIN', async () => {
+    const { controller, errors, notices, file } = await receive(4, async b => b.length);
+    controller.consume(packet(Uint8Array.of(1, 2, 3), 'end_no_ack'));
+    controller.consume(header('ZEOF', 3));
+    controller.consume(header('ZFIN'));
+    controller.consume(Buffer.from('\n$ '));
+    await vi.waitFor(() => expect(controller.isActive()).toBe(false));
+    expect(file.close).toHaveBeenCalledOnce();
+    expect(notices).toEqual([]);
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toContain('expected 4, received 3');
+  });
+
+  it('does not interpret binary abort bytes as a successful terminal tail after ZFIN', async () => {
+    const { controller, notices } = await receive(1, async b => b.length);
+    controller.consume(packet(Uint8Array.of(1), 'end_no_ack'));
+    controller.consume(header('ZEOF', 1));
+    controller.consume(header('ZFIN'));
+    expect(() => controller.consume(Buffer.alloc(5, 0x18))).toThrow();
+    controller.abort();
+    await Promise.resolve();
+    expect(notices).toEqual([]);
+  });
+
   it('immediately aborts a failed disk write and closes the file without waiting for ZEOF', async () => {
     const { controller, errors, file, notices } = await receive(9000, async () => { throw Error('disk full'); });
     const credit = vi.fn();

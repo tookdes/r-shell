@@ -318,3 +318,92 @@ async fn check_upload(
     }
     Ok(())
 }
+
+// Byte-window backpressure must not suspend the SSH event loop: a side
+// channel can run while the PTY is out of receive credits.
+#[tokio::test]
+#[ignore = "requires a local OpenSSH server and util-linux on Linux"]
+async fn manual_pty_receive_window_pauses_and_resumes_across_rekeys() -> Result<()> {
+    const WINDOW: usize = 64 * 1024;
+    let fixture = Fixture::start("128K", 1 << 30, true).await?;
+    let payload = random_payload();
+    let path = fixture.dir.path().join("payload");
+    fs::write(&path, &payload)?;
+    let command = format!(
+        "script -qefc 'stty -echo -opost; cat {}; read reply; printf ACK:%s \"$reply\"' /dev/null",
+        path.display()
+    );
+    tokio::time::timeout(Duration::from_secs(30), async {
+        let mut chan = fixture
+            .session
+            .channel_open_session_manual_window(WINDOW as u32)
+            .await?;
+        let release = chan.receive_window_releaser();
+        chan.exec(true, command).await?;
+        let mut received = 0;
+        while received < WINDOW {
+            match chan.wait().await {
+                Some(ChannelMsg::Data { data }) => {
+                    ensure!(received + data.len() <= WINDOW);
+                    ensure!(&payload[received..received + data.len()] == &data[..]);
+                    received += data.len();
+                }
+                Some(_) => (),
+                None => anyhow::bail!("channel ended before initial window drained"),
+            }
+        }
+
+        // No data may arrive while all receive bytes are unacknowledged.
+        let paused: std::result::Result<anyhow::Result<()>, _> =
+            tokio::time::timeout(Duration::from_millis(300), async {
+                while let Some(msg) = chan.wait().await {
+                    if matches!(
+                        msg,
+                        ChannelMsg::Data { .. } | ChannelMsg::ExtendedData { .. }
+                    ) {
+                        anyhow::bail!("peer sent data beyond the uncredited window");
+                    }
+                }
+                anyhow::bail!("channel ended while paused");
+            })
+            .await;
+        ensure!(paused.is_err(), "paused receive did not obey its window");
+
+        // An unrelated channel on the same SSH connection still works.
+        let mut side = fixture.session.channel_open_session().await?;
+        side.exec(true, "printf SIDE").await?;
+        let mut side_output = Vec::new();
+        while let Some(msg) = side.wait().await {
+            if let ChannelMsg::Data { data } = msg {
+                side_output.extend_from_slice(&data);
+            }
+        }
+        ensure!(side_output == b"SIDE");
+
+        // The window is replenished only as actual bytes are consumed.
+        release.release(WINDOW as u32).await?;
+        let mut reply = Vec::new();
+        while let Some(msg) = chan.wait().await {
+            if let ChannelMsg::Data { data } = msg {
+                if received < payload.len() {
+                    ensure!(received + data.len() <= payload.len());
+                    ensure!(&payload[received..received + data.len()] == &data[..]);
+                    received += data.len();
+                    release.release(data.len() as u32).await?;
+                    if received == payload.len() {
+                        chan.data(&b"alive\n"[..]).await?;
+                    }
+                } else {
+                    reply.extend_from_slice(&data);
+                    release.release(data.len() as u32).await?;
+                }
+            }
+        }
+        ensure!(received == payload.len());
+        ensure!(reply == b"ACK:alive");
+        anyhow::Ok(())
+    })
+    .await??;
+    fixture.assert_rekeyed()?;
+    fixture.assert_compressed()
+}

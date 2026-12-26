@@ -247,6 +247,11 @@ describe('PtyTerminal background output flow', () => {
         for (const done of completions.splice(0)) done();
       });
       expect(resumeCount(socket)).toBe(credits + 2);
+      expect(sentJsonMessages(socket).filter(msg => msg.type === 'Resume').slice(-2))
+        .toEqual([
+          { type: 'Resume', connection_id: 'background-tab', output_bytes: new TextEncoder().encode(first).length },
+          { type: 'Resume', connection_id: 'background-tab', output_bytes: new TextEncoder().encode(second).length },
+        ]);
       output = '';
     }
   });
