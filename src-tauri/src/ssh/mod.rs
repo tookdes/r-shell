@@ -25,11 +25,14 @@ pub static PREFERRED_HOST_KEY_ALGOS: &[russh_keys::key::Name] = &[
 ];
 
 const LOGIN_SHELL_PROBE: &str = r#"/bin/sh -c 'printf "__RSHELL_LOGIN_SHELL__%s" "${SHELL-}"'"#;
-const BASH_VERSION_PROBE: &str = r#"printf '__RSHELL_BASH_VERSION__%s' "${BASH_VERSION-}""#;
-const LOGIN_SHELL_MARKER: &str = "__RSHELL_LOGIN_SHELL__";
+const SHELL_VERSION_PROBE: &str = r#"printf '__RSHELL_BASH_VERSION__%s' "${BASH_VERSION-}"; printf '__RSHELL_ZSH_VERSION__%s' "${ZSH_VERSION-}""#;
 const BASH_VERSION_MARKER: &str = "__RSHELL_BASH_VERSION__";
-const BASH_SHELL_INTEGRATION_PREFIX: &str = r#" stty echo; __rshell_report_cwd(){ local p=${PWD//%/%25}; p=${p// /%20}; p=${p//#/%23}; p=${p//\?/%3F}; printf '\033]7;file://%s%s\033\\' "${HOSTNAME:-localhost}" "$p"; }; "#;
-const BASH_SHELL_INTEGRATION_SUFFIX: &str = "printf '\\r\\033[2K'\n";
+const ZSH_VERSION_MARKER: &str = "__RSHELL_ZSH_VERSION__";
+// In zsh substitution patterns, an unescaped leading % or # anchors the match.
+const SHELL_INTEGRATION_PREFIX: &str = r#" stty echo; __rshell_report_cwd(){ local p=${PWD//\%/%25}; p=${p// /%20}; p=${p//\#/%23}; p=${p//\?/%3F}; printf '\033]7;file://%s%s\033\\' "${HOSTNAME:-localhost}" "$p"; }; "#;
+const SHELL_INTEGRATION_SUFFIX: &str = "printf '\\r\\033[2K'\n";
+
+const LOGIN_SHELL_MARKER: &str = "__RSHELL_LOGIN_SHELL__";
 
 const PTY_LOOP_STATS_INTERVAL: Duration = Duration::from_secs(10);
 const PTY_NON_DATA_WAKEUP_WARN_THRESHOLD: u64 = 1_000;
@@ -152,12 +155,36 @@ pub(crate) struct BashVersion {
     pub(crate) minor: u32,
 }
 
+/// Login shell family that supports the OSC 7 cwd integration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RemoteShell {
+    Bash(BashVersion),
+    Zsh,
+}
+
 pub(crate) fn bash_version_from_probe(output: &str) -> Option<BashVersion> {
-    let version = output.rsplit_once(BASH_VERSION_MARKER)?.1.trim();
+    let version = output.rsplit_once(BASH_VERSION_MARKER)?.1;
+    let version = version.split(ZSH_VERSION_MARKER).next()?.trim();
     let mut parts = version.split('.');
     let major = parts.next()?.parse().ok()?;
     let minor = parts.next()?.parse().ok()?;
     Some(BashVersion { major, minor })
+}
+
+pub(crate) fn zsh_version_from_probe(output: &str) -> Option<&str> {
+    let version = output.rsplit_once(ZSH_VERSION_MARKER)?.1.trim();
+    let version = version.split_whitespace().next()?;
+    (!version.is_empty()).then_some(version)
+}
+
+/// Detect Bash or zsh from the combined version probe. Bash is checked first
+/// so a shell that exports both variables (unusual, but possible) keeps the
+/// Bash integration.
+pub(crate) fn remote_shell_from_probe(output: &str) -> Option<RemoteShell> {
+    if let Some(version) = bash_version_from_probe(output) {
+        return Some(RemoteShell::Bash(version));
+    }
+    zsh_version_from_probe(output).map(|_| RemoteShell::Zsh)
 }
 
 pub(crate) fn login_shell_from_probe(output: &str) -> Option<&str> {
@@ -240,9 +267,26 @@ pub(crate) fn bash_shell_integration_command(version: BashVersion) -> Vec<u8> {
 
     format!(
         "{}{}{}",
-        BASH_SHELL_INTEGRATION_PREFIX, prompt_command, BASH_SHELL_INTEGRATION_SUFFIX
+        SHELL_INTEGRATION_PREFIX, prompt_command, SHELL_INTEGRATION_SUFFIX
     )
     .into_bytes()
+}
+
+/// zsh has no `PROMPT_COMMAND`; the standard hook array is `precmd_functions`,
+/// which zsh runs before every prompt regardless of the prompt theme.
+pub(crate) fn zsh_shell_integration_command() -> Vec<u8> {
+    format!(
+        "{}precmd_functions+=(__rshell_report_cwd); {}",
+        SHELL_INTEGRATION_PREFIX, SHELL_INTEGRATION_SUFFIX
+    )
+    .into_bytes()
+}
+
+pub(crate) fn shell_integration_command(shell: RemoteShell) -> Vec<u8> {
+    match shell {
+        RemoteShell::Bash(version) => bash_shell_integration_command(version),
+        RemoteShell::Zsh => zsh_shell_integration_command(),
+    }
 }
 
 /// Compression algorithms to advertise, ordered so zlib is preferred over none.
@@ -744,14 +788,14 @@ impl SshClient {
             // Run the probes on separate exec channels: `BASH_VERSION` is an
             // unexported shell variable, while the POSIX login-shell probe must
             // also work when the account's remote shell is fish/csh/etc.
-            let (login_probe_result, bash_probe_result) = tokio::join!(
+            let (login_probe_result, version_probe_result) = tokio::join!(
                 tokio::time::timeout(
                     Duration::from_secs(2),
                     self.execute_command(LOGIN_SHELL_PROBE)
                 ),
                 tokio::time::timeout(
                     Duration::from_secs(2),
-                    self.execute_command(BASH_VERSION_PROBE)
+                    self.execute_command(SHELL_VERSION_PROBE)
                 )
             );
             let login_shell = login_probe_result
@@ -760,17 +804,17 @@ impl SshClient {
                 .as_deref()
                 .and_then(login_shell_from_probe)
                 .map(str::to_owned);
-            let bash_version = bash_probe_result
+            let shell = version_probe_result
                 .ok()
                 .and_then(Result::ok)
                 .as_deref()
-                .and_then(bash_version_from_probe);
+                .and_then(remote_shell_from_probe);
 
             // Open a new SSH channel
             let mut channel = session.channel_open_session().await?;
-            let bash_terminal_modes = [(Pty::ECHO, 0), (Pty::ECHONL, 0)];
-            let terminal_modes = if bash_version.is_some() {
-                bash_terminal_modes.as_slice()
+            let shell_terminal_modes = [(Pty::ECHO, 0), (Pty::ECHONL, 0)];
+            let terminal_modes = if shell.is_some() {
+                shell_terminal_modes.as_slice()
             } else {
                 &[]
             };
@@ -827,8 +871,8 @@ impl SshClient {
 
             // Clone channel for input task
             let mut input_channel = channel.make_writer();
-            if let Some(version) = bash_version {
-                let integration_command = bash_shell_integration_command(version);
+            if let Some(shell) = shell {
+                let integration_command = shell_integration_command(shell);
                 input_channel.write_all(&integration_command).await?;
                 input_channel.flush().await?;
             }

@@ -21,7 +21,8 @@ export interface ZmodemTransferCallbacks {
 }
 
 export interface ZmodemTransferController {
-  consume(bytes: Uint8Array): boolean;
+  /** Acknowledge once disk writes from this frame settle; control frames need no wait. */
+  consume(bytes: Uint8Array, acknowledge?: () => void): void;
   isActive(): boolean;
   abort(silent?: boolean): void;
 }
@@ -54,7 +55,45 @@ async function writeChunk(file: FileHandle, chunk: Uint8Array): Promise<void> {
   }
 }
 
-async function receiveFile(offer: ReceiveTransfer): Promise<boolean> {
+// zmodem.js calls on_input synchronously for each decoded subpacket; it does
+// not await callback promises. Batch those subpackets per incoming PTY frame,
+// serialize file writes, and let the PTY credit window bound the queue.
+class ReceiveWriter {
+  private chunks: Uint8Array[] = [];
+  tail = Promise.resolve();
+
+  constructor(private file: FileHandle) {}
+
+  append(bytes: number[]) {
+    if (bytes.length) this.chunks.push(Uint8Array.from(bytes));
+  }
+
+  flushFrame(): Promise<void> | undefined {
+    if (!this.chunks.length) return;
+    const chunks = this.chunks;
+    this.chunks = [];
+    let data = chunks[0];
+    if (chunks.length > 1) {
+      data = new Uint8Array(chunks.reduce((n, chunk) => n + chunk.length, 0));
+      let at = 0;
+      for (const chunk of chunks) {
+        data.set(chunk, at);
+        at += chunk.length;
+      }
+    }
+    this.tail = this.tail.then(() => writeChunk(this.file, data));
+    return this.tail;
+  }
+}
+
+interface ReceiveState {
+  cancel: AbortController;
+  writer?: ReceiveWriter;
+}
+
+async function receiveFile(offer: ReceiveTransfer, state: ReceiveState): Promise<boolean> {
+  const { signal } = state.cancel;
+  if (signal.aborted) return false;
   const details = offer.get_details();
   const name = safeReceivedFilename(details.name);
   const destination = await saveDialog({
@@ -62,24 +101,33 @@ async function receiveFile(offer: ReceiveTransfer): Promise<boolean> {
     defaultPath: name,
   });
 
+  if (signal.aborted) return false;
   if (!destination) {
     await offer.skip();
     return false;
   }
 
   const file = await openFile(destination, { write: true, create: true, truncate: true });
-  let writeChain = Promise.resolve();
+  const writer = new ReceiveWriter(file);
+  let cancelWait: () => void = () => {};
   try {
-    await offer.accept({
-      on_input(bytes) {
-        const chunk = Uint8Array.from(bytes);
-        writeChain = writeChain.then(() => writeChunk(file, chunk));
-      },
-    });
-    await writeChain;
-    return true;
+    if (signal.aborted) return false;
+    state.writer = writer;
+    // accept() in zmodem.js 0.1.10 may stay pending on a cancelled session.
+    // Do not keep an open file waiting for ZEOF after a WS close or write error.
+    const cancelled = new Promise<void>((resolve) => { cancelWait = resolve; });
+    signal.addEventListener('abort', cancelWait, { once: true });
+    await Promise.race([
+      offer.accept({ on_input(bytes) { writer.append(bytes); } }),
+      cancelled,
+    ]);
+    await writer.tail;
+    return !signal.aborted;
   } finally {
-    await writeChain.catch(() => undefined);
+    signal.removeEventListener('abort', cancelWait);
+    if (state.writer === writer) state.writer = undefined;
+    // An in-flight write must finish before the handle is closed, even on abort.
+    await writer.tail.catch(() => undefined);
     await file.close();
   }
 }
@@ -176,16 +224,20 @@ export async function createZmodemTransferController(
 ): Promise<ZmodemTransferController> {
   const zmodem = await import('zmodem.js');
   let activeSession: Session | null = null;
+  let activeReceive: ReceiveState | undefined;
 
   // Session callbacks can arrive after an abort. Never let a stale session
   // clear the state of a newer transfer that has already started.
   const finish = (session: Session) => {
     if (activeSession !== session) return;
     activeSession = null;
+    activeReceive = undefined;
     callbacks.setActive(false);
   };
 
   const fail = (session: Session, error: unknown) => {
+    if (activeSession !== session) return;
+    activeReceive?.cancel.abort();
     try {
       if (!session.has_ended()) session.abort();
     } catch (_abortError) {
@@ -196,14 +248,19 @@ export async function createZmodemTransferController(
   };
 
   const handleReceiveSession = (session: Session) => {
+    const state: ReceiveState = { cancel: new AbortController() };
+    activeReceive = state;
     let received = 0;
-    const pendingReceives = new Set<Promise<void>>();
+    // ZEOF makes the protocol request the next offer immediately, possibly
+    // before the preceding destination has flushed or closed. Opening the
+    // same selected path for the next file must not race the previous writer.
+    let lastFile = Promise.resolve();
     let sessionEnded = false;
     callbacks.notifyInfo(i18n.t('ptyTerminal.zmodem.downloadStarted'));
     session.on('offer', (offer) => {
-      const task = receiveFile(offer)
+      lastFile = lastFile.then(() => receiveFile(offer, state))
         .then((saved) => {
-          if (saved) {
+          if (saved && !state.cancel.signal.aborted) {
             received += 1;
             callbacks.notifySuccess(i18n.t('ptyTerminal.zmodem.fileReceived', {
               name: safeReceivedFilename(offer.get_details().name),
@@ -211,14 +268,12 @@ export async function createZmodemTransferController(
           }
         })
         .catch((error: unknown) => fail(session, error));
-      pendingReceives.add(task);
-      void task.finally(() => pendingReceives.delete(task));
     });
     session.on('session_end', () => {
       if (sessionEnded) return;
       sessionEnded = true;
-      void Promise.allSettled(Array.from(pendingReceives)).then(() => {
-        if (received > 0) {
+      void lastFile.then(() => {
+        if (received > 0 && !state.cancel.signal.aborted) {
           callbacks.notifySuccess(i18n.t('ptyTerminal.zmodem.downloadComplete', { count: received }));
         }
         finish(session);
@@ -283,15 +338,26 @@ export async function createZmodemTransferController(
   });
 
   return {
-    consume(bytes) {
+    consume(bytes, acknowledge) {
       consumeHadActiveSession = activeSession !== null;
       sentry.consume(bytes);
-      return activeSession !== null;
+      const session = activeSession;
+      const written = activeReceive?.writer?.flushFrame();
+      if (session && written) {
+        void written.then(acknowledge, (error: unknown) => {
+          fail(session, error);
+          acknowledge?.();
+        });
+      } else {
+        acknowledge?.();
+      }
     },
     isActive() {
       return activeSession !== null;
     },
     abort(silent = true) {
+      activeReceive?.cancel.abort();
+      activeReceive = undefined;
       const session = activeSession;
       try {
         if (session && !session.has_ended()) session.abort();
