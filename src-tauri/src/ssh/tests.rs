@@ -521,7 +521,7 @@ mod key_loading_tests {
     /// Generate a fresh Ed25519 key pair and return its PKCS#8 PEM encoding as a
     /// `String` with Unix (`\n`) line endings.
     fn generate_pem_lf() -> String {
-        let key = KeyPair::generate_ed25519().expect("Ed25519 generation must succeed");
+        let key = KeyPair::generate_ed25519();
         let mut buf = Vec::new();
         encode_pkcs8_pem(&key, &mut buf).expect("PEM encoding must succeed");
         String::from_utf8(buf).expect("PEM is valid UTF-8")
