@@ -1127,6 +1127,7 @@
       "cancelled": "ZMODEM transfer cancelled",
       "uploadComplete_one": "ZMODEM upload complete ({{count}} file)",
       "uploadComplete_other": "ZMODEM upload complete ({{count}} files)",
+      "uploadSkipped": "ZMODEM upload finished: {{sent}} sent, {{skipped}} skipped by the receiver (for example, a remote file with the same name may already exist).",
       "socketClosed": "The terminal WebSocket is closed"
     }
   },

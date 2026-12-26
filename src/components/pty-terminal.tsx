@@ -938,7 +938,7 @@ export function PtyTerminal({
                 // Return its credit once in this error path.
                 enqueueOutput(outputDecoder.decode(payload, { stream: true }), 0);
               }
-              zmodemController.abort();
+              zmodemController.abort(true, error);
               if (wasActive) releaseZmodemFrame();
             }
           } else {

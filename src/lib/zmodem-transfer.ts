@@ -24,7 +24,7 @@ export interface ZmodemTransferController {
   /** Acknowledge once disk writes from this frame settle; control frames need no wait. */
   consume(bytes: Uint8Array, acknowledge?: () => void): void;
   isActive(): boolean;
-  abort(silent?: boolean): void;
+  abort(silent?: boolean, protocolError?: unknown): void;
 }
 
 function zmodemBasename(path: string): string {
@@ -161,23 +161,90 @@ async function untilCancelled<T>(promise: Promise<T>, signal: AbortSignal): Prom
   }
 }
 
+// zmodem.js sends a ZSINIT keepalive every five seconds while a file
+// picker is open. send_offer() independently sends a ZSINIT when its
+// earlier ZACK hasn't arrived. Closing the picker in that interval can
+// therefore produce two ZACKs; the second arrives while waiting for ZRPOS
+// and aborts an otherwise healthy upload. Gate the offer on the existing
+// keepalive instead of initiating a second one.
+class UploadOfferGate {
+  private betweenOffers = true;
+  private pending?: { ack: Promise<void>; acknowledge(): void };
+
+  allowProtocolSend(bytes: number[]): boolean {
+    // zmodem.js 0.1.10 sends a ZSINIT (type 02) as a hex header and its
+    // subpacket together. Only inspect it while waiting between offers, not
+    // binary file chunks which could happen to start with similar bytes.
+    const isZSINIT = bytes.length >= 6 && bytes[0] === 0x2a && bytes[1] === 0x2a
+      && bytes[2] === 0x18 && bytes[3] === 0x42 && bytes[4] === 0x30 && bytes[5] === 0x32;
+    if (!this.betweenOffers || !isZSINIT) return true;
+    if (this.pending) return false;
+    let acknowledge = () => {};
+    const ack = new Promise<void>(resolve => { acknowledge = resolve; });
+    this.pending = { ack, acknowledge };
+    return true;
+  }
+
+  observeHeader(name?: string) {
+    if (name === 'ZACK' && this.pending) {
+      const pending = this.pending;
+      this.pending = undefined;
+      pending.acknowledge();
+    }
+  }
+
+  async offer(
+    session: Session,
+    details: Parameters<Session['send_offer']>[0],
+    signal: AbortSignal,
+  ) {
+    if (this.pending) {
+      let timeout: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await untilCancelled(Promise.race([
+          this.pending.ack,
+          new Promise<never>((_, reject) => {
+            timeout = setTimeout(() => reject(new Error('Timed out waiting for ZMODEM keepalive acknowledgment')), 15_000);
+          }),
+        ]), signal);
+      } finally {
+        if (timeout !== undefined) clearTimeout(timeout);
+      }
+    }
+    signal.throwIfAborted();
+    this.betweenOffers = false;
+    // No asynchronous gap before send_offer() stops the library keepalive.
+    return untilCancelled(session.send_offer(details), signal);
+  }
+
+  nextFile() {
+    this.betweenOffers = true;
+  }
+}
+
+interface SendState {
+  cancel: AbortController;
+  gate: UploadOfferGate;
+}
+
 async function sendOneFile(
   session: Session,
   path: string,
   filesRemaining: number,
   bytesRemaining: number,
-  signal: AbortSignal,
+  state: SendState,
   waitForSendDrain?: (signal?: AbortSignal) => Promise<void>,
 ): Promise<boolean> {
+  const { signal } = state.cancel;
   const info = await stat(path);
   signal.throwIfAborted();
-  const transfer = await untilCancelled(session.send_offer({
+  const transfer = await state.gate.offer(session, {
     name: zmodemBasename(path),
     size: info.size,
     mtime: info.mtime,
     files_remaining: filesRemaining,
     bytes_remaining: bytesRemaining,
-  }), signal);
+  }, signal);
   if (!transfer) return false;
 
   const file = await openFile(path, { read: true });
@@ -220,9 +287,10 @@ async function sendOneFile(
 
 async function selectAndSendFiles(
   session: Session,
-  signal: AbortSignal,
+  state: SendState,
   waitForSendDrain?: (signal?: AbortSignal) => Promise<void>,
-): Promise<{ sent: number; cancelled: boolean }> {
+): Promise<{ sent: number; skipped: number; cancelled: boolean }> {
+  const { signal } = state.cancel;
   const selected = await openDialog({
     title: i18n.t('ptyTerminal.zmodem.selectFilesTitle'),
     multiple: true,
@@ -230,11 +298,12 @@ async function selectAndSendFiles(
   });
   signal.throwIfAborted();
   const paths = typeof selected === 'string' ? [selected] : selected ?? [];
-  if (paths.length === 0) return { sent: 0, cancelled: true };
+  if (paths.length === 0) return { sent: 0, skipped: 0, cancelled: true };
 
   const infos = await Promise.all(paths.map((path) => stat(path)));
   let bytesRemaining = infos.reduce((total, info) => total + info.size, 0);
   let sent = 0;
+  let skipped = 0;
   for (let index = 0; index < paths.length; index += 1) {
     if (
       await sendOneFile(
@@ -242,17 +311,20 @@ async function selectAndSendFiles(
         paths[index],
         paths.length - index,
         bytesRemaining,
-        signal,
+        state,
         waitForSendDrain,
       )
     ) {
       sent += 1;
+    } else {
+      skipped += 1;
     }
+    state.gate.nextFile();
     bytesRemaining -= infos[index].size;
   }
   signal.throwIfAborted();
   await untilCancelled(session.close(), signal);
-  return { sent, cancelled: false };
+  return { sent, skipped, cancelled: false };
 }
 
 // lrzsz can finish successfully yet its final "OO" be swallowed by a
@@ -301,7 +373,7 @@ export async function createZmodemTransferController(
   const zmodem = await import('zmodem.js');
   let activeSession: Session | null = null;
   let activeReceive: ReceiveState | undefined;
-  let activeSend: AbortController | undefined;
+  let activeSend: SendState | undefined;
 
   // Session callbacks can arrive after an abort. Never let a stale session
   // clear the state of a newer transfer that has already started.
@@ -316,7 +388,7 @@ export async function createZmodemTransferController(
   const fail = (session: Session, error: unknown) => {
     if (activeSession !== session) return;
     activeReceive?.cancel.abort();
-    activeSend?.abort();
+    activeSend?.cancel.abort();
     try {
       if (!activeReceive?.released && !session.has_ended()) session.abort();
     } catch (_abortError) {
@@ -370,10 +442,12 @@ export async function createZmodemTransferController(
   };
 
   const handleSendSession = (session: Session) => {
-    const cancel = new AbortController();
-    activeSend = cancel;
+    const state: SendState = { cancel: new AbortController(), gate: new UploadOfferGate() };
+    const { cancel } = state;
+    activeSend = state;
     let sessionEnded = false;
     callbacks.notifyInfo(i18n.t('ptyTerminal.zmodem.uploadStarted'));
+    session.on('receive', event => state.gate.observeHeader(event.NAME));
     session.on('session_end', () => {
       if (sessionEnded) return;
       sessionEnded = true;
@@ -383,12 +457,14 @@ export async function createZmodemTransferController(
       }
       finish(session);
     });
-    void selectAndSendFiles(session, cancel.signal, callbacks.waitForSendDrain)
-      .then(({ sent, cancelled }) => {
+    void selectAndSendFiles(session, state, callbacks.waitForSendDrain)
+      .then(({ sent, skipped, cancelled }) => {
         if (cancel.signal.aborted) return;
         if (cancelled) {
           session.abort();
           callbacks.notifyInfo(i18n.t('ptyTerminal.zmodem.cancelled'));
+        } else if (skipped > 0) {
+          callbacks.notifyInfo(i18n.t('ptyTerminal.zmodem.uploadSkipped', { sent, skipped }));
         } else {
           callbacks.notifySuccess(i18n.t('ptyTerminal.zmodem.uploadComplete', { count: sent }));
         }
@@ -415,6 +491,7 @@ export async function createZmodemTransferController(
       }
     },
     sender(octets) {
+      if (activeSend && !activeSend.gate.allowProtocolSend(octets)) return;
       if (!callbacks.send(Uint8Array.from(octets))) {
         throw new Error(i18n.t('ptyTerminal.zmodem.socketClosed'));
       }
@@ -531,10 +608,10 @@ export async function createZmodemTransferController(
     isActive() {
       return activeSession !== null;
     },
-    abort(silent = true) {
+    abort(silent = true, protocolError) {
       const released = activeReceive?.released;
       activeReceive?.cancel.abort();
-      activeSend?.abort();
+      activeSend?.cancel.abort();
       activeReceive = undefined;
       activeSend = undefined;
       const session = activeSession;
@@ -545,7 +622,11 @@ export async function createZmodemTransferController(
       }
       activeSession = null;
       callbacks.setActive(false);
-      if (!silent && session) callbacks.notifyInfo(i18n.t('ptyTerminal.zmodem.cancelled'));
+      if (session && protocolError !== undefined) {
+        callbacks.notifyError(i18n.t('ptyTerminal.zmodem.failed', { error: errorMessage(protocolError) }));
+      } else if (!silent && session) {
+        callbacks.notifyInfo(i18n.t('ptyTerminal.zmodem.cancelled'));
+      }
     },
   };
 }

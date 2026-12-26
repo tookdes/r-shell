@@ -1127,6 +1127,7 @@
       "cancelled": "ZMODEM 传输已取消",
       "uploadComplete_one": "ZMODEM 上传完成（{{count}} 个文件）",
       "uploadComplete_other": "ZMODEM 上传完成（{{count}} 个文件）",
+      "uploadSkipped": "ZMODEM 上传结束：发送 {{sent}} 个文件，接收端跳过 {{skipped}} 个文件（例如远端可能已有同名文件）。",
       "socketClosed": "终端 WebSocket 已关闭"
     }
   },
