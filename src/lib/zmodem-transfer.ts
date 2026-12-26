@@ -12,7 +12,7 @@ const SEND_CHUNK_SIZE = 64 * 1024;
 
 export interface ZmodemTransferCallbacks {
   send(bytes: Uint8Array): boolean;
-  waitForSendDrain?(): Promise<void>;
+  waitForSendDrain?(signal?: AbortSignal): Promise<void>;
   writeTerminal(bytes: Uint8Array): void;
   setActive(active: boolean): void;
   notifySuccess(message: string): void;
@@ -132,49 +132,72 @@ async function receiveFile(offer: ReceiveTransfer, state: ReceiveState): Promise
   }
 }
 
+// zmodem.js's pending protocol promises may never resolve once a session
+// is aborted. Release the upload task (and its local file) on cancellation.
+async function untilCancelled<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  let stop = () => {};
+  try {
+    const cancelled = new Promise<never>((_, reject) => {
+      stop = () => reject(new Error('ZMODEM upload cancelled'));
+      if (signal.aborted) stop();
+      else signal.addEventListener('abort', stop, { once: true });
+    });
+    return await Promise.race([promise, cancelled]);
+  } finally {
+    signal.removeEventListener('abort', stop);
+  }
+}
+
 async function sendOneFile(
   session: Session,
   path: string,
   filesRemaining: number,
   bytesRemaining: number,
-  waitForSendDrain?: () => Promise<void>,
+  signal: AbortSignal,
+  waitForSendDrain?: (signal?: AbortSignal) => Promise<void>,
 ): Promise<boolean> {
   const info = await stat(path);
-  const transfer = await session.send_offer({
+  signal.throwIfAborted();
+  const transfer = await untilCancelled(session.send_offer({
     name: zmodemBasename(path),
     size: info.size,
     mtime: info.mtime,
     files_remaining: filesRemaining,
     bytes_remaining: bytesRemaining,
-  });
+  }), signal);
   if (!transfer) return false;
 
   const file = await openFile(path, { read: true });
-  const start = Math.min(transfer.get_offset(), info.size);
   try {
+    signal.throwIfAborted();
+    const start = Math.min(transfer.get_offset(), info.size);
     if (start > 0) await file.seek(start, SeekMode.Start);
+    const drain = async () => {
+      await untilCancelled(waitForSendDrain?.(signal) ?? Promise.resolve(), signal);
+    };
     let offset = start;
     while (offset < info.size) {
+      signal.throwIfAborted();
       const buffer = new Uint8Array(Math.min(SEND_CHUNK_SIZE, info.size - offset));
       const bytesRead = await file.read(buffer);
-      if (bytesRead === null) break;
+      signal.throwIfAborted();
+      if (!bytesRead) break;
       const chunk = buffer.subarray(0, bytesRead);
       offset += bytesRead;
       if (offset >= info.size) {
-        // Keep the final packet behind any previously queued WebSocket data.
-        // transfer.end() waits for the remote ZRINIT, but the WebSocket send()
-        // calls inside zmodem.js are synchronous and otherwise unbounded.
-        await waitForSendDrain?.();
-        await transfer.end(chunk);
+        // The final chunk must earn a writer acknowledgment, too. transfer.end
+        // also waits for remote ZRINIT; both are required before advancing.
+        const complete = untilCancelled(transfer.end(chunk), signal);
+        await Promise.all([complete, drain()]);
       } else {
         transfer.send(chunk);
-        await waitForSendDrain?.();
+        await drain();
       }
     }
     if (offset < info.size) throw new Error(`Unexpected end of file while reading ${path}`);
     if (start === info.size) {
-      await waitForSendDrain?.();
-      await transfer.end();
+      const complete = untilCancelled(transfer.end(), signal);
+      await Promise.all([complete, drain()]);
     }
   } finally {
     await file.close();
@@ -184,13 +207,15 @@ async function sendOneFile(
 
 async function selectAndSendFiles(
   session: Session,
-  waitForSendDrain?: () => Promise<void>,
+  signal: AbortSignal,
+  waitForSendDrain?: (signal?: AbortSignal) => Promise<void>,
 ): Promise<{ sent: number; cancelled: boolean }> {
   const selected = await openDialog({
     title: i18n.t('ptyTerminal.zmodem.selectFilesTitle'),
     multiple: true,
     directory: false,
   });
+  signal.throwIfAborted();
   const paths = typeof selected === 'string' ? [selected] : selected ?? [];
   if (paths.length === 0) return { sent: 0, cancelled: true };
 
@@ -204,6 +229,7 @@ async function selectAndSendFiles(
         paths[index],
         paths.length - index,
         bytesRemaining,
+        signal,
         waitForSendDrain,
       )
     ) {
@@ -211,7 +237,8 @@ async function selectAndSendFiles(
     }
     bytesRemaining -= infos[index].size;
   }
-  await session.close();
+  signal.throwIfAborted();
+  await untilCancelled(session.close(), signal);
   return { sent, cancelled: false };
 }
 
@@ -225,6 +252,7 @@ export async function createZmodemTransferController(
   const zmodem = await import('zmodem.js');
   let activeSession: Session | null = null;
   let activeReceive: ReceiveState | undefined;
+  let activeSend: AbortController | undefined;
 
   // Session callbacks can arrive after an abort. Never let a stale session
   // clear the state of a newer transfer that has already started.
@@ -232,12 +260,14 @@ export async function createZmodemTransferController(
     if (activeSession !== session) return;
     activeSession = null;
     activeReceive = undefined;
+    activeSend = undefined;
     callbacks.setActive(false);
   };
 
   const fail = (session: Session, error: unknown) => {
     if (activeSession !== session) return;
     activeReceive?.cancel.abort();
+    activeSend?.abort();
     try {
       if (!session.has_ended()) session.abort();
     } catch (_abortError) {
@@ -283,15 +313,22 @@ export async function createZmodemTransferController(
   };
 
   const handleSendSession = (session: Session) => {
+    const cancel = new AbortController();
+    activeSend = cancel;
     let sessionEnded = false;
     callbacks.notifyInfo(i18n.t('ptyTerminal.zmodem.uploadStarted'));
     session.on('session_end', () => {
       if (sessionEnded) return;
       sessionEnded = true;
+      if (session.aborted() && !cancel.signal.aborted) {
+        cancel.abort();
+        callbacks.notifyError(i18n.t('ptyTerminal.zmodem.failed', { error: 'Peer aborted transfer' }));
+      }
       finish(session);
     });
-    void selectAndSendFiles(session, callbacks.waitForSendDrain)
+    void selectAndSendFiles(session, cancel.signal, callbacks.waitForSendDrain)
       .then(({ sent, cancelled }) => {
+        if (cancel.signal.aborted) return;
         if (cancelled) {
           session.abort();
           callbacks.notifyInfo(i18n.t('ptyTerminal.zmodem.cancelled'));
@@ -357,7 +394,9 @@ export async function createZmodemTransferController(
     },
     abort(silent = true) {
       activeReceive?.cancel.abort();
+      activeSend?.abort();
       activeReceive = undefined;
+      activeSend = undefined;
       const session = activeSession;
       try {
         if (session && !session.has_ended()) session.abort();

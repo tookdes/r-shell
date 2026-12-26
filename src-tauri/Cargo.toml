@@ -71,3 +71,7 @@ inherits = "release"
 opt-level = "z"        # Optimize for size
 lto = "fat"            # Aggressive LTO
 codegen-units = 1
+
+# Temporary backport of upstream packet compression fixes for russh 0.46.0.
+[patch.crates-io]
+russh = { path = "vendor/russh-0.46.0" }

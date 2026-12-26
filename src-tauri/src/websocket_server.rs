@@ -29,6 +29,18 @@ pub enum WsMessage {
         connection_id: String,
         data: Vec<u8>,
     },
+    /// Ordered barrier after a bounded upload batch. This does not change the
+    /// existing binary/JSON input format for typing or ZMODEM protocol bytes.
+    InputBarrier {
+        connection_id: String,
+        barrier_id: u64,
+    },
+    /// Sent after the SSH writer has written/flushed preceding input, or failed.
+    InputBarrierAck {
+        connection_id: String,
+        barrier_id: u64,
+        error: Option<String>,
+    },
     /// Terminal output (from PTY)
     Output {
         connection_id: String,
@@ -339,6 +351,7 @@ impl WebSocketServer {
         let (tx, mut rx) = mpsc::channel::<Message>(WS_OUTPUT_QUEUE_CAPACITY);
         let output_controls: OutputControls = Arc::new(Mutex::new(HashMap::new()));
         let mut active_pty_generations: HashMap<String, u64> = HashMap::new();
+        let socket_cancel = CancellationToken::new();
 
         // Forward messages from the bounded channel to the WebSocket.
         let ws_sender_task = tokio::spawn(async move {
@@ -389,12 +402,17 @@ impl WebSocketServer {
                                     let connection_id =
                                         String::from_utf8_lossy(&data[3..payload_offset]).to_string();
                                     let input_data = data[payload_offset..].to_vec();
-                                    if let Err(e) = self
-                                        .connection_manager
-                                        .write_to_pty(&connection_id, input_data)
-                                        .await
-                                    {
+                                    let result = match active_pty_generations.get(&connection_id) {
+                                        Some(generation) => self.connection_manager
+                                            .write_to_pty(&connection_id, input_data, Some(*generation))
+                                            .await,
+                                        None => Err(anyhow::anyhow!("PTY is not owned by this WebSocket")),
+                                    };
+                                    if let Err(e) = result {
                                         tracing::error!("Failed to write to PTY: {}", e);
+                                        let _ = send_control(&tx, &WsMessage::Error {
+                                            message: format!("PTY input failed: {e}"),
+                                        }).await?;
                                     }
                                 }
                                 _ => {
@@ -414,8 +432,21 @@ impl WebSocketServer {
                                     continue;
                                 }
                             };
+                            if let WsMessage::InputBarrier { connection_id, barrier_id } = ws_msg {
+                                // Admit the marker in stream order, then await SSH
+                                // completion elsewhere. A slow peer must not
+                                // block Pongs, Resume, or Close on this socket.
+                                self.queue_input_barrier(
+                                    tx.clone(),
+                                    socket_cancel.clone(),
+                                    active_pty_generations.get(&connection_id).copied(),
+                                    connection_id,
+                                    barrier_id,
+                                ).await;
+                                continue;
+                            }
                             match self
-                                .handle_message(ws_msg, tx.clone(), output_controls.clone())
+                                .handle_message(ws_msg, tx.clone(), output_controls.clone(), &active_pty_generations)
                                 .await
                             {
                                 Ok(PtyLifecycleEvent::Started {
@@ -484,6 +515,8 @@ impl WebSocketServer {
             }
         }
 
+        // Stop waiting for barriers owned by this closing WebSocket.
+        socket_cancel.cancel();
         // Clean up all active PTY sessions so the SSH channel and reader task
         // are torn down promptly when the browser tab closes.
         for (connection_id, generation) in active_pty_generations {
@@ -505,12 +538,74 @@ impl WebSocketServer {
         Ok(())
     }
 
+    /// Schedule exactly one response for an ordered input barrier. Admission
+    /// is synchronous with the dispatcher and never awaits queue capacity; the
+    /// wait for SSH writes and the reliable WS ack happen in a separate task.
+    async fn queue_input_barrier(
+        &self,
+        tx: WsTx,
+        socket_cancel: CancellationToken,
+        generation: Option<u64>,
+        connection_id: String,
+        barrier_id: u64,
+    ) {
+        let admitted = match generation {
+            Some(generation) => {
+                self.connection_manager
+                    .enqueue_pty_input_barrier(&connection_id, generation)
+                    .await
+            }
+            None => Err(anyhow::anyhow!("PTY is not owned by this WebSocket")),
+        };
+        tokio::spawn(async move {
+            let error = match admitted {
+                Ok((receiver, session_cancel)) => {
+                    tokio::select! {
+                        biased;
+                        _ = socket_cancel.cancelled() => return,
+                        result = receiver => match result {
+                            Ok(Err(error)) => Some(error),
+                            Ok(Ok(())) if session_cancel.is_cancelled() => Some("PTY input cancelled".to_string()),
+                            Ok(Ok(())) => None,
+                            Err(_) => Some("PTY SSH input writer closed".to_string()),
+                        },
+                        _ = session_cancel.cancelled() => Some("PTY input cancelled".to_string()),
+                    }
+                }
+                Err(error) => Some(error.to_string()),
+            };
+            if let Some(error) = &error {
+                tracing::warn!(
+                    "PTY input barrier failed id={} barrier={} error={}",
+                    connection_id,
+                    barrier_id,
+                    error
+                );
+            }
+            let reply = WsMessage::InputBarrierAck {
+                connection_id,
+                barrier_id,
+                error,
+            };
+            if let Ok(json) = serde_json::to_string(&reply) {
+                // Unlike advisory status messages, losing a barrier ack would
+                // strand the uploader. Wait on the WS sender queue, not the
+                // dispatcher, and stop promptly on socket closure.
+                tokio::select! {
+                    _ = socket_cancel.cancelled() => {},
+                    _ = tx.send(Message::Text(json.into())) => {},
+                }
+            }
+        });
+    }
+
     /// Handle a WebSocket message
     async fn handle_message(
         &self,
         msg: WsMessage,
         tx: WsTx,
         output_controls: OutputControls,
+        active_pty_generations: &HashMap<String, u64>,
     ) -> Result<PtyLifecycleEvent> {
         match msg {
             WsMessage::StartPty {
@@ -532,7 +627,7 @@ impl WebSocketServer {
 
                 let cancel_token = self
                     .connection_manager
-                    .get_pty_cancel_token(&connection_id)
+                    .get_pty_cancel_token(&connection_id, generation)
                     .await
                     .ok_or_else(|| {
                         anyhow::anyhow!("PTY session disappeared immediately after creation")
@@ -686,8 +781,12 @@ impl WebSocketServer {
                     connection_id,
                     data.len()
                 );
+                let generation = active_pty_generations
+                    .get(&connection_id)
+                    .copied()
+                    .ok_or_else(|| anyhow::anyhow!("PTY is not owned by this WebSocket"))?;
                 self.connection_manager
-                    .write_to_pty(&connection_id, data)
+                    .write_to_pty(&connection_id, data, Some(generation))
                     .await?;
                 Ok(PtyLifecycleEvent::None)
             }
@@ -934,6 +1033,45 @@ mod handshake_tests {
     use super::*;
 
     const TOKEN: &str = "s3cr3t-t0k3n_ABC";
+
+    #[tokio::test]
+    async fn input_barrier_without_owned_session_acknowledges_error_once() {
+        let server = WebSocketServer::new(Arc::new(ConnectionManager::new()));
+        let (tx, mut rx) = mpsc::channel(2);
+        let cancel = CancellationToken::new();
+        server
+            .queue_input_barrier(tx, cancel, None, "other-tab".into(), 42)
+            .await;
+        let Some(Message::Text(json)) = rx.recv().await else {
+            panic!("missing barrier reply");
+        };
+        let message: WsMessage = serde_json::from_str(&json).unwrap();
+        assert!(matches!(message, WsMessage::InputBarrierAck {
+            connection_id, barrier_id: 42, error: Some(error)
+        } if connection_id == "other-tab" && error.contains("not owned")));
+        assert!(rx.recv().await.is_none());
+    }
+
+    #[test]
+    fn input_barrier_wire_format_uses_number_and_optional_error() {
+        let input =
+            r#"{"type":"InputBarrier","connection_id":"ssh","barrier_id":9007199254740991}"#;
+        assert!(
+            matches!(serde_json::from_str::<WsMessage>(input).unwrap(), WsMessage::InputBarrier {
+            connection_id, barrier_id: 9007199254740991
+        } if connection_id == "ssh")
+        );
+        let ack = serde_json::to_value(WsMessage::InputBarrierAck {
+            connection_id: "ssh".into(),
+            barrier_id: 42,
+            error: None,
+        })
+        .unwrap();
+        assert_eq!(
+            ack,
+            serde_json::json!({"type":"InputBarrierAck","connection_id":"ssh","barrier_id":42,"error":null})
+        );
+    }
 
     #[test]
     fn accepts_app_origin_with_valid_token() {

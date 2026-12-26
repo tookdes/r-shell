@@ -183,9 +183,7 @@ mod shell_integration_tests {
     use crate::sftp_client::list_sftp_dir;
     use crate::ssh::{
         bash_shell_integration_command, bash_version_from_probe, login_shell_from_probe,
-        remote_shell_from_probe, shell_integration_command, truecolor_login_shell_command,
-        zsh_version_from_probe, AuthMethod, BashVersion, PtySession, RemoteShell, SshClient,
-        SshConfig,
+        truecolor_login_shell_command, AuthMethod, BashVersion, PtySession, SshClient, SshConfig,
     };
     use std::time::Duration;
     use tokio::time::{timeout, Instant};
@@ -280,100 +278,24 @@ mod shell_integration_tests {
         }
     }
 
-    #[test]
-    fn detects_zsh_from_the_combined_version_probe() {
-        assert_eq!(
-            zsh_version_from_probe("__RSHELL_BASH_VERSION____RSHELL_ZSH_VERSION__5.9"),
-            Some("5.9")
-        );
-        assert_eq!(
-            remote_shell_from_probe("__RSHELL_BASH_VERSION____RSHELL_ZSH_VERSION__5.9"),
-            Some(RemoteShell::Zsh)
-        );
-    }
-
-    #[test]
-    fn prefers_bash_when_both_version_variables_are_set() {
-        assert_eq!(
-            remote_shell_from_probe("__RSHELL_BASH_VERSION__5.2.15__RSHELL_ZSH_VERSION__5.9"),
-            Some(RemoteShell::Bash(BashVersion { major: 5, minor: 2 }))
-        );
-    }
-
-    #[test]
-    fn does_not_detect_unsupported_or_missing_shells() {
-        for output in [
-            "",
-            "__RSHELL_BASH_VERSION____RSHELL_ZSH_VERSION__",
-            "__RSHELL_ZSH_VERSION__",
-        ] {
-            assert_eq!(remote_shell_from_probe(output), None, "output: {output:?}");
-        }
-    }
-
-    #[test]
-    fn zsh_integration_installs_precmd_hook_and_emits_osc_7() {
-        let command = String::from_utf8(shell_integration_command(RemoteShell::Zsh)).unwrap();
-        assert!(command.starts_with(" stty echo;"));
-        assert!(command.contains("precmd_functions+=(__rshell_report_cwd)"));
-        assert!(command.contains("]7;file://"));
-        assert!(command.ends_with('\n'));
-    }
-
     #[cfg(unix)]
     #[test]
-    fn installed_prompt_hooks_round_trip_cwd_in_real_shells() {
-        let temp = tempfile::tempdir().unwrap();
-        let root = temp.path().canonicalize().unwrap();
-        let paths = [("ordinary", "ordinary"), ("空 格%#?", "空%20格%25%23%3F")];
-        for (name, _) in paths {
-            std::fs::create_dir(root.join(name)).unwrap();
-        }
-
-        let bash = RemoteShell::Bash(BashVersion { major: 3, minor: 2 });
-        for (program, shell, hook) in [
-            ("bash", bash, "\"$PROMPT_COMMAND\""),
-            ("zsh", RemoteShell::Zsh, "\"${precmd_functions[@]}\""),
-        ] {
-            let mut script = String::from_utf8(shell_integration_command(shell)).unwrap();
-            script.push_str(hook);
-            for (name, encoded_name) in paths {
-                let cwd = root.join(name);
-                let output = std::process::Command::new(program)
-                    .args(["-c", &script])
-                    .current_dir(&cwd)
-                    .env_clear()
-                    .env("HOSTNAME", "rshell.test")
-                    .env("ZDOTDIR", &root)
-                    .output();
-                let output = match output {
-                    // macOS ships both shells. Other Unix hosts may have only one.
-                    Err(err)
-                        if !cfg!(target_os = "macos")
-                            && err.kind() == std::io::ErrorKind::NotFound =>
-                    {
-                        break
-                    }
-                    result => result.unwrap(),
-                };
-                assert!(output.status.success(), "{program}: {:?}", output.stderr);
-                let stdout = String::from_utf8(output.stdout).unwrap();
-                let path = stdout
-                    .strip_prefix("\r\x1b[2K\x1b]7;file://rshell.test")
-                    .and_then(|s| s.strip_suffix("\x1b\\"))
-                    .unwrap_or_else(|| panic!("{program} emitted {stdout:?}"));
-                assert!(path.ends_with(encoded_name), "{program} emitted {path:?}");
-                // tempfile's parent may itself contain reserved characters.
-                let encoded_root = root
-                    .to_str()
-                    .unwrap()
-                    .replace('%', "%25")
-                    .replace(' ', "%20")
-                    .replace('#', "%23")
-                    .replace('?', "%3F");
-                assert_eq!(path, format!("{encoded_root}/{encoded_name}"), "{program}");
-            }
-        }
+    fn zsh_does_not_receive_interactive_bash_integration() {
+        // A zsh login must not be given an injected shell setup command:
+        // ZLE can visibly render it even with the tty's ECHO disabled.
+        let result = std::process::Command::new("zsh")
+            .args(["-f", "-c", crate::ssh::BASH_VERSION_PROBE])
+            .env_remove("BASH_VERSION")
+            .output();
+        let output = match result {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+            result => result.unwrap(),
+        };
+        assert!(output.status.success());
+        assert_eq!(
+            bash_version_from_probe(&String::from_utf8(output.stdout).unwrap()),
+            None
+        );
     }
 
     #[test]
@@ -439,7 +361,10 @@ mod shell_integration_tests {
     async fn send_and_expect_cwd(pty: &PtySession, command: &str, expected_path: &str) {
         let mut input = command.as_bytes().to_vec();
         input.push(b'\n');
-        pty.input_tx.send(input).await.expect("send shell command");
+        pty.input_tx
+            .send(crate::ssh::PtyInput::Data(input))
+            .await
+            .expect("send shell command");
 
         let output = read_until(pty, b"\x1b\\").await;
         assert!(
@@ -809,5 +734,84 @@ mod auth_timeout_tests {
             Duration::from_secs(MIN_AUTH_TIMEOUT_SECS)
         );
         assert_eq!(auth_timeout_for(45), Duration::from_secs(45));
+    }
+}
+
+#[cfg(test)]
+mod input_barrier_tests {
+    use crate::ssh::{run_pty_input_writer, PtyInput};
+    use std::time::Duration;
+    use tokio::io::AsyncReadExt;
+    use tokio::sync::{mpsc, oneshot};
+    use tokio_util::sync::CancellationToken;
+
+    #[tokio::test]
+    async fn ack_waits_for_ssh_writer_and_data_stays_ordered() {
+        let (writer, mut reader) = tokio::io::duplex(1);
+        let (tx, rx) = mpsc::channel(4);
+        let cancel = CancellationToken::new();
+        let task = tokio::spawn(run_pty_input_writer(writer, rx, cancel.clone()));
+        tx.send(PtyInput::Data(vec![1, 2, 3])).await.unwrap();
+        tx.send(PtyInput::Data(vec![4, 5])).await.unwrap();
+        let (done, mut ack) = oneshot::channel();
+        tx.send(PtyInput::Barrier(done)).await.unwrap();
+        assert!(tokio::time::timeout(Duration::from_millis(25), &mut ack)
+            .await
+            .is_err());
+        let mut buf = [0; 5];
+        reader.read_exact(&mut buf).await.unwrap();
+        assert_eq!(buf, [1, 2, 3, 4, 5]);
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(1), ack)
+                .await
+                .unwrap()
+                .unwrap(),
+            Ok(())
+        );
+        cancel.cancel();
+        task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn cancellation_interrupts_blocked_write_and_rejects_barrier() {
+        let (writer, _reader) = tokio::io::duplex(1);
+        let (tx, rx) = mpsc::channel(4);
+        let cancel = CancellationToken::new();
+        let task = tokio::spawn(run_pty_input_writer(writer, rx, cancel.clone()));
+        tx.send(PtyInput::Data(vec![1, 2, 3])).await.unwrap();
+        let (done, mut ack) = oneshot::channel();
+        tx.send(PtyInput::Barrier(done)).await.unwrap();
+        assert!(tokio::time::timeout(Duration::from_millis(25), &mut ack)
+            .await
+            .is_err());
+        cancel.cancel();
+        assert!(tokio::time::timeout(Duration::from_secs(1), ack)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap_err()
+            .contains("cancelled"));
+        tokio::time::timeout(Duration::from_secs(1), task)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn write_failure_rejects_pending_barriers() {
+        let (writer, reader) = tokio::io::duplex(1);
+        drop(reader);
+        let (tx, rx) = mpsc::channel(4);
+        tx.send(PtyInput::Data(vec![1, 2, 3])).await.unwrap();
+        let (done, ack) = oneshot::channel();
+        tx.send(PtyInput::Barrier(done)).await.unwrap();
+        let cancel = CancellationToken::new();
+        run_pty_input_writer(writer, rx, cancel.clone()).await;
+        assert!(ack
+            .await
+            .unwrap()
+            .unwrap_err()
+            .contains("input write failed"));
+        assert!(cancel.is_cancelled());
     }
 }

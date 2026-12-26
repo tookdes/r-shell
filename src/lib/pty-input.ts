@@ -40,6 +40,7 @@ export interface PtySendBufferOptions {
   lowWaterBytes?: number;
   pollIntervalMs?: number;
   openReadyState?: number;
+  signal?: AbortSignal;
   sleep?: (milliseconds: number) => Promise<void>;
 }
 
@@ -73,15 +74,64 @@ export async function waitForPtySendCapacity(
     throw new RangeError('Invalid PTY WebSocket send-buffer thresholds');
   }
 
-  if (socket.readyState !== openReadyState) return false;
+  if (options.signal?.aborted || socket.readyState !== openReadyState) return false;
   if (socket.bufferedAmount <= highWaterBytes) return true;
 
   while (socket.bufferedAmount > lowWaterBytes) {
     await sleep(pollIntervalMs);
-    if (socket.readyState !== openReadyState) return false;
+    if (options.signal?.aborted || socket.readyState !== openReadyState) return false;
   }
 
   return true;
+}
+
+/**
+ * One ordered PTY-writer barrier per socket. Local WebSocket bufferedAmount
+ * can reach zero long before SSH has accepted the preceding binary frames.
+ * The backend acknowledges the barrier only after its ordered writer flushes.
+ */
+export class PtyInputBarrier {
+  private nextId = 0;
+  private pending?: { id: number; settle(error?: Error): void };
+
+  constructor(
+    private readonly sendBarrier: (id: number) => void,
+    private readonly timeoutMs = 90_000,
+  ) {}
+
+  wait(signal?: AbortSignal): Promise<void> {
+    if (this.pending) return Promise.reject(new Error('PTY input barrier already pending'));
+    if (signal?.aborted) return Promise.reject(new Error('PTY input barrier cancelled'));
+    const id = ++this.nextId;
+    return new Promise<void>((resolve, reject) => {
+      const settle = (error?: Error) => {
+        if (this.pending?.id !== id) return;
+        this.pending = undefined;
+        clearTimeout(timer);
+        signal?.removeEventListener('abort', onAbort);
+        if (error) reject(error);
+        else resolve();
+      };
+      const onAbort = () => settle(new Error('PTY input barrier cancelled'));
+      const timer = setTimeout(() => settle(new Error('Timed out waiting for SSH PTY input drain')), this.timeoutMs);
+      this.pending = { id, settle };
+      signal?.addEventListener('abort', onAbort, { once: true });
+      try {
+        this.sendBarrier(id);
+      } catch (error) {
+        settle(error instanceof Error ? error : new Error(String(error)));
+      }
+    });
+  }
+
+  acknowledge(id: number, error?: string | null) {
+    if (this.pending?.id !== id) return;
+    this.pending.settle(error ? new Error(error) : undefined);
+  }
+
+  cancel(reason: string) {
+    this.pending?.settle(new Error(reason));
+  }
 }
 
 /** Modifier bitmask used by CSI u (kitty keyboard protocol) key sequences. */

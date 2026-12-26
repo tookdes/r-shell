@@ -22,6 +22,7 @@ import {
   encodeModifiedEnterCsiU,
   normalizePtyInput,
   waitForPtySendCapacity,
+  PtyInputBarrier,
 } from '../lib/pty-input';
 import { routePtyOutputFrame } from '../lib/pty-output-frame';
 import { getWebSocketUrl } from '../lib/websocket-endpoint';
@@ -555,6 +556,7 @@ export function PtyTerminal({
       flushTimer = null;
     };
     let zmodemController: ZmodemTransferController | null = null;
+    let inputBarrier: PtyInputBarrier | null = null;
     let zmodemActive = false;
 
     // If StartPty never confirms, escalate to the fork's full reconnect path
@@ -653,6 +655,12 @@ export function PtyTerminal({
       // dispatched frame/timer callbacks may run after cancellation.
       let socketClosed = false;
       const isCurrentSocket = () => isRunning && !socketClosed && wsRef.current === ws;
+      const socketClosedError = () => new Error(i18n.t('ptyTerminal.zmodem.socketClosed'));
+      const writerBarrier = new PtyInputBarrier(barrier_id => {
+        if (!isCurrentSocket() || ws.readyState !== WebSocket.OPEN) throw socketClosedError();
+        ws.send(JSON.stringify({ type: 'InputBarrier', connection_id: connectionId, barrier_id }));
+      });
+      inputBarrier = writerBarrier;
 
       ws.onopen = () => {
         if (!isCurrentSocket()) return;
@@ -835,14 +843,13 @@ export function PtyTerminal({
             return false;
           }
         },
-        async waitForSendDrain() {
-          if (wsRef.current !== ws || ws.readyState !== WebSocket.OPEN) {
-            throw new Error(i18n.t('ptyTerminal.zmodem.socketClosed'));
-          }
-          const ready = await waitForPtySendCapacity(ws);
-          if (!ready || wsRef.current !== ws) {
-            throw new Error(i18n.t('ptyTerminal.zmodem.socketClosed'));
-          }
+        async waitForSendDrain(signal) {
+          if (!isCurrentSocket() || ws.readyState !== WebSocket.OPEN) throw socketClosedError();
+          const ready = await waitForPtySendCapacity(ws, { signal });
+          if (!ready || !isCurrentSocket()) throw socketClosedError();
+          // Ordered behind all binary writes for this 64 KiB file chunk,
+          // not merely behind writes to WebView's local TCP queue.
+          await writerBarrier.wait(signal);
         },
         writeTerminal(bytes) {
           if (bytes.length > 0) {
@@ -1013,6 +1020,12 @@ export function PtyTerminal({
               break;
             }
               
+            case 'InputBarrierAck':
+              if (msg.connection_id === connectionId && Number.isSafeInteger(msg.barrier_id)) {
+                writerBarrier.acknowledge(msg.barrier_id, typeof msg.error === 'string' ? msg.error : null);
+              }
+              break;
+
             case 'Output':
               if (msg.data && msg.data.length > 0) {
                 onOutputRef.current?.(connectionId);
@@ -1077,6 +1090,8 @@ export function PtyTerminal({
           clearTimeout(startPtyWatchdog);
           startPtyWatchdog = null;
         }
+        writerBarrier.cancel(socketClosedError().message);
+        if (inputBarrier === writerBarrier) inputBarrier = null;
         zmodemController?.abort();
         zmodemController = null;
         zmodemActive = false;
@@ -1320,6 +1335,8 @@ export function PtyTerminal({
       watermark = 0;
       bufferedFrameCredits = 0;
       outputWatermarkRef.current = 0;
+      inputBarrier?.cancel(i18n.t('ptyTerminal.zmodem.socketClosed'));
+      inputBarrier = null;
       zmodemController?.abort();
       zmodemController = null;
       zmodemActive = false;
