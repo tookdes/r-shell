@@ -377,7 +377,10 @@ impl ConnectionManager {
         let mut generations = self.pty_generations.write().await;
         let mut pty_sessions = self.pty_sessions.write().await;
         if let Some(gen) = expected_gen {
-            if generations.get(connection_id).is_some_and(|live| *live != gen) {
+            if generations
+                .get(connection_id)
+                .is_some_and(|live| *live != gen)
+            {
                 return Ok(());
             }
             if let Some(session) = pty_sessions.get(connection_id) {
@@ -1039,7 +1042,10 @@ mod tests {
         assert!(mgr.publish_pty(id, &current, make_pty(2)).await.is_err());
         let reserved = mgr.pty_generations.read().await[id];
         mgr.close_connection(id).await.unwrap();
-        assert!(mgr.publish_pty(id, &current, make_pty(reserved)).await.is_err());
+        assert!(mgr
+            .publish_pty(id, &current, make_pty(reserved))
+            .await
+            .is_err());
         assert!(!mgr.pty_sessions.read().await.contains_key(id));
     }
 
