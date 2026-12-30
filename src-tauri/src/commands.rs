@@ -2508,19 +2508,19 @@ pub async fn list_remote_files(
 
     match conn_type.as_str() {
         "SFTP" => {
-            let sftp_map = state.get_sftp_connection().await;
-            let connections = sftp_map.read().await;
-            let client = connections
-                .get(&connection_id)
+            let connection = state
+                .get_sftp_connection(&connection_id)
+                .await
                 .ok_or("SFTP connection not found")?;
+            let client = connection.read().await;
             client.list_dir(&path).await.map_err(|e| e.to_string())
         }
         "FTP" => {
-            let ftp_map = state.get_ftp_connection().await;
-            let mut connections = ftp_map.write().await;
-            let client = connections
-                .get_mut(&connection_id)
+            let connection = state
+                .get_ftp_connection(&connection_id)
+                .await
                 .ok_or("FTP connection not found")?;
+            let mut client = connection.lock().await;
             client.list_dir(&path).await.map_err(|e| e.to_string())
         }
         _ => Err(format!("Unsupported protocol: {}", conn_type)),
@@ -2549,21 +2549,21 @@ pub async fn download_remote_file(
 
     let result = match conn_type.as_deref() {
         Some("SFTP") => {
-            let sftp_map = state.get_sftp_connection().await;
-            let connections = sftp_map.read().await;
-            let client = connections
-                .get(&connection_id)
+            let connection = state
+                .get_sftp_connection(&connection_id)
+                .await
                 .ok_or("SFTP connection not found".to_string())?;
+            let client = connection.read().await;
             client
                 .download_file_progress(&remote_path, &local_path, &cancel, &mut on_progress)
                 .await
         }
         Some("FTP") => {
-            let ftp_map = state.get_ftp_connection().await;
-            let mut connections = ftp_map.write().await;
-            let client = connections
-                .get_mut(&connection_id)
+            let connection = state
+                .get_ftp_connection(&connection_id)
+                .await
                 .ok_or("FTP connection not found".to_string())?;
+            let mut client = connection.lock().await;
             client
                 .download_file_progress(&remote_path, &local_path, &cancel, &mut on_progress)
                 .await
@@ -2660,21 +2660,21 @@ pub async fn upload_remote_file(
 
     let result = match conn_type.as_deref() {
         Some("SFTP") => {
-            let sftp_map = state.get_sftp_connection().await;
-            let connections = sftp_map.read().await;
-            let client = connections
-                .get(&connection_id)
+            let connection = state
+                .get_sftp_connection(&connection_id)
+                .await
                 .ok_or("SFTP connection not found".to_string())?;
+            let client = connection.read().await;
             client
                 .upload_file_progress(&local_path, &remote_path, &cancel, &mut on_progress)
                 .await
         }
         Some("FTP") => {
-            let ftp_map = state.get_ftp_connection().await;
-            let mut connections = ftp_map.write().await;
-            let client = connections
-                .get_mut(&connection_id)
+            let connection = state
+                .get_ftp_connection(&connection_id)
+                .await
                 .ok_or("FTP connection not found".to_string())?;
+            let mut client = connection.lock().await;
             client
                 .upload_file_progress(&local_path, &remote_path, &cancel, &mut on_progress)
                 .await
@@ -2724,11 +2724,11 @@ pub async fn delete_remote_item(
 
     let result = match conn_type.as_str() {
         "SFTP" => {
-            let sftp_map = state.get_sftp_connection().await;
-            let connections = sftp_map.read().await;
-            let client = connections
-                .get(&connection_id)
+            let connection = state
+                .get_sftp_connection(&connection_id)
+                .await
                 .ok_or("SFTP connection not found".to_string())?;
+            let client = connection.read().await;
             if is_directory {
                 client.delete_dir(&path).await
             } else {
@@ -2736,11 +2736,11 @@ pub async fn delete_remote_item(
             }
         }
         "FTP" => {
-            let ftp_map = state.get_ftp_connection().await;
-            let mut connections = ftp_map.write().await;
-            let client = connections
-                .get_mut(&connection_id)
+            let connection = state
+                .get_ftp_connection(&connection_id)
+                .await
                 .ok_or("FTP connection not found".to_string())?;
+            let mut client = connection.lock().await;
             if is_directory {
                 client.delete_dir(&path).await
             } else {
@@ -2777,19 +2777,19 @@ pub async fn create_remote_directory(
 
     let result = match conn_type.as_str() {
         "SFTP" => {
-            let sftp_map = state.get_sftp_connection().await;
-            let connections = sftp_map.read().await;
-            let client = connections
-                .get(&connection_id)
+            let connection = state
+                .get_sftp_connection(&connection_id)
+                .await
                 .ok_or("SFTP connection not found".to_string())?;
+            let client = connection.read().await;
             client.create_dir(&path).await
         }
         "FTP" => {
-            let ftp_map = state.get_ftp_connection().await;
-            let mut connections = ftp_map.write().await;
-            let client = connections
-                .get_mut(&connection_id)
+            let connection = state
+                .get_ftp_connection(&connection_id)
+                .await
                 .ok_or("FTP connection not found".to_string())?;
+            let mut client = connection.lock().await;
             client.create_dir(&path).await
         }
         _ => return Err(format!("Unsupported protocol: {}", conn_type)),
@@ -2823,19 +2823,19 @@ pub async fn rename_remote_item(
 
     let result = match conn_type.as_str() {
         "SFTP" => {
-            let sftp_map = state.get_sftp_connection().await;
-            let connections = sftp_map.read().await;
-            let client = connections
-                .get(&connection_id)
+            let connection = state
+                .get_sftp_connection(&connection_id)
+                .await
                 .ok_or("SFTP connection not found".to_string())?;
+            let client = connection.read().await;
             client.rename(&old_path, &new_path).await
         }
         "FTP" => {
-            let ftp_map = state.get_ftp_connection().await;
-            let mut connections = ftp_map.write().await;
-            let client = connections
-                .get_mut(&connection_id)
+            let connection = state
+                .get_ftp_connection(&connection_id)
+                .await
                 .ok_or("FTP connection not found".to_string())?;
+            let mut client = connection.lock().await;
             client.rename(&old_path, &new_path).await
         }
         _ => return Err(format!("Unsupported protocol: {}", conn_type)),
@@ -3362,20 +3362,20 @@ pub async fn list_remote_files_recursive(
 
     match conn_type.as_deref() {
         Some("SFTP") => {
-            let sftp_map = state.get_sftp_connection().await;
-            let connections = sftp_map.read().await;
-            let client = connections
-                .get(&connection_id)
+            let connection = state
+                .get_sftp_connection(&connection_id)
+                .await
                 .ok_or("SFTP connection not found")?;
+            let client = connection.read().await;
             let sftp = client.sftp_session().map_err(|e| e.to_string())?;
             walk_sftp(sftp, &path, &path, &exclude_patterns, &mut results).await?;
         }
         Some("FTP") => {
-            let ftp_map = state.get_ftp_connection().await;
-            let mut connections = ftp_map.write().await;
-            let client = connections
-                .get_mut(&connection_id)
+            let connection = state
+                .get_ftp_connection(&connection_id)
+                .await
                 .ok_or("FTP connection not found")?;
+            let mut client = connection.lock().await;
 
             // FTP recursive walk — iterative with a queue since we need &mut
             let mut dirs_to_visit: Vec<String> = vec![path.clone()];
