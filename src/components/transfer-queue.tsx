@@ -32,6 +32,7 @@ import type {
 } from "@/lib/transfer-queue-reducer";
 import { getActiveTransferCount } from "@/lib/transfer-queue-reducer";
 import { formatSize } from "@/lib/file-entry-types";
+import { announce } from "@/lib/live-announcer";
 
 // ---------- Legacy type export for backward compatibility ----------
 export type { TransferItem } from "@/lib/transfer-queue-reducer";
@@ -96,6 +97,9 @@ export function TransferQueue({
   const { t } = useTranslation();
   const activeCount = getActiveTransferCount(transfers);
   const prevActiveCount = useRef(activeCount);
+  const prevTransferStatesRef = useRef<
+    Map<string, { status: TransferItem["status"]; milestone: number }>
+  >(new Map());
 
   // Auto-expand when new transfers arrive
   useEffect(() => {
@@ -104,6 +108,62 @@ export function TransferQueue({
     }
     prevActiveCount.current = activeCount;
   }, [activeCount, expanded, onToggleExpanded]);
+
+  // Announce transfer progress milestones, completions, and failures
+  useEffect(() => {
+    const prevStates = prevTransferStatesRef.current;
+    const nextStates = new Map<
+      string,
+      { status: TransferItem["status"]; milestone: number }
+    >();
+
+    for (const item of transfers) {
+      const milestone =
+        item.progress >= 75
+          ? 75
+          : item.progress >= 50
+            ? 50
+            : item.progress >= 25
+              ? 25
+              : 0;
+      const prev = prevStates.get(item.id);
+
+      if (item.status === "completed" && prev?.status !== "completed") {
+        announce(
+          t("transferQueue.announceCompleted", { fileName: item.fileName }),
+          "polite",
+        );
+      } else if (item.status === "failed" && prev?.status !== "failed") {
+        announce(
+          t("transferQueue.announceFailed", {
+            fileName: item.fileName,
+            error: item.error ?? t("transferQueue.failed"),
+          }),
+          "assertive",
+        );
+      } else if (
+        item.status === "transferring" &&
+        milestone > 0 &&
+        (prev?.milestone ?? 0) < milestone
+      ) {
+        announce(
+          t("transferQueue.announceProgress", {
+            fileName: item.fileName,
+            percent: milestone,
+          }),
+          {
+            politeness: "polite",
+            throttleKey: `transfer-progress-${item.id}`,
+            throttleMs: 2000,
+          },
+        );
+      }
+
+      nextStates.set(item.id, { status: item.status, milestone });
+    }
+
+    prevTransferStatesRef.current = nextStates;
+  }, [transfers, t]);
 
   if (transfers.length === 0 && !expanded) {
     return null;
@@ -129,20 +189,22 @@ export function TransferQueue({
               <ChevronUp className="h-3 w-3" />
             )}
             {t('transferQueue.transfers')}
-            {activeCount > 0 && (
-              <Badge
-                variant="secondary"
-                className="text-[10px] px-1.5 py-0 h-4"
-              >
-                {t('transferQueue.active', { count: activeCount })}
-              </Badge>
-            )}
-            {completedCount > 0 && (
-              <span className="text-green-500">{t('transferQueue.done', { count: completedCount })}</span>
-            )}
-            {failedCount > 0 && (
-              <span className="text-destructive">{t('transferQueue.failed', { count: failedCount })}</span>
-            )}
+            <span className="flex items-center gap-2" role="status" aria-live="polite">
+              {activeCount > 0 && (
+                <Badge
+                  variant="secondary"
+                  className="text-[10px] px-1.5 py-0 h-4"
+                >
+                  {t('transferQueue.active', { count: activeCount })}
+                </Badge>
+              )}
+              {completedCount > 0 && (
+                <span className="text-green-500">{t('transferQueue.done', { count: completedCount })}</span>
+              )}
+              {failedCount > 0 && (
+                <span className="text-destructive">{t('transferQueue.failed', { count: failedCount })}</span>
+              )}
+            </span>
           </span>
           {transfers.length > 0 && (
             <Button
@@ -188,7 +250,14 @@ export function TransferQueue({
 
                   {item.status === "transferring" && (
                     <>
-                      <div className="w-20 h-1.5 bg-muted rounded-full overflow-hidden">
+                      <div
+                        className="w-20 h-1.5 bg-muted rounded-full overflow-hidden"
+                        role="progressbar"
+                        aria-valuenow={Math.round(item.progress)}
+                        aria-valuemin={0}
+                        aria-valuemax={100}
+                        aria-label={t('transferQueue.progressLabel', { fileName: item.fileName })}
+                      >
                         <div
                           className="h-full bg-primary rounded-full transition-all duration-300"
                           style={{ width: `${item.progress}%` }}

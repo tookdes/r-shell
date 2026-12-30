@@ -5,7 +5,8 @@ import type { TerminalTab, SplitDirection } from '../../lib/terminal-group-types
 import { getTabDisplayName } from '../../lib/terminal-group-utils';
 import { useTerminalGroups } from '../../lib/terminal-group-context';
 import { useTerminalCallbacks } from '../../lib/terminal-callbacks-context';
-import { IconButton } from '../ui/icon-button';
+import { IconButton } from "../ui/icon-button";
+import { cn, FOCUS_VISIBLE_RING_CLASS } from '../ui/utils';
 import {
   ContextMenu,
   ContextMenuContent,
@@ -343,7 +344,14 @@ export function GroupTabBar({
             isDragOver ? 'bg-primary/10 ring-2 ring-primary/40 ring-inset' : ''
           }`}
         >
-          {tabs.map((tab, index) => (
+          {tabs.map((tab, index) => {
+            const statusLabel =
+              tab.connectionStatus === 'connected'
+                ? t('statusBar.connected')
+                : tab.connectionStatus === 'connecting'
+                  ? t('statusBar.connecting')
+                  : t('statusBar.disconnected');
+            return (
             <React.Fragment key={tab.id}>
               {/* Insertion indicator line */}
               {dropIndex === index && (
@@ -353,13 +361,24 @@ export function GroupTabBar({
                 <ContextMenuTrigger asChild>
                   <div
                     data-tab-id={tab.id}
-                    className={`flex items-center gap-2 px-3 py-2 border-r border-border cursor-pointer group min-w-0 select-none ${
-                      tab.id === activeTabId ? 'bg-background' : 'hover:bg-background/50'
-                    } ${activeDrag?.tabId === tab.id ? 'opacity-40' : ''}`}
+                    tabIndex={0}
+                    className={cn(
+                      'flex items-center gap-2 px-3 py-2 border-r border-border cursor-pointer group min-w-0 select-none',
+                      FOCUS_VISIBLE_RING_CLASS,
+                      'focus-visible:ring-inset',
+                      tab.id === activeTabId ? 'bg-background' : 'hover:bg-background/50',
+                      activeDrag?.tabId === tab.id ? 'opacity-40' : '',
+                    )}
                     onPointerDown={(e) => handlePointerDown(e, tab.id, tab.name)}
                     onDragStart={handleNativeDragStart}
                     draggable={false}
                     onClick={() => handleTabSelect(tab.id)}
+                    onKeyDown={(e) => {
+                      if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) {
+                        e.preventDefault();
+                        handleTabSelect(tab.id);
+                      }
+                    }}
                   >
                     <div className="flex items-center gap-2 min-w-0">
                       {tab.tabType === 'file-browser' ? (
@@ -373,6 +392,8 @@ export function GroupTabBar({
                       )}
                       <div className="relative h-2 w-2 shrink-0">
                         <div
+                          aria-hidden="true"
+                          title={statusLabel}
                           className={`h-2 w-2 rounded-full ${
                             tab.connectionStatus === 'connected'
                               ? 'bg-green-500'
@@ -381,6 +402,7 @@ export function GroupTabBar({
                                 : 'bg-red-500'
                           }`}
                         />
+                        <span className="sr-only">{statusLabel}</span>
                         {tab.hasUnreadOutput && (
                           <span
                             data-testid={`tab-unread-output-${tab.id}`}
@@ -396,8 +418,8 @@ export function GroupTabBar({
                     <IconButton
                       variant="ghost"
                       size="sm"
+                      aria-label={t('terminal.closeTab', { name: tab.name })}
                       className="p-0 h-6 w-6 opacity-0 group-hover:opacity-100"
-                      aria-label={t('connectionTabs.closeTab')}
                       onPointerDown={(e) => e.stopPropagation()}
                       onClick={(e) => {
                         e.stopPropagation();
@@ -530,7 +552,8 @@ export function GroupTabBar({
                 </ContextMenuContent>
               </ContextMenu>
             </React.Fragment>
-          ))}
+            );
+          })}
           {/* Insertion indicator at the end */}
           {dropIndex === tabs.length && (
             <div className="w-0.5 h-6 bg-primary shrink-0" />

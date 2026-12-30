@@ -140,7 +140,7 @@ export function IntegratedFileBrowser({ connectionId, host: _host, isConnected, 
   const progressStateRef = useRef<Record<string, { bytes: number; time: number }>>({});
 
   // Real-time transfer progress from the backend (upload_remote_file /
-  // download_remote_file emit `transfer-progress` events per chunk).
+  // download_remote_file emit throttled `transfer-progress` events).
   useEffect(() => {
     let unlisten: (() => void) | undefined;
     void listen<{
@@ -153,14 +153,18 @@ export function IntegratedFileBrowser({ connectionId, host: _host, isConnected, 
       const item = transfersRef.current.find(i => i.id === payload.transfer_id);
       if (!item) return;
       const total = item.totalBytes > 0 ? item.totalBytes : 1;
-      const now = Date.now();
+      const now = performance.now();
       const prev = progressStateRef.current[payload.transfer_id];
       let speed = item.speed;
-      if (prev && prev.bytes < payload.bytes) {
+      if (!prev || payload.bytes < prev.bytes) {
+        progressStateRef.current[payload.transfer_id] = { bytes: payload.bytes, time: now };
+      } else if (prev.bytes < payload.bytes) {
         const dt = (now - prev.time) / 1000;
-        if (dt > 0.05) speed = Math.max(0, (payload.bytes - prev.bytes) / dt);
+        if (dt > 0.05) {
+          speed = Math.max(0, (payload.bytes - prev.bytes) / dt);
+          progressStateRef.current[payload.transfer_id] = { bytes: payload.bytes, time: now };
+        }
       }
-      progressStateRef.current[payload.transfer_id] = { bytes: payload.bytes, time: now };
       dispatchTransfer({
         type: "PROGRESS",
         id: payload.transfer_id,
@@ -1519,6 +1523,7 @@ export function IntegratedFileBrowser({ connectionId, host: _host, isConnected, 
               <input
                 ref={pathInputRef}
                 autoFocus
+                aria-label={t('fileBrowser.a11y.directoryPath')}
                 className="h-full w-full bg-transparent font-mono text-[11px] outline-none"
                 autoComplete="off"
                 autoCorrect="off"
@@ -1620,6 +1625,7 @@ export function IntegratedFileBrowser({ connectionId, host: _host, isConnected, 
 
           <div className="w-32 min-w-[7rem] shrink-0 sm:w-40">
             <Input
+              aria-label={t('fileBrowser.searchFiles')}
               placeholder={t('fileBrowser.searchFiles')}
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
@@ -1839,6 +1845,7 @@ export function IntegratedFileBrowser({ connectionId, host: _host, isConnected, 
                       {getFileIcon(file)}
                       {renamingFile?.name === file.name ? (
                         <Input
+                          aria-label={t('fileBrowser.a11y.renameFile', { name: file.name })}
                           value={newFileName}
                           onChange={(e) => setNewFileName(e.target.value)}
                           onKeyDown={(e) => {

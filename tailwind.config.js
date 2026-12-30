@@ -27,6 +27,7 @@ export default {
         },
         primary: {
           DEFAULT: 'var(--primary)',
+          hover: 'var(--primary-hover)',
           foreground: 'var(--primary-foreground)'
         },
         secondary: {
@@ -43,6 +44,7 @@ export default {
         },
         destructive: {
           DEFAULT: 'var(--destructive)',
+          hover: 'var(--destructive-hover)',
           foreground: 'var(--destructive-foreground)'
         },
         success: {
@@ -56,6 +58,8 @@ export default {
         border: 'var(--border)',
         input: 'var(--input)',
         'input-background': 'var(--input-background)',
+        'switch-background': 'var(--switch-background)',
+        'switch-thumb': 'var(--switch-thumb)',
         ring: 'var(--ring)',
         chart: {
           '1': 'var(--chart-1)',

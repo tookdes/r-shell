@@ -688,7 +688,7 @@ export function LogMonitor({
         {/* ── Row 1: Source selector ── */}
         <div className="flex items-center gap-1 px-2 py-1 border-b border-border bg-muted/30 shrink-0">
           <Select value={selectedSourceId} onValueChange={handleSourceChange}>
-            <SelectTrigger className="h-7 text-xs flex-1 min-w-0">
+            <SelectTrigger aria-label={t('logMonitor.a11y.logSource')} className="h-7 text-xs flex-1 min-w-0">
               <SelectValue placeholder={t('logMonitor.selectLogSource')} />
             </SelectTrigger>
             <SelectContent className="max-h-[300px]">
@@ -866,6 +866,7 @@ export function LogMonitor({
         {showCustomInput && (
           <div className="flex items-center gap-1.5 px-2 py-1 border-b border-border bg-muted/20 shrink-0">
             <Input
+              aria-label={t('logMonitor.addCustomPath')}
               placeholder={t('logMonitor.customPathPlaceholder')}
               value={customPath}
               onChange={(e) => setCustomPath(e.target.value)}
@@ -902,6 +903,7 @@ export function LogMonitor({
           <div className="relative flex-1 min-w-0">
             <Search className="absolute left-2 top-1/2 -translate-y-1/2 h-3 w-3 text-muted-foreground pointer-events-none" />
             <Input
+              aria-label={t('logMonitor.a11y.searchLogs')}
               placeholder={t('logMonitor.searchLogs')}
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
@@ -969,7 +971,7 @@ export function LogMonitor({
             value={String(lineCount)}
             onValueChange={(v) => setLineCount(Number(v))}
           >
-            <SelectTrigger className="h-7 w-[70px] text-[10px] shrink-0">
+            <SelectTrigger aria-label={t('logMonitor.a11y.lineCount')} className="h-7 w-[70px] text-[10px] shrink-0">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>

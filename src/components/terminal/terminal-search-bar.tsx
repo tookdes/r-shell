@@ -124,6 +124,7 @@ export function TerminalSearchBar({ searchAddon, visible, focusTrigger, onClose,
         <Input
           ref={inputRef}
           type="text"
+          aria-label={t('terminalSearchBar.findInTerminal')}
           placeholder={t('terminalSearchBar.findInTerminal')}
           value={query}
           onChange={(e) => setQuery(e.target.value)}

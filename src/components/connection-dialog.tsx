@@ -6,6 +6,7 @@ import { Button } from './ui/button';
 import { Input } from './ui/input';
 import { PasswordInput } from './ui/password-input';
 import { Label } from './ui/label';
+import { FormField } from './ui/form-field';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from './ui/select';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from './ui/tabs';
 
@@ -161,6 +162,10 @@ export function ConnectionDialog({
 
   const [isConnecting, setIsConnecting] = useState(false);
   const [isCancelling, setIsCancelling] = useState(false);
+  const privateKeyErrorId = React.useId();
+  const [fieldErrors, setFieldErrors] = useState<
+    Partial<Record<'name' | 'host' | 'username' | 'password' | 'privateKey', string>>
+  >({});
   const [_savedProfiles, setSavedProfiles] = useState<ConnectionProfile[]>([]);
   const [_showSaveProfile, setShowSaveProfile] = useState(false);
   const [saveAsConnection, setSaveAsConnection] = useState(true);
@@ -175,6 +180,7 @@ export function ConnectionDialog({
     if (open) {
       // Reset connection state when dialog opens
       resetConnectionState();
+      setFieldErrors({});
 
       setSavedProfiles(ConnectionProfileManager.getProfiles());
 
@@ -213,6 +219,7 @@ export function ConnectionDialog({
     } else {
       // Reset connection state when dialog closes
       resetConnectionState();
+      setFieldErrors({});
     }
   }, [open, editingConnection, initialFolder]);
 
@@ -285,7 +292,18 @@ export function ConnectionDialog({
     // Basic validation — anonymous FTP doesn't require a username
     // VNC also doesn't require a username
     const requiresUsername = config.authMethod !== 'anonymous' && config.protocol !== 'VNC';
-    if (!config.name || !config.host || (requiresUsername && !config.username)) {
+    const nextErrors: Partial<Record<'name' | 'host' | 'username' | 'password' | 'privateKey', string>> = {};
+    if (!config.name.trim()) {
+      nextErrors.name = t('connectionDialog.error.connectionNameRequired');
+    }
+    if (!config.host.trim()) {
+      nextErrors.host = t('connectionDialog.error.hostRequired');
+    }
+    if (requiresUsername && !config.username.trim()) {
+      nextErrors.username = t('connectionDialog.error.usernameRequired');
+    }
+    if (Object.keys(nextErrors).length > 0) {
+      setFieldErrors(nextErrors);
       toast.error(t('connectionDialog.toast.missingFields'), {
         description: requiresUsername
           ? t('connectionDialog.toast.missingFieldsDesc')
@@ -297,6 +315,7 @@ export function ConnectionDialog({
 
     // Validate authentication method specific fields
     if (config.authMethod === 'password' && !config.password) {
+      setFieldErrors({ password: t('connectionDialog.toast.passwordRequiredDesc') });
       toast.error(t('connectionDialog.toast.passwordRequired'), {
         description: t('connectionDialog.toast.passwordRequiredDesc'),
       });
@@ -305,12 +324,15 @@ export function ConnectionDialog({
     }
 
     if (config.authMethod === 'publickey' && !config.privateKeyPath && !config.privateKeyData) {
+      setFieldErrors({ privateKey: t('connectionDialog.toast.privateKeyRequiredDesc') });
       toast.error(t('connectionDialog.toast.privateKeyRequired'), {
         description: t('connectionDialog.toast.privateKeyRequiredDesc'),
       });
       resetConnectionState();
       return;
     }
+
+    setFieldErrors({});
 
     if (!isProtocolImplemented(config.protocol)) {
       if (isRdpProtocol(config.protocol)) {
@@ -687,6 +709,21 @@ const handleCancelConnectionAttempt = async () => {
 
   const updateConfig = (updates: Partial<ConnectionConfig>) => {
     setConfig(prev => ({ ...prev, ...updates }));
+    setFieldErrors(prev => {
+      if (Object.keys(prev).length === 0) return prev;
+      const next = { ...prev };
+      if ('name' in updates) delete next.name;
+      if ('host' in updates) delete next.host;
+      if ('username' in updates) delete next.username;
+      if ('password' in updates) delete next.password;
+      if ('privateKeyPath' in updates || 'privateKeyData' in updates) delete next.privateKey;
+      if ('authMethod' in updates || 'protocol' in updates) {
+        delete next.username;
+        delete next.password;
+        delete next.privateKey;
+      }
+      return next;
+    });
   };
 
   const handleOpenChange = (newOpen: boolean) => {
@@ -764,131 +801,143 @@ const handleCancelConnectionAttempt = async () => {
               </CardHeader>
               <CardContent className="space-y-4">
                 <div className="grid grid-cols-2 gap-4">
-                  <div className="space-y-2">
-                    <Label htmlFor="connection-name">{t('connectionDialog.label.connectionName')}</Label>
-                    <Input
-                      id="connection-name"
-                      placeholder={t('connectionDialog.placeholder.connectionName')}
-                      value={config.name}
-                      onChange={(e) => updateConfig({ name: e.target.value })}
-                    />
-                  </div>
-                  <div className="space-y-2">
-                    <Label htmlFor="protocol">{t('connectionDialog.label.protocol')}</Label>
-                    <Select
-                      value={config.protocol}
-                      onValueChange={(value: ConnectionConfig['protocol']) => {
-                        const validAuthMethods = getAuthMethods(value);
-                        const currentAuthValid = validAuthMethods.includes(config.authMethod);
-                        const defaultPort = getDefaultPort(value);
-                        updateConfig({
-                          protocol: value,
-                          port: defaultPort,
-                          ...(!currentAuthValid && { authMethod: validAuthMethods[0] }),
-                          ...(value !== 'FTP' && { ftpsEnabled: undefined }),
-                        });
-                        setDisplayValues(prev => ({ ...prev, port: defaultPort }));
-                      }}
-                    >
-                      <SelectTrigger>
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="SSH">SSH</SelectItem>
-                        <SelectItem value="SFTP">SFTP</SelectItem>
-                        <SelectItem value="FTP">FTP</SelectItem>
-                        {/* Unimplemented protocols hidden until backends land.
-                            RDP/VNC/Telnet/Raw/Serial were previously selectable but
-                            either returned "not implemented" or incorrectly used SSH. */}
-                      </SelectContent>
-                    </Select>
-                  </div>
+                  <FormField label={t('connectionDialog.label.connectionName')} error={fieldErrors.name}>
+                    {(controlProps) => (
+                      <Input
+                        {...controlProps}
+                        placeholder={t('connectionDialog.placeholder.connectionName')}
+                        value={config.name}
+                        onChange={(e) => updateConfig({ name: e.target.value })}
+                      />
+                    )}
+                  </FormField>
+                  <FormField label={t('connectionDialog.label.protocol')}>
+                    {(controlProps) => (
+                      <Select
+                        value={config.protocol}
+                        onValueChange={(value: ConnectionConfig['protocol']) => {
+                          const validAuthMethods = getAuthMethods(value);
+                          const currentAuthValid = validAuthMethods.includes(config.authMethod);
+                          const defaultPort = getDefaultPort(value);
+                          updateConfig({
+                            protocol: value,
+                            port: defaultPort,
+                            ...(!currentAuthValid && { authMethod: validAuthMethods[0] }),
+                            ...(value !== 'FTP' && { ftpsEnabled: undefined }),
+                          });
+                          setDisplayValues(prev => ({ ...prev, port: defaultPort }));
+                        }}
+                      >
+                        <SelectTrigger {...controlProps}>
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="SSH">SSH</SelectItem>
+                          <SelectItem value="SFTP">SFTP</SelectItem>
+                          <SelectItem value="FTP">FTP</SelectItem>
+                          {/* Unimplemented protocols hidden until backends land.
+                              RDP/VNC/Telnet/Raw/Serial were previously selectable but
+                              either returned "not implemented" or incorrectly used SSH. */}
+                        </SelectContent>
+                      </Select>
+                    )}
+                  </FormField>
                 </div>
 
                 <div className="grid grid-cols-3 gap-4">
-                  <div className="col-span-2 space-y-2">
-                    <Label htmlFor="host">{t('connectionDialog.label.host')}</Label>
-                    <Input
-                      id="host"
-                      placeholder={t('connectionDialog.placeholder.host')}
-                      value={config.host}
-                      onChange={(e) => updateConfig({ host: e.target.value })}
-                    />
-                  </div>
-                  <div className="space-y-2">
-                    <Label htmlFor="port">{t('connectionDialog.label.port')}</Label>
-                    <Input
-                      id="port"
-                      type="number"
-                      value={displayValues.port}
-                      onChange={(e) => handleNumberInput('port', e.target.value, (n) => updateConfig({ port: n }))}
-                    />
-                  </div>
+                  <FormField
+                    className="col-span-2"
+                    label={t('connectionDialog.label.host')}
+                    error={fieldErrors.host}
+                  >
+                    {(controlProps) => (
+                      <Input
+                        {...controlProps}
+                        placeholder={t('connectionDialog.placeholder.host')}
+                        value={config.host}
+                        onChange={(e) => updateConfig({ host: e.target.value })}
+                      />
+                    )}
+                  </FormField>
+                  <FormField label={t('connectionDialog.label.port')}>
+                    {(controlProps) => (
+                      <Input
+                        {...controlProps}
+                        type="number"
+                        value={displayValues.port}
+                        onChange={(e) => handleNumberInput('port', e.target.value, (n) => updateConfig({ port: n }))}
+                      />
+                    )}
+                  </FormField>
                 </div>
 
                 {/* Username — hidden for VNC (VNC uses password-only auth) */}
                 {config.protocol !== 'VNC' && (
-                  <div className="space-y-2">
-                    <Label htmlFor="username">{t('connectionDialog.label.username')}</Label>
-                    <Input
-                      id="username"
-                      placeholder={t('connectionDialog.placeholder.username')}
-                      value={config.username}
-                      onChange={(e) => updateConfig({ username: e.target.value })}
-                    />
-                  </div>
+                  <FormField label={t('connectionDialog.label.username')} error={fieldErrors.username}>
+                    {(controlProps) => (
+                      <Input
+                        {...controlProps}
+                        placeholder={t('connectionDialog.placeholder.username')}
+                        value={config.username}
+                        onChange={(e) => updateConfig({ username: e.target.value })}
+                      />
+                    )}
+                  </FormField>
                 )}
 
                 {/* RDP-specific: domain and resolution */}
                 {config.protocol === 'RDP' && (
                   <div className="grid grid-cols-2 gap-4">
-                    <div className="space-y-2">
-                      <Label htmlFor="rdp-domain">{t('connectionDialog.label.domain')}</Label>
-                      <Input
-                        id="rdp-domain"
-                        placeholder={t('connectionDialog.placeholder.domain')}
-                        value={config.domain || ''}
-                        onChange={(e) => updateConfig({ domain: e.target.value })}
-                      />
-                    </div>
-                    <div className="space-y-2">
-                      <Label>{t('connectionDialog.label.displayResolution')}</Label>
-                      <Select
-                        value={config.rdpResolution || 'fit'}
-                        onValueChange={(value) => updateConfig({ rdpResolution: value as ConnectionConfig['rdpResolution'] })}
-                      >
-                        <SelectTrigger>
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value="fit">{t('connectionDialog.rdp.fitToWindow')}</SelectItem>
-                          <SelectItem value="1024x768">{t('connectionDialog.rdp.h1024x768')}</SelectItem>
-                          <SelectItem value="1280x720">{t('connectionDialog.rdp.h1280x720')}</SelectItem>
-                          <SelectItem value="1920x1080">{t('connectionDialog.rdp.h1920x1080')}</SelectItem>
-                        </SelectContent>
-                      </Select>
-                    </div>
+                    <FormField label={t('connectionDialog.label.domain')}>
+                      {(controlProps) => (
+                        <Input
+                          {...controlProps}
+                          placeholder={t('connectionDialog.placeholder.domain')}
+                          value={config.domain || ''}
+                          onChange={(e) => updateConfig({ domain: e.target.value })}
+                        />
+                      )}
+                    </FormField>
+                    <FormField label={t('connectionDialog.label.displayResolution')}>
+                      {(controlProps) => (
+                        <Select
+                          value={config.rdpResolution || 'fit'}
+                          onValueChange={(value) => updateConfig({ rdpResolution: value as ConnectionConfig['rdpResolution'] })}
+                        >
+                          <SelectTrigger {...controlProps}>
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="fit">{t('connectionDialog.rdp.fitToWindow')}</SelectItem>
+                            <SelectItem value="1024x768">{t('connectionDialog.rdp.h1024x768')}</SelectItem>
+                            <SelectItem value="1280x720">{t('connectionDialog.rdp.h1280x720')}</SelectItem>
+                            <SelectItem value="1920x1080">{t('connectionDialog.rdp.h1920x1080')}</SelectItem>
+                          </SelectContent>
+                        </Select>
+                      )}
+                    </FormField>
                   </div>
                 )}
 
                 {/* VNC-specific: color depth */}
                 {config.protocol === 'VNC' && (
-                  <div className="space-y-2">
-                    <Label>{t('connectionDialog.label.colorDepth')}</Label>
-                    <Select
-                      value={config.vncColorDepth || '24'}
-                      onValueChange={(value) => updateConfig({ vncColorDepth: value as ConnectionConfig['vncColorDepth'] })}
-                    >
-                      <SelectTrigger>
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="24">{t('connectionDialog.vnc.trueColor')}</SelectItem>
-                        <SelectItem value="16">{t('connectionDialog.vnc.highColor')}</SelectItem>
-                        <SelectItem value="8">{t('connectionDialog.vnc.colors256')}</SelectItem>
-                      </SelectContent>
-                    </Select>
-                  </div>
+                  <FormField label={t('connectionDialog.label.colorDepth')}>
+                    {(controlProps) => (
+                      <Select
+                        value={config.vncColorDepth || '24'}
+                        onValueChange={(value) => updateConfig({ vncColorDepth: value as ConnectionConfig['vncColorDepth'] })}
+                      >
+                        <SelectTrigger {...controlProps}>
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="24">{t('connectionDialog.vnc.trueColor')}</SelectItem>
+                          <SelectItem value="16">{t('connectionDialog.vnc.highColor')}</SelectItem>
+                          <SelectItem value="8">{t('connectionDialog.vnc.colors256')}</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    )}
+                  </FormField>
                 )}
 
                 {/* Desktop protocol info */}
@@ -921,86 +970,97 @@ const handleCancelConnectionAttempt = async () => {
                 </CardDescription>
               </CardHeader>
               <CardContent className="space-y-4">
-                <div className="space-y-2">
-                  <Label>{t('connectionDialog.section.authentication')}</Label>
-                  <Select
-                    value={config.authMethod}
-                    onValueChange={(value: ConnectionConfig['authMethod']) => updateConfig({ authMethod: value })}
-                  >
-                    <SelectTrigger>
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {getAuthMethods(config.protocol).map((method) => (
-                        <SelectItem key={method} value={method}>
-                          {method === 'password' ? t('connectionDialog.authMethod.password') :
-                           method === 'publickey' ? t('connectionDialog.authMethod.publicKey') :
-                           method === 'keyboard-interactive' ? t('connectionDialog.authMethod.keyboardInteractive') :
-                           method === 'anonymous' ? t('connectionDialog.authMethod.anonymous') : method}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
+                <FormField label={t('connectionDialog.section.authentication')}>
+                  {(controlProps) => (
+                    <Select
+                      value={config.authMethod}
+                      onValueChange={(value: ConnectionConfig['authMethod']) => updateConfig({ authMethod: value })}
+                    >
+                      <SelectTrigger {...controlProps}>
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {getAuthMethods(config.protocol).map((method) => (
+                          <SelectItem key={method} value={method}>
+                            {method === 'password' ? t('connectionDialog.authMethod.password') :
+                             method === 'publickey' ? t('connectionDialog.authMethod.publicKey') :
+                             method === 'keyboard-interactive' ? t('connectionDialog.authMethod.keyboardInteractive') :
+                             method === 'anonymous' ? t('connectionDialog.authMethod.anonymous') : method}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  )}
+                </FormField>
 
                 {config.authMethod === 'password' && (
-                  <div className="space-y-2">
-                    <Label htmlFor="password">{t('connectionDialog.label.password')}</Label>
-                    <PasswordInput
-                      id="password"
-                      placeholder={t('connectionDialog.placeholder.password')}
-                      value={config.password}
-                      onChange={(e) => updateConfig({ password: e.target.value })}
-                    />
-                  </div>
+                  <FormField label={t('connectionDialog.label.password')} error={fieldErrors.password}>
+                    {(controlProps) => (
+                      <PasswordInput
+                        {...controlProps}
+                        placeholder={t('connectionDialog.placeholder.password')}
+                        value={config.password}
+                        onChange={(e) => updateConfig({ password: e.target.value })}
+                      />
+                    )}
+                  </FormField>
                 )}
 
                 {config.authMethod === 'publickey' && (
                   <div className="space-y-4">
-                    <div className="space-y-2">
-                      <Label htmlFor="private-key">{t('connectionDialog.label.privateKey')}</Label>
-                      <Input
-                        id="private-key"
-                        placeholder={t('connectionDialog.placeholder.privateKey')}
-                        value={config.privateKeyPath}
-                        onChange={(e) => updateConfig({ privateKeyPath: e.target.value })}
-                      />
-                    </div>
-                    <div className="space-y-2">
-                      <Label htmlFor="private-key-data">{t('connectionDialog.label.privateKeyData')}</Label>
-                      <textarea
-                        id="private-key-data"
-                        className="flex min-h-[88px] w-full rounded-md border border-input bg-transparent px-3 py-2 text-xs font-mono shadow-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-                        placeholder={t('connectionDialog.placeholder.privateKeyData')}
-                        value={config.privateKeyData || ''}
-                        onChange={(e) => updateConfig({ privateKeyData: e.target.value })}
-                        spellCheck={false}
-                        autoComplete="off"
-                      />
-                    </div>
-                    <div className="space-y-2">
-                      <Label htmlFor="passphrase">{t('connectionDialog.label.passphrase')}</Label>
-                      <PasswordInput
-                        id="passphrase"
-                        placeholder={t('connectionDialog.placeholder.passphrase')}
-                        value={config.passphrase}
-                        onChange={(e) => updateConfig({ passphrase: e.target.value })}
-                      />
-                    </div>
+                    <FormField label={t('connectionDialog.label.privateKey')} error={fieldErrors.privateKey} errorId={privateKeyErrorId}>
+                      {(controlProps) => (
+                        <Input
+                          {...controlProps}
+                          placeholder={t('connectionDialog.placeholder.privateKey')}
+                          value={config.privateKeyPath}
+                          onChange={(e) => updateConfig({ privateKeyPath: e.target.value })}
+                        />
+                      )}
+                    </FormField>
+                    <FormField label={t('connectionDialog.label.privateKeyData')}>
+                      {(controlProps) => (
+                        <textarea
+                          {...controlProps}
+                          aria-invalid={fieldErrors.privateKey ? true : undefined}
+                          aria-describedby={fieldErrors.privateKey ? privateKeyErrorId : undefined}
+                          className="flex min-h-[88px] w-full rounded-md border border-input bg-transparent px-3 py-2 text-xs font-mono shadow-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring aria-invalid:border-destructive"
+                          placeholder={t('connectionDialog.placeholder.privateKeyData')}
+                          value={config.privateKeyData || ''}
+                          onChange={(e) => updateConfig({ privateKeyData: e.target.value })}
+                          spellCheck={false}
+                          autoComplete="off"
+                        />
+                      )}
+                    </FormField>
+                    <FormField label={t('connectionDialog.label.passphrase')}>
+                      {(controlProps) => (
+                        <PasswordInput
+                          {...controlProps}
+                          placeholder={t('connectionDialog.placeholder.passphrase')}
+                          value={config.passphrase}
+                          onChange={(e) => updateConfig({ passphrase: e.target.value })}
+                        />
+                      )}
+                    </FormField>
                   </div>
                 )}
 
                 {(config.protocol === 'SSH' || config.protocol === 'Telnet' || config.protocol === 'Raw') && (
-                  <div className="space-y-2">
-                    <Label htmlFor="startup-command">{t('connectionDialog.label.startupCommand')}</Label>
-                    <Input
-                      id="startup-command"
-                      placeholder={t('connectionDialog.placeholder.startupCommand')}
-                      value={config.startupCommand || ''}
-                      onChange={(e) => updateConfig({ startupCommand: e.target.value })}
-                    />
-                    <p className="text-xs text-muted-foreground">{t('connectionDialog.startupCommandDesc')}</p>
-                  </div>
+                  <FormField
+                    label={t('connectionDialog.label.startupCommand')}
+                    description={t('connectionDialog.startupCommandDesc')}
+                    descriptionClassName="text-xs"
+                  >
+                    {(controlProps) => (
+                      <Input
+                        {...controlProps}
+                        placeholder={t('connectionDialog.placeholder.startupCommand')}
+                        value={config.startupCommand || ''}
+                        onChange={(e) => updateConfig({ startupCommand: e.target.value })}
+                      />
+                    )}
+                  </FormField>
                 )}
 
                 {config.authMethod === 'anonymous' && (
@@ -1014,18 +1074,19 @@ const handleCancelConnectionAttempt = async () => {
                 {config.protocol === 'FTP' && (
                   <>
                     <Separator />
-                    <div className="flex items-center justify-between">
-                      <div className="space-y-0.5">
-                        <Label>{t('connectionDialog.ftp.enableFtps')}</Label>
-                        <p className="text-sm text-muted-foreground">
-                          {t('connectionDialog.ftp.enableFtpsDesc')}
-                        </p>
-                      </div>
-                      <Switch
-                        checked={config.ftpsEnabled ?? false}
-                        onCheckedChange={(checked) => updateConfig({ ftpsEnabled: checked })}
-                      />
-                    </div>
+                    <FormField
+                      orientation="horizontal"
+                      label={t('connectionDialog.ftp.enableFtps')}
+                      description={t('connectionDialog.ftp.enableFtpsDesc')}
+                    >
+                      {(controlProps) => (
+                        <Switch
+                          {...controlProps}
+                          checked={config.ftpsEnabled ?? false}
+                          onCheckedChange={(checked) => updateConfig({ ftpsEnabled: checked })}
+                        />
+                      )}
+                    </FormField>
                   </>
                 )}
 
@@ -1060,66 +1121,71 @@ const handleCancelConnectionAttempt = async () => {
                 </CardDescription>
               </CardHeader>
               <CardContent className="space-y-4">
-                <div className="space-y-2">
-                  <Label>{t('connectionDialog.label.proxyType')}</Label>
-                  <Select
-                    value={config.proxyType}
-                    onValueChange={(value: string) => updateConfig({ proxyType: value as ConnectionConfig['proxyType'] })}
-                  >
-                    <SelectTrigger>
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="none">{t('connectionDialog.proxy.noProxy')}</SelectItem>
-                      <SelectItem value="http">{t('connectionDialog.proxy.httpProxy')}</SelectItem>
-                      <SelectItem value="socks4">{t('connectionDialog.proxy.socks4')}</SelectItem>
-                      <SelectItem value="socks5">{t('connectionDialog.proxy.socks5')}</SelectItem>
-                    </SelectContent>
-                  </Select>
-                </div>
+                <FormField label={t('connectionDialog.label.proxyType')}>
+                  {(controlProps) => (
+                    <Select
+                      value={config.proxyType}
+                      onValueChange={(value: string) => updateConfig({ proxyType: value as ConnectionConfig['proxyType'] })}
+                    >
+                      <SelectTrigger {...controlProps}>
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="none">{t('connectionDialog.proxy.noProxy')}</SelectItem>
+                        <SelectItem value="http">{t('connectionDialog.proxy.httpProxy')}</SelectItem>
+                        <SelectItem value="socks4">{t('connectionDialog.proxy.socks4')}</SelectItem>
+                        <SelectItem value="socks5">{t('connectionDialog.proxy.socks5')}</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  )}
+                </FormField>
 
                 {config.proxyType !== 'none' && (
                   <>
                     <div className="grid grid-cols-3 gap-4">
-                      <div className="col-span-2 space-y-2">
-                        <Label htmlFor="proxy-host">{t('connectionDialog.label.proxyHost')}</Label>
-                        <Input
-                          id="proxy-host"
-                          placeholder={t('connectionDialog.placeholder.proxyHost')}
-                          value={config.proxyHost}
-                          onChange={(e) => updateConfig({ proxyHost: e.target.value })}
-                        />
-                      </div>
-                      <div className="space-y-2">
-                        <Label htmlFor="proxy-port">{t('connectionDialog.label.proxyPort')}</Label>
-                        <Input
-                          id="proxy-port"
-                          type="number"
-                          value={displayValues.proxyPort}
-                          onChange={(e) => handleNumberInput('proxyPort', e.target.value, (n) => updateConfig({ proxyPort: n }))}
-                        />
-                      </div>
+                      <FormField className="col-span-2" label={t('connectionDialog.label.proxyHost')}>
+                        {(controlProps) => (
+                          <Input
+                            {...controlProps}
+                            placeholder={t('connectionDialog.placeholder.proxyHost')}
+                            value={config.proxyHost}
+                            onChange={(e) => updateConfig({ proxyHost: e.target.value })}
+                          />
+                        )}
+                      </FormField>
+                      <FormField label={t('connectionDialog.label.proxyPort')}>
+                        {(controlProps) => (
+                          <Input
+                            {...controlProps}
+                            type="number"
+                            value={displayValues.proxyPort}
+                            onChange={(e) => handleNumberInput('proxyPort', e.target.value, (n) => updateConfig({ proxyPort: n }))}
+                          />
+                        )}
+                      </FormField>
                     </div>
 
                     <div className="grid grid-cols-2 gap-4">
-                      <div className="space-y-2">
-                        <Label htmlFor="proxy-username">{t('connectionDialog.label.proxyUsername')}</Label>
-                        <Input
-                          id="proxy-username"
-                          placeholder={t('connectionDialog.placeholder.proxyUsername')}
-                          value={config.proxyUsername}
-                          onChange={(e) => updateConfig({ proxyUsername: e.target.value })}
-                        />
-                      </div>
-                      <div className="space-y-2">
-                        <Label htmlFor="proxy-password">{t('connectionDialog.label.proxyPassword')}</Label>
-                        <PasswordInput
-                          id="proxy-password"
-                          placeholder={t('connectionDialog.placeholder.proxyPassword')}
-                          value={config.proxyPassword}
-                          onChange={(e) => updateConfig({ proxyPassword: e.target.value })}
-                        />
-                      </div>
+                      <FormField label={t('connectionDialog.label.proxyUsername')}>
+                        {(controlProps) => (
+                          <Input
+                            {...controlProps}
+                            placeholder={t('connectionDialog.placeholder.proxyUsername')}
+                            value={config.proxyUsername}
+                            onChange={(e) => updateConfig({ proxyUsername: e.target.value })}
+                          />
+                        )}
+                      </FormField>
+                      <FormField label={t('connectionDialog.label.proxyPassword')}>
+                        {(controlProps) => (
+                          <PasswordInput
+                            {...controlProps}
+                            placeholder={t('connectionDialog.placeholder.proxyPassword')}
+                            value={config.proxyPassword}
+                            onChange={(e) => updateConfig({ proxyPassword: e.target.value })}
+                          />
+                        )}
+                      </FormField>
                     </div>
                   </>
                 )}
@@ -1164,57 +1230,61 @@ const handleCancelConnectionAttempt = async () => {
                   <CardContent className="space-y-4">
                     <div className="space-y-4">
                       {!isCompHidden && (
-                        <div className="flex items-center justify-between">
-                          <div className="space-y-0.5">
-                            <Label>{t('connectionDialog.advanced.enableCompression')}</Label>
-                            <p className="text-sm text-muted-foreground">
-                              {t('connectionDialog.advanced.enableCompressionDesc')}
-                            </p>
-                          </div>
-                          <Switch
-                            checked={config.compression}
-                            onCheckedChange={(checked) => updateConfig({ compression: checked })}
-                          />
-                        </div>
+                        <FormField
+                          orientation="horizontal"
+                          label={t('connectionDialog.advanced.enableCompression')}
+                          description={t('connectionDialog.advanced.enableCompressionDesc')}
+                        >
+                          {(controlProps) => (
+                            <Switch
+                              {...controlProps}
+                              checked={config.compression}
+                              onCheckedChange={(checked) => updateConfig({ compression: checked })}
+                            />
+                          )}
+                        </FormField>
                       )}
 
                       {!isCompHidden && !isKaHidden && <Separator />}
 
                       {!isKaHidden && (
                         <>
-                          <div className="flex items-center justify-between">
-                            <div className="space-y-0.5">
-                              <Label>{t('connectionDialog.advanced.keepAlive')}</Label>
-                              <p className="text-sm text-muted-foreground">
-                                {t('connectionDialog.advanced.keepAliveDesc')}
-                              </p>
-                            </div>
-                            <Switch
-                              checked={config.keepAlive}
-                              onCheckedChange={(checked) => updateConfig({ keepAlive: checked })}
-                            />
-                          </div>
+                          <FormField
+                            orientation="horizontal"
+                            label={t('connectionDialog.advanced.keepAlive')}
+                            description={t('connectionDialog.advanced.keepAliveDesc')}
+                          >
+                            {(controlProps) => (
+                              <Switch
+                                {...controlProps}
+                                checked={config.keepAlive}
+                                onCheckedChange={(checked) => updateConfig({ keepAlive: checked })}
+                              />
+                            )}
+                          </FormField>
 
                           {config.keepAlive && (
                             <div className="grid grid-cols-2 gap-4 ml-4">
-                              <div className="space-y-2">
-                                <Label htmlFor="keep-alive-interval">{t('connectionDialog.label.keepAliveInterval')}</Label>
-                                <Input
-                                  id="keep-alive-interval"
-                                  type="number"
-                                  value={displayValues.keepAliveInterval}
-                                  onChange={(e) => handleNumberInput('keepAliveInterval', e.target.value, (n) => updateConfig({ keepAliveInterval: n }))}
-                                />
-                              </div>
-                              <div className="space-y-2">
-                                <Label htmlFor="max-count">{t('connectionDialog.label.maxCount')}</Label>
-                                <Input
-                                  id="max-count"
-                                  type="number"
-                                  value={displayValues.serverAliveCountMax}
-                                  onChange={(e) => handleNumberInput('serverAliveCountMax', e.target.value, (n) => updateConfig({ serverAliveCountMax: n }))}
-                                />
-                              </div>
+                              <FormField label={t('connectionDialog.label.keepAliveInterval')}>
+                                {(controlProps) => (
+                                  <Input
+                                    {...controlProps}
+                                    type="number"
+                                    value={displayValues.keepAliveInterval}
+                                    onChange={(e) => handleNumberInput('keepAliveInterval', e.target.value, (n) => updateConfig({ keepAliveInterval: n }))}
+                                  />
+                                )}
+                              </FormField>
+                              <FormField label={t('connectionDialog.label.maxCount')}>
+                                {(controlProps) => (
+                                  <Input
+                                    {...controlProps}
+                                    type="number"
+                                    value={displayValues.serverAliveCountMax}
+                                    onChange={(e) => handleNumberInput('serverAliveCountMax', e.target.value, (n) => updateConfig({ serverAliveCountMax: n }))}
+                                  />
+                                )}
+                              </FormField>
                             </div>
                           )}
                         </>
@@ -1246,8 +1316,8 @@ const handleCancelConnectionAttempt = async () => {
                 </div>
                 {saveAsConnection && (
                   <Select value={connectionFolder} onValueChange={setConnectionFolder}>
-                      <SelectTrigger className="w-[200px] h-8">
-                        <SelectValue placeholder={t('connectionDialog.selectFolder')} />
+                    <SelectTrigger aria-label={t('connectionDialog.selectFolder')} className="w-[200px] h-8">
+                      <SelectValue placeholder={t('connectionDialog.selectFolder')} />
                     </SelectTrigger>
                     <SelectContent>
                       {availableFolders.length > 0 ? (
