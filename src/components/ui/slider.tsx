@@ -11,6 +11,7 @@ function Slider({
   value,
   min = 0,
   max = 100,
+  "aria-invalid": ariaInvalid,
   "aria-label": ariaLabel,
   "aria-labelledby": ariaLabelledBy,
   "aria-describedby": ariaDescribedBy,
@@ -56,7 +57,8 @@ function Slider({
         <SliderPrimitive.Thumb
           data-slot="slider-thumb"
           key={index}
-          aria-label={ariaLabel}
+          {...(ariaLabel !== undefined ? { "aria-label": ariaLabel } : {})}
+          aria-invalid={ariaInvalid}
           aria-labelledby={ariaLabelledBy}
           aria-describedby={ariaDescribedBy}
           className="border-emerald-500 bg-white ring-emerald-500/30 block size-4 shrink-0 rounded-full border shadow-sm transition-[color,box-shadow] hover:ring-4 focus-visible:ring-4 focus-visible:outline-hidden disabled:pointer-events-none disabled:opacity-50"

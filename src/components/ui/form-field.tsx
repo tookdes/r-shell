@@ -35,6 +35,8 @@ export interface FormFieldProps {
   label: React.ReactNode;
   description?: React.ReactNode;
   error?: React.ReactNode;
+  /** ID for a single validation message shared by related controls. */
+  errorId?: string;
   orientation?: "vertical" | "horizontal";
   /**
    * Association strategy between `<Label>` and the form control:
@@ -57,6 +59,7 @@ function FormField({
   label,
   description,
   error,
+  errorId: sharedErrorId,
   orientation = "vertical",
   labeling = "htmlFor",
   className,
@@ -69,7 +72,7 @@ function FormField({
   const controlId = `${baseId}-control`;
   const labelId = `${baseId}-label`;
   const descriptionId = `${baseId}-description`;
-  const errorId = `${baseId}-error`;
+  const errorId = sharedErrorId ?? `${baseId}-error`;
 
   const hasDescription = description !== undefined && description !== null && description !== false;
   const hasError = error !== undefined && error !== null && error !== false && error !== "";

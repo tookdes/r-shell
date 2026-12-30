@@ -287,6 +287,8 @@ export function SettingsModal({ open, onOpenChange, onAppearanceChange, onCheckF
   };
 
   // --- Scrollable tab bar logic ---
+  const backgroundImageInputId = React.useId();
+  const backgroundImageInputRef = useRef<HTMLInputElement>(null);
   const tabListRef = useRef<HTMLDivElement>(null);
   const [canScrollLeft, setCanScrollLeft] = useState(false);
   const [canScrollRight, setCanScrollRight] = useState(false);
@@ -608,7 +610,7 @@ export function SettingsModal({ open, onOpenChange, onAppearanceChange, onCheckF
                 <div className="space-y-4">
                   <div className="flex items-center gap-2">
                     <Image className="h-4 w-4" aria-hidden="true" />
-                    <Label htmlFor="background-image-upload" className="text-base font-medium">{t('settings.terminal.backgroundImage')}</Label>
+                    <Label htmlFor={backgroundImageInputId} className="text-base font-medium">{t('settings.terminal.backgroundImage')}</Label>
                   </div>
                   
                   <div className="flex items-center gap-3">
@@ -616,7 +618,8 @@ export function SettingsModal({ open, onOpenChange, onAppearanceChange, onCheckF
                       type="file"
                       accept="image/*"
                       className="hidden"
-                      id="background-image-upload"
+                      id={backgroundImageInputId}
+                      ref={backgroundImageInputRef}
                       onChange={(e) => {
                         const file = e.target.files?.[0];
                         if (file) {
@@ -637,7 +640,7 @@ export function SettingsModal({ open, onOpenChange, onAppearanceChange, onCheckF
                     <Button
                       variant="outline"
                       size="sm"
-                      onClick={() => document.getElementById('background-image-upload')?.click()}
+                      onClick={() => backgroundImageInputRef.current?.click()}
                       className="gap-2"
                     >
                       <Upload className="h-4 w-4" />

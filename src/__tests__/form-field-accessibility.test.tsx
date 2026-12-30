@@ -154,11 +154,17 @@ describe('FormField primitive', () => {
 });
 
 describe('Slider ARIA forwarding', () => {
+  it('preserves distinct Radix range labels when no label override is provided', () => {
+    render(<Slider defaultValue={[20, 80]} />);
+    expect(screen.getByRole('slider', { name: 'Minimum' })).toBeTruthy();
+    expect(screen.getByRole('slider', { name: 'Maximum' })).toBeTruthy();
+  });
+
   it('forwards aria-label and aria-describedby to SliderPrimitive.Thumb and not Root', () => {
     const { container } = render(
       <div>
         <p id="slider-desc">Volume percentage</p>
-        <Slider aria-label="Volume" aria-describedby="slider-desc" value={[50]} min={0} max={100} />
+        <Slider aria-label="Volume" aria-invalid aria-describedby="slider-desc" value={[50]} min={0} max={100} />
       </div>,
     );
 
@@ -168,6 +174,8 @@ describe('Slider ARIA forwarding', () => {
 
     const thumb = screen.getByRole('slider', { name: 'Volume' });
     expect(thumb.getAttribute('aria-describedby')).toBe('slider-desc');
+    expect(thumb.getAttribute('aria-invalid')).toBe('true');
+    expect(root?.getAttribute('aria-invalid')).toBeNull();
   });
 });
 
@@ -241,6 +249,30 @@ describe('SettingsModal accessibility', () => {
 });
 
 describe('ConnectionDialog accessibility and validation', () => {
+  it('associates a single recoverable private-key error with both alternatives', () => {
+    render(<ConnectionDialog open onOpenChange={() => {}} onConnect={() => {}} />);
+    for (const [label, value] of [['Connection Name', 'Test'], ['Host', 'example.invalid'], ['Username', 'test']]) {
+      fireEvent.change(screen.getByLabelText(label), { target: { value } });
+    }
+    activateTab('Auth');
+    fireEvent.keyDown(screen.getByRole('combobox', { name: 'Authentication Method' }), { key: 'Enter' });
+    fireEvent.keyDown(screen.getByRole('option', { name: 'Public Key' }), { key: 'Enter' });
+    fireEvent.click(screen.getByRole('button', { name: 'Connect' }));
+    const file = screen.getByLabelText('Private Key File');
+    const pem = screen.getByLabelText('Or paste private key (PEM)');
+    const error = screen.getByRole('alert');
+    expect(error.id).toBeTruthy();
+    for (const control of [file, pem]) {
+      expect(control.getAttribute('aria-invalid')).toBe('true');
+      expect(control.getAttribute('aria-describedby')).toBe(error.id);
+    }
+    fireEvent.change(pem, { target: { value: 'placeholder' } });
+    expect(screen.queryByRole('alert')).toBeNull();
+    for (const control of [file, pem]) {
+      expect(control.hasAttribute('aria-describedby')).toBe(false);
+    }
+  });
+
   it('labels all controls across tabs and exposes aria-invalid on missing required fields', () => {
     render(
       <ConnectionDialog

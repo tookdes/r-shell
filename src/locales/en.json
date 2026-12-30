@@ -225,7 +225,7 @@
       "passwordRequired": "Password Required",
       "passwordRequiredDesc": "Please enter a password for password authentication.",
       "privateKeyRequired": "Private Key Required",
-      "privateKeyRequiredDesc": "Please select or enter the path to your SSH private key file.",
+      "privateKeyRequiredDesc": "Enter the path to your SSH private key file or paste its PEM contents.",
       "profileSaved": "Saved profile: {{name}}",
       "savedProfile": "Saved profile: {{name}}",
       "loadedProfile": "Loaded profile: {{name}}",
