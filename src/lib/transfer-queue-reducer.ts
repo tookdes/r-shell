@@ -16,6 +16,10 @@ export interface TransferItem {
   direction: TransferDirection;
   sourcePath: string;
   destinationPath: string;
+  remoteRoot?: string;
+  destinationRoot?: string;
+  remoteRelativePath?: string;
+  destinationRelativePath?: string;
   status: TransferStatus;
   progress: number; // 0-100
   bytesTransferred: number;
@@ -34,6 +38,10 @@ export type TransferAction =
         direction: TransferDirection;
         sourcePath: string;
         destinationPath: string;
+        remoteRoot?: string;
+        destinationRoot?: string;
+        remoteRelativePath?: string;
+        destinationRelativePath?: string;
         totalBytes: number;
       }>;
     }
@@ -76,6 +84,10 @@ export function transferQueueReducer(
         direction: item.direction,
         sourcePath: item.sourcePath,
         destinationPath: item.destinationPath,
+        remoteRoot: item.remoteRoot,
+        destinationRoot: item.destinationRoot,
+        remoteRelativePath: item.remoteRelativePath,
+        destinationRelativePath: item.destinationRelativePath,
         status: "queued" as const,
         progress: 0,
         bytesTransferred: 0,

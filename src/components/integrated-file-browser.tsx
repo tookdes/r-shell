@@ -5,6 +5,7 @@ import { listen } from '@tauri-apps/api/event';
 import { writeText as writeClipboardText } from '@tauri-apps/plugin-clipboard-manager';
 import { save, open as tauriOpen } from '@tauri-apps/plugin-dialog';
 import { withRetry, CancelledError } from '@/lib/async-retry';
+import { pathJoin, sanitizeSingleSegmentFileName } from '@/lib/file-entry-types';
 import { Button } from './ui/button';
 import { Toggle } from './ui/toggle';
 import { Input } from './ui/input';
@@ -494,19 +495,41 @@ export function IntegratedFileBrowser({ connectionId, host: _host, isConnected, 
             });
           }
         } else {
-          const result = await invoke<{ success: boolean; bytes_transferred?: number; error?: string }>(
-            "download_remote_file",
-            {
-              connectionId,
-              remotePath: nextItem.sourcePath,
-              localPath: nextItem.destinationPath,
-              transferId: nextItem.id,
-            },
-          );
+          const isConfinedDownload =
+            nextItem.remoteRoot !== undefined &&
+            nextItem.destinationRoot !== undefined &&
+            nextItem.remoteRelativePath !== undefined &&
+            nextItem.destinationRelativePath !== undefined;
+          const result = isConfinedDownload
+            ? await invoke<{ success: boolean; bytes_transferred?: number; error?: string }>(
+                "download_remote_file_confined",
+                {
+                  connectionId,
+                  remoteRoot: nextItem.remoteRoot,
+                  destinationRoot: nextItem.destinationRoot,
+                  remoteRelativePath: nextItem.remoteRelativePath,
+                  destinationRelativePath: nextItem.destinationRelativePath,
+                  transferId: nextItem.id,
+                },
+              )
+            : await invoke<{ success: boolean; bytes_transferred?: number; error?: string }>(
+                "download_remote_file",
+                {
+                  connectionId,
+                  remotePath: nextItem.sourcePath,
+                  localPath: nextItem.destinationPath,
+                  transferId: nextItem.id,
+                },
+              );
           if (result.success) {
             dispatchTransfer({ type: "COMPLETE", id: nextItem.id });
-            const destPath = nextItem.destinationPath;
-            const destDir = destPath.substring(0, destPath.lastIndexOf("/")) || "/";
+            const destPath =
+              isConfinedDownload && nextItem.destinationRoot && nextItem.destinationRelativePath
+                ? pathJoin(nextItem.destinationRoot, nextItem.destinationRelativePath)
+                : nextItem.destinationPath;
+            const destDir =
+              nextItem.destinationRoot ??
+              (destPath.substring(0, destPath.lastIndexOf("/")) || "/");
             toast.success(t('fileBrowser.toast.downloaded', { name: nextItem.fileName }), {
               duration: 5000,
               action: {
@@ -1016,7 +1039,7 @@ export function IntegratedFileBrowser({ connectionId, host: _host, isConnected, 
 
   const handleDownload = async (file: FileItem) => {
     try {
-      const destPath = await save({ defaultPath: file.name });
+      const destPath = await save({ defaultPath: sanitizeSingleSegmentFileName(file.name) });
       if (!destPath) return;
 
       dispatchTransfer({
@@ -1039,7 +1062,7 @@ export function IntegratedFileBrowser({ connectionId, host: _host, isConnected, 
     if (filesToDownload.length === 0) return;
     try {
       const destDir = await tauriOpen({ directory: true });
-      if (!destDir) return;
+      if (!destDir || Array.isArray(destDir)) return;
 
       dispatchTransfer({
         type: "ENQUEUE",
@@ -1047,7 +1070,11 @@ export function IntegratedFileBrowser({ connectionId, host: _host, isConnected, 
           fileName: f.name,
           direction: "download" as const,
           sourcePath: f.path,
-          destinationPath: `${destDir}/${f.name}`,
+          destinationPath: pathJoin(destDir, f.name),
+          remoteRoot: currentPath,
+          destinationRoot: destDir,
+          remoteRelativePath: f.name,
+          destinationRelativePath: f.name,
           totalBytes: f.size,
         })),
       });

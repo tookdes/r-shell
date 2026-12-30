@@ -174,25 +174,7 @@ impl FtpClient {
             })?
         });
 
-        let mut result = Vec::new();
-        for line in entries {
-            if let Some(entry) = parse_ftp_list_line(&line) {
-                if entry.name == "." || entry.name == ".." {
-                    continue;
-                }
-                result.push(entry);
-            }
-        }
-
-        // Sort: directories first, then by name
-        result.sort_by(|a, b| {
-            let a_is_dir = matches!(a.file_type, FileEntryType::Directory);
-            let b_is_dir = matches!(b.file_type, FileEntryType::Directory);
-            b_is_dir
-                .cmp(&a_is_dir)
-                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-        });
-
+        let result = parse_and_filter_ftp_list_entries(&entries);
         Ok(result)
     }
 
@@ -463,6 +445,29 @@ fn parse_ftp_list_line(line: &str) -> Option<FileEntry> {
         owner,
         group,
     })
+}
+
+fn parse_and_filter_ftp_list_entries(lines: &[String]) -> Vec<FileEntry> {
+    let mut result = Vec::new();
+    for line in lines {
+        if let Some(entry) = parse_ftp_list_line(line) {
+            if !crate::commands::is_safe_remote_entry_name(&entry.name) {
+                continue;
+            }
+            result.push(entry);
+        }
+    }
+
+    // Sort: directories first, then by name
+    result.sort_by(|a, b| {
+        let a_is_dir = matches!(a.file_type, FileEntryType::Directory);
+        let b_is_dir = matches!(b.file_type, FileEntryType::Directory);
+        b_is_dir
+            .cmp(&a_is_dir)
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+    });
+
+    result
 }
 
 /// True for a Unix permission string like `drwxr-xr-x`, `-rw-r--r--`,
@@ -1066,5 +1071,34 @@ mod tests {
         let line = "-rw-r--r--   1 user group  0 Apr 01 00:00 empty.txt";
         let entry = parse_ftp_list_line(line).expect("should parse");
         assert_eq!(entry.size, 0);
+    }
+
+    #[test]
+    fn test_ftp_list_dir_filters_traversal_and_unsafe_names() {
+        let lines: Vec<String> = vec![
+            "drwxr-xr-x 2 root root 4096 Jan 01 00:00 .".into(),
+            "drwxr-xr-x 2 root root 4096 Jan 01 00:00 ..".into(),
+            "-rw-r--r-- 1 user group 22 Jan 15 12:00 ../../TRAVERSAL_MARKER.txt".into(),
+            "-rw-r--r-- 1 user group 22 Jan 15 12:00 ..\\marker.txt".into(),
+            "-rw-r--r-- 1 user group 22 Jan 15 12:00 /etc/passwd".into(),
+            "-rw-r--r-- 1 user group 22 Jan 15 12:00 C:evil.txt".into(),
+            "-rw-r--r-- 1 user group 22 Jan 15 12:00 bad\0name.txt".into(),
+            "-rw-r--r-- 1 user group 22 Jan 15 12:00 archive.tar.gz".into(),
+            "-rw-r--r-- 1 user group 22 Jan 15 12:00 ..hidden-file".into(),
+            "-rw-r--r-- 1 user group 22 Jan 15 12:00 report..txt".into(),
+            "-rw-r--r-- 1 user group 22 Jan 15 12:00 文档 1.pdf".into(),
+        ];
+
+        let entries = parse_and_filter_ftp_list_entries(&lines);
+        let names: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(
+            names,
+            vec![
+                "..hidden-file",
+                "archive.tar.gz",
+                "report..txt",
+                "文档 1.pdf"
+            ]
+        );
     }
 }

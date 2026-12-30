@@ -76,7 +76,7 @@ pub(crate) async fn list_sftp_dir(sftp: &SftpSession, path: &str) -> Result<Vec<
     let mut result = Vec::new();
     for entry in entries {
         let name = entry.file_name();
-        if name == "." || name == ".." {
+        if !crate::commands::is_safe_remote_entry_name(&name) {
             continue;
         }
         let attrs = entry.metadata();
@@ -270,8 +270,8 @@ impl StandaloneSftpClient {
         let mut result = Vec::new();
         for entry in entries {
             let name = entry.file_name();
-            // Skip . and .. entries
-            if name == "." || name == ".." {
+            // Skip unsafe / traversal / dot entries
+            if !crate::commands::is_safe_remote_entry_name(&name) {
                 continue;
             }
 

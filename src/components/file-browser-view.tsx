@@ -232,12 +232,22 @@ export function FileBrowserView({
             });
           }
         } else {
+          const remoteRoot =
+            nextItem.remoteRoot ??
+            (nextItem.sourcePath.substring(0, nextItem.sourcePath.lastIndexOf("/")) || "/");
+          const destinationRoot =
+            nextItem.destinationRoot ??
+            (nextItem.destinationPath.substring(0, nextItem.destinationPath.lastIndexOf("/")) || "/");
+          const remoteRelativePath = nextItem.remoteRelativePath ?? nextItem.fileName;
+          const destinationRelativePath = nextItem.destinationRelativePath ?? nextItem.fileName;
           const result = await invoke<{ success: boolean; error?: string }>(
-            "download_remote_file",
+            "download_remote_file_confined",
             {
               connectionId,
-              remotePath: nextItem.sourcePath,
-              localPath: nextItem.destinationPath,
+              remoteRoot,
+              destinationRoot,
+              remoteRelativePath,
+              destinationRelativePath,
               transferId: nextItem.id,
             },
           );
@@ -245,8 +255,8 @@ export function FileBrowserView({
             dispatchTransfer({ type: "COMPLETE", id: nextItem.id });
             localPanelRef.current?.refresh();
             // Show success toast with quick-open actions
-            const destPath = nextItem.destinationPath;
-            const destDir = destPath.substring(0, destPath.lastIndexOf("/")) || "/";
+            const destPath = pathJoin(destinationRoot, destinationRelativePath);
+            const destDir = destinationRoot;
             toast.success(t('fileBrowser.toast.downloaded', { name: nextItem.fileName }), {
               duration: 5000,
               action: {
@@ -423,6 +433,10 @@ export function FileBrowserView({
           direction: "download" as const,
           sourcePath: pathJoin(remoteDir, f.name),
           destinationPath: pathJoin(localPath, f.name),
+          remoteRoot: remoteDir,
+          destinationRoot: localPath,
+          remoteRelativePath: f.name,
+          destinationRelativePath: f.name,
           totalBytes: f.size,
         })),
       });
@@ -479,6 +493,10 @@ export function FileBrowserView({
               direction: "download" as const,
               sourcePath: pathJoin(sourcePath, f.name),
               destinationPath: pathJoin(targetPath, f.name),
+              remoteRoot: sourcePath,
+              destinationRoot: targetPath,
+              remoteRelativePath: f.name,
+              destinationRelativePath: f.name,
               totalBytes: f.size,
             })),
         });

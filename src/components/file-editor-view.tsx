@@ -6,6 +6,7 @@ import { Save, RefreshCw, FileWarning, ExternalLink, Image as ImageIcon, FileArc
 import { Button } from "./ui/button";
 import { CodeEditor } from "./code-editor";
 import { classifyFileByExtension, type FileViewKind } from "@/lib/editor-config";
+import { pathJoin, sanitizeSingleSegmentFileName } from "@/lib/file-entry-types";
 
 interface Base64FileResponse {
   data: string;
@@ -112,20 +113,42 @@ export function FileEditorView({
     }
   }, [connectionId, filePath, fileName]);
 
-  // Download to temp directory and open with OS default app
+  // Download to a confined preview directory and open with OS default app
   const handleDownloadAndOpen = useCallback(async () => {
     setDownloading(true);
     try {
-      // Use the user's home directory as a base for the temp download
       const homeDir = await invoke<string>("get_home_directory");
-      const localPath = `${homeDir}/.rshell-preview-${fileName}`;
+      const previewRelativeDir = ".rshell-preview";
+      await invoke<void>("create_local_directory_confined", {
+        destinationRoot: homeDir,
+        relativePath: previewRelativeDir,
+      });
+      const trimmedHome = homeDir.replace(/[\\/]+$/, "");
+      const previewDir = trimmedHome
+        ? `${trimmedHome}/${previewRelativeDir}`
+        : `/${previewRelativeDir}`;
+
+      const safeFileName = sanitizeSingleSegmentFileName(fileName, "preview");
+      const trimmedRemotePath = filePath.replace(/\/+$/, "");
+      const lastSlash = trimmedRemotePath.lastIndexOf("/");
+      const remoteRoot = lastSlash <= 0 ? "/" : trimmedRemotePath.slice(0, lastSlash);
+      const remoteRelativePath =
+        lastSlash === -1 ? trimmedRemotePath : trimmedRemotePath.slice(lastSlash + 1);
+
       const result = await invoke<{ success: boolean; error?: string }>(
-        "download_remote_file",
-        { connectionId, remotePath: filePath, localPath },
+        "download_remote_file_confined",
+        {
+          connectionId,
+          remoteRoot,
+          destinationRoot: previewDir,
+          remoteRelativePath,
+          destinationRelativePath: safeFileName,
+        },
       );
       if (!result.success) {
         throw new Error(result.error ?? "Download failed");
       }
+      const localPath = pathJoin(previewDir, safeFileName);
       await invoke<void>("open_in_os", { path: localPath });
       toast.success(t('fileEditorView.openedWithOs', { fileName }));
     } catch (err) {

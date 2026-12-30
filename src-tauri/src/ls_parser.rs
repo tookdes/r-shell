@@ -78,7 +78,7 @@ pub fn parse_ls_long_line(line: &str) -> Option<FileEntry> {
         name_raw
     };
 
-    if name.is_empty() || name == "." || name == ".." {
+    if !crate::commands::is_safe_remote_entry_name(name) {
         return None;
     }
 
@@ -489,6 +489,38 @@ mod tests {
     fn test_dot_entries_filtered() {
         assert!(parse_ls_long_line("drwxr-xr-x 2 root root 4096 Jan 01 00:00 .").is_none());
         assert!(parse_ls_long_line("drwxr-xr-x 2 root root 4096 Jan 01 00:00 ..").is_none());
+    }
+
+    #[test]
+    fn test_traversal_and_unsafe_entry_names_rejected() {
+        let unsafe_lines = [
+            "-rw-r--r-- 1 user group 22 2026-01-15 12:00 ../../TRAVERSAL_MARKER.bin",
+            "-rw-r--r-- 1 user group 22 2026-01-15 12:00 ..\\marker.txt",
+            "-rw-r--r-- 1 user group 22 2026-01-15 12:00 /etc/passwd",
+            "-rw-r--r-- 1 user group 22 2026-01-15 12:00 sub/file.txt",
+            "-rw-r--r-- 1 user group 22 2026-01-15 12:00 sub\\file.txt",
+            "-rw-r--r-- 1 user group 22 2026-01-15 12:00 C:evil.txt",
+            "-rw-r--r-- 1 user group 22 2026-01-15 12:00 bad\0name.txt",
+        ];
+        for line in unsafe_lines {
+            assert!(
+                parse_ls_long_line(line).is_none(),
+                "unsafe entry must be rejected: {line:?}"
+            );
+        }
+
+        // Valid filenames with non-traversal dots, spaces, and Unicode remain accepted.
+        for valid_name in [
+            "archive.tar.gz",
+            "..hidden-file",
+            "report..txt",
+            "文档 1.pdf",
+        ] {
+            let line = format!("-rw-r--r-- 1 user group 22 2026-01-15 12:00 {valid_name}");
+            let entry = parse_ls_long_line(&line)
+                .unwrap_or_else(|| panic!("valid entry should parse: {valid_name:?}"));
+            assert_eq!(entry.name, valid_name);
+        }
     }
 
     #[test]

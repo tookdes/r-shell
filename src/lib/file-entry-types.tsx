@@ -91,6 +91,23 @@ export function pathJoin(base: string, name: string): string {
   return `${base}/${name}`;
 }
 
+/**
+ * Sanitize an untrusted remote filename into a safe single-segment basename.
+ * Strips NUL bytes, path separators (`/` and `\`), Windows drive prefixes,
+ * and traversal segments (`.` / `..`), falling back to `fallback` when empty.
+ */
+export function sanitizeSingleSegmentFileName(
+  name: string,
+  fallback = "download",
+): string {
+  const withoutNulls = name.replace(/\0/g, "");
+  const segments = withoutNulls
+    .split(/[\\/]+/)
+    .map((segment) => segment.replace(/^[A-Za-z]:/, ""))
+    .filter((segment) => segment.length > 0 && segment !== "." && segment !== "..");
+  return segments.length > 0 ? segments[segments.length - 1] : fallback;
+}
+
 export function parentPath(p: string): string {
   if (p === "/" || p === "") return "/";
   const parts = p.split("/").filter(Boolean);
