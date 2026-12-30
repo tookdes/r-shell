@@ -527,7 +527,7 @@ impl ConnectionManager {
             let mut sftp_connections = self.sftp_connections.write().await;
             let mut types = self.connection_types.write().await;
             let client = sftp_connections.remove(connection_id);
-            if client.is_some() || types.get(connection_id).is_some_and(|t| t == "SFTP") {
+            if types.get(connection_id).is_some_and(|t| t == "SFTP") {
                 types.remove(connection_id);
             }
             client
@@ -573,7 +573,7 @@ impl ConnectionManager {
             let mut ftp_connections = self.ftp_connections.write().await;
             let mut types = self.connection_types.write().await;
             let client = ftp_connections.remove(connection_id);
-            if client.is_some() || types.get(connection_id).is_some_and(|t| t == "FTP") {
+            if types.get(connection_id).is_some_and(|t| t == "FTP") {
                 types.remove(connection_id);
             }
             client
@@ -639,11 +639,8 @@ impl ConnectionManager {
             let mut desktop = self.desktop_connections.write().await;
             let mut types = self.connection_types.write().await;
             let client = desktop.remove(connection_id);
-            if client.is_some()
-                || types
-                    .get(connection_id)
-                    .is_some_and(|t| t == "RDP" || t == "VNC")
-            {
+            let kind = types.get(connection_id).map(String::as_str);
+            if matches!(kind, Some("RDP" | "VNC")) {
                 types.remove(connection_id);
             }
             client
@@ -999,6 +996,33 @@ mod tests {
         // Closing desktop removes an orphaned desktop protocol entry.
         mgr.close_desktop_connection("conn-rdp").await.unwrap();
         assert!(mgr.get_connection_type("conn-rdp").await.is_none());
+    }
+
+    #[tokio::test]
+    async fn test_close_stale_client_preserves_new_protocol_type() {
+        let mgr = ConnectionManager::new();
+        let id = "reused-id";
+        mgr.ftp_connections.write().await.insert(
+            id.to_string(),
+            Arc::new(tokio::sync::Mutex::new(FtpClient::new())),
+        );
+        mgr.sftp_connections.write().await.insert(
+            id.to_string(),
+            Arc::new(RwLock::new(StandaloneSftpClient::new())),
+        );
+        mgr.connection_types
+            .write()
+            .await
+            .insert(id.to_string(), "SFTP".to_string());
+
+        mgr.close_ftp_connection(id).await.unwrap();
+        assert!(mgr.get_ftp_connection(id).await.is_none());
+        assert!(mgr.get_sftp_connection(id).await.is_some());
+        assert_eq!(mgr.get_connection_type(id).await.as_deref(), Some("SFTP"));
+
+        mgr.close_sftp_connection(id).await.unwrap();
+        assert!(mgr.get_sftp_connection(id).await.is_none());
+        assert!(mgr.get_connection_type(id).await.is_none());
     }
 
     #[tokio::test]
