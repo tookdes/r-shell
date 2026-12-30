@@ -23,9 +23,9 @@ pub struct ConnectionManager {
     pty_generations: Arc<RwLock<HashMap<String, u64>>>,
     pending_connections: Arc<RwLock<HashMap<String, CancellationToken>>>,
     /// Standalone SFTP connections (no PTY)
-    sftp_connections: Arc<RwLock<HashMap<String, StandaloneSftpClient>>>,
+    sftp_connections: Arc<RwLock<HashMap<String, Arc<RwLock<StandaloneSftpClient>>>>>,
     /// FTP/FTPS connections
-    ftp_connections: Arc<RwLock<HashMap<String, FtpClient>>>,
+    ftp_connections: Arc<RwLock<HashMap<String, Arc<tokio::sync::Mutex<FtpClient>>>>>,
     /// Remote desktop (RDP/VNC) connections
     desktop_connections: DesktopConnectionMap,
     /// Track protocol type per connection ID ("SSH", "SFTP", "FTP", "RDP", "VNC")
@@ -132,22 +132,22 @@ impl ConnectionManager {
         // frontend close path race-safe.
         self.cancel_pending_connection(connection_id).await;
         self.abort_transfers(connection_id).await;
-        // Tear down any interactive PTY first so reader tasks stop promptly.
-        {
-            let mut pty_sessions = self.pty_sessions.write().await;
-            if let Some(old_session) = pty_sessions.remove(connection_id) {
+        // Detach both handles atomically with respect to PTY reservation/publication.
+        // Never hold a global guard while disconnecting or waiting on a client.
+        let client = {
+            let mut connections = self.connections.write().await;
+            let client = connections.remove(connection_id);
+            if let Some(old_session) = self.pty_sessions.write().await.remove(connection_id) {
                 old_session.cancel.cancel();
                 tracing::info!("Cancelled PTY session while closing {}", connection_id);
             }
-        }
-
-        let mut connections = self.connections.write().await;
-        if let Some(client) = connections.remove(connection_id) {
+            self.os_info_cache.remove(connection_id).await;
+            client
+        };
+        if let Some(client) = client {
             let mut client = client.write().await;
             client.disconnect().await?;
         }
-        // Clean up cached OS info for this connection
-        self.os_info_cache.remove(connection_id).await;
         Ok(())
     }
 
@@ -223,45 +223,54 @@ impl ConnectionManager {
         cols: u32,
         rows: u32,
     ) -> Result<u64> {
-        // Get the SSH client
-        let connections = self.connections.read().await;
-        let client = connections
-            .get(connection_id)
-            .ok_or_else(|| anyhow::anyhow!("Connection not found"))?;
-
-        let client = client.read().await;
-
-        // Cancel and remove any existing PTY session for this connection first.
-        // This ensures the old SSH channel and reader task are torn down before
-        // we create a new one, preventing orphaned sessions.
-        {
-            let mut pty_sessions = self.pty_sessions.write().await;
-            if let Some(old_session) = pty_sessions.remove(connection_id) {
-                old_session.cancel.cancel();
-                tracing::info!("Cancelled old PTY session for {}", connection_id);
-            }
-        }
-
-        // Reserve a generation before creating the PTY so diagnostics emitted
-        // by the SSH channel task can be correlated with this exact lifecycle.
-        // A failed start may leave a harmless gap in generation values.
-        let current_gen = {
+        // Reserve against the current client. Lock order for these short sections
+        // is connections -> generations -> sessions; no network I/O under them.
+        let (client, current_gen) = {
+            let connections = self.connections.read().await;
+            let client = connections
+                .get(connection_id)
+                .cloned()
+                .ok_or_else(|| anyhow::anyhow!("Connection not found"))?;
             let mut generations = self.pty_generations.write().await;
-            let gen = generations.entry(connection_id.to_string()).or_insert(0);
-            *gen += 1;
-            *gen
+            let generation = generations.entry(connection_id.to_string()).or_insert(0);
+            *generation += 1;
+            if let Some(old_session) = self.pty_sessions.write().await.remove(connection_id) {
+                old_session.cancel.cancel();
+            }
+            (client, *generation)
         };
 
-        // Create PTY session
         let pty = client
+            .read()
+            .await
             .create_pty_session(connection_id, current_gen, cols, rows)
             .await?;
-
-        // Store PTY session
-        let mut pty_sessions = self.pty_sessions.write().await;
-        pty_sessions.insert(connection_id.to_string(), Arc::new(pty));
-
+        self.publish_pty(connection_id, &client, pty).await?;
         Ok(current_gen)
+    }
+
+    async fn publish_pty(
+        &self,
+        connection_id: &str,
+        client: &Arc<RwLock<SshClient>>,
+        pty: PtySession,
+    ) -> Result<()> {
+        // Setup can finish after close, reconnect with the same ID, or another
+        // StartPty. Never let a stale setup replace the current generation.
+        let connections = self.connections.read().await;
+        let generations = self.pty_generations.read().await;
+        let current = connections
+            .get(connection_id)
+            .is_some_and(|live| Arc::ptr_eq(live, client));
+        if !current || generations.get(connection_id).copied() != Some(pty.generation) {
+            pty.cancel.cancel();
+            anyhow::bail!("PTY start superseded");
+        }
+        self.pty_sessions
+            .write()
+            .await
+            .insert(connection_id.to_string(), Arc::new(pty));
+        Ok(())
     }
 
     /// Snapshot the session associated with the WebSocket's PTY generation.
@@ -365,8 +374,15 @@ impl ConnectionManager {
         connection_id: &str,
         expected_gen: Option<u64>,
     ) -> Result<()> {
+        let mut generations = self.pty_generations.write().await;
         let mut pty_sessions = self.pty_sessions.write().await;
         if let Some(gen) = expected_gen {
+            if generations
+                .get(connection_id)
+                .is_some_and(|live| *live != gen)
+            {
+                return Ok(());
+            }
             if let Some(session) = pty_sessions.get(connection_id) {
                 if session.generation != gen {
                     tracing::info!(
@@ -378,6 +394,10 @@ impl ConnectionManager {
                     return Ok(());
                 }
             }
+        }
+        // A matching close can arrive before channel setup has published a session.
+        if let Some(generation) = generations.get_mut(connection_id) {
+            *generation += 1;
         }
         if let Some(session) = pty_sessions.remove(connection_id) {
             // Cancel the session so the WebSocket reader task stops immediately
@@ -484,25 +504,38 @@ impl ConnectionManager {
         config: crate::sftp_client::SftpConfig,
     ) -> Result<()> {
         let client = StandaloneSftpClient::connect(&config).await?;
-        let mut sftp_connections = self.sftp_connections.write().await;
-        sftp_connections.insert(connection_id.clone(), client);
-        let mut types = self.connection_types.write().await;
-        types.insert(connection_id, "SFTP".to_string());
+        {
+            let mut sftp_connections = self.sftp_connections.write().await;
+            let mut types = self.connection_types.write().await;
+            sftp_connections.insert(connection_id.clone(), Arc::new(RwLock::new(client)));
+            types.insert(connection_id, "SFTP".to_string());
+        }
         Ok(())
     }
 
-    pub async fn get_sftp_connection(&self) -> Arc<RwLock<HashMap<String, StandaloneSftpClient>>> {
-        self.sftp_connections.clone()
+    pub async fn get_sftp_connection(
+        &self,
+        connection_id: &str,
+    ) -> Option<Arc<RwLock<StandaloneSftpClient>>> {
+        let sftp_connections = self.sftp_connections.read().await;
+        sftp_connections.get(connection_id).cloned()
     }
 
     pub async fn close_sftp_connection(&self, connection_id: &str) -> Result<()> {
         self.abort_transfers(connection_id).await;
-        let mut sftp_connections = self.sftp_connections.write().await;
-        if let Some(mut client) = sftp_connections.remove(connection_id) {
+        let client = {
+            let mut sftp_connections = self.sftp_connections.write().await;
+            let mut types = self.connection_types.write().await;
+            let client = sftp_connections.remove(connection_id);
+            if types.get(connection_id).is_some_and(|t| t == "SFTP") {
+                types.remove(connection_id);
+            }
+            client
+        };
+        if let Some(client) = client {
+            let mut client = client.write().await;
             client.disconnect().await?;
         }
-        let mut types = self.connection_types.write().await;
-        types.remove(connection_id);
         Ok(())
     }
 
@@ -514,25 +547,41 @@ impl ConnectionManager {
         config: crate::ftp_client::FtpConfig,
     ) -> Result<()> {
         let client = FtpClient::connect(&config).await?;
-        let mut ftp_connections = self.ftp_connections.write().await;
-        ftp_connections.insert(connection_id.clone(), client);
-        let mut types = self.connection_types.write().await;
-        types.insert(connection_id, "FTP".to_string());
+        {
+            let mut ftp_connections = self.ftp_connections.write().await;
+            let mut types = self.connection_types.write().await;
+            ftp_connections.insert(
+                connection_id.clone(),
+                Arc::new(tokio::sync::Mutex::new(client)),
+            );
+            types.insert(connection_id, "FTP".to_string());
+        }
         Ok(())
     }
 
-    pub async fn get_ftp_connection(&self) -> Arc<RwLock<HashMap<String, FtpClient>>> {
-        self.ftp_connections.clone()
+    pub async fn get_ftp_connection(
+        &self,
+        connection_id: &str,
+    ) -> Option<Arc<tokio::sync::Mutex<FtpClient>>> {
+        let ftp_connections = self.ftp_connections.read().await;
+        ftp_connections.get(connection_id).cloned()
     }
 
     pub async fn close_ftp_connection(&self, connection_id: &str) -> Result<()> {
         self.abort_transfers(connection_id).await;
-        let mut ftp_connections = self.ftp_connections.write().await;
-        if let Some(mut client) = ftp_connections.remove(connection_id) {
+        let client = {
+            let mut ftp_connections = self.ftp_connections.write().await;
+            let mut types = self.connection_types.write().await;
+            let client = ftp_connections.remove(connection_id);
+            if types.get(connection_id).is_some_and(|t| t == "FTP") {
+                types.remove(connection_id);
+            }
+            client
+        };
+        if let Some(client) = client {
+            let mut client = client.lock().await;
             client.disconnect().await?;
         }
-        let mut types = self.connection_types.write().await;
-        types.remove(connection_id);
         Ok(())
     }
 
@@ -565,11 +614,12 @@ impl ConnectionManager {
 
         let (w, h) = client.desktop_size();
 
-        let mut desktop = self.desktop_connections.write().await;
-        desktop.insert(connection_id.clone(), Arc::new(RwLock::new(client)));
-
-        let mut types = self.connection_types.write().await;
-        types.insert(connection_id, protocol);
+        {
+            let mut desktop = self.desktop_connections.write().await;
+            let mut types = self.connection_types.write().await;
+            desktop.insert(connection_id.clone(), Arc::new(RwLock::new(client)));
+            types.insert(connection_id, protocol);
+        }
 
         Ok((w, h))
     }
@@ -585,13 +635,20 @@ impl ConnectionManager {
 
     /// Close and remove a desktop connection.
     pub async fn close_desktop_connection(&self, connection_id: &str) -> Result<()> {
-        let mut desktop = self.desktop_connections.write().await;
-        if let Some(client) = desktop.remove(connection_id) {
+        let client = {
+            let mut desktop = self.desktop_connections.write().await;
+            let mut types = self.connection_types.write().await;
+            let client = desktop.remove(connection_id);
+            let kind = types.get(connection_id).map(String::as_str);
+            if matches!(kind, Some("RDP" | "VNC")) {
+                types.remove(connection_id);
+            }
+            client
+        };
+        if let Some(client) = client {
             let mut client = client.write().await;
             client.disconnect().await?;
         }
-        let mut types = self.connection_types.write().await;
-        types.remove(connection_id);
         Ok(())
     }
 
@@ -603,9 +660,9 @@ impl ConnectionManager {
         frame_tx: mpsc::UnboundedSender<FrameUpdate>,
         cancel: CancellationToken,
     ) -> Result<()> {
-        let desktop = self.desktop_connections.read().await;
-        let client = desktop
-            .get(connection_id)
+        let client = self
+            .get_desktop_connection(connection_id)
+            .await
             .ok_or_else(|| anyhow::anyhow!("Desktop connection not found: {}", connection_id))?;
         let client = client.read().await;
         client.start_frame_loop(frame_tx, cancel).await
@@ -908,6 +965,67 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_close_protocol_preserves_other_protocol_connection_type() {
+        let mgr = ConnectionManager::new();
+        {
+            let mut types = mgr.connection_types.write().await;
+            types.insert("conn-ftp".to_string(), "FTP".to_string());
+            types.insert("conn-sftp".to_string(), "SFTP".to_string());
+            types.insert("conn-rdp".to_string(), "RDP".to_string());
+        }
+
+        // Closing with a mismatched protocol must not remove another protocol's type entry.
+        mgr.close_sftp_connection("conn-ftp").await.unwrap();
+        assert_eq!(
+            mgr.get_connection_type("conn-ftp").await.as_deref(),
+            Some("FTP")
+        );
+
+        mgr.close_ftp_connection("conn-sftp").await.unwrap();
+        assert_eq!(
+            mgr.get_connection_type("conn-sftp").await.as_deref(),
+            Some("SFTP")
+        );
+
+        mgr.close_desktop_connection("conn-ftp").await.unwrap();
+        assert_eq!(
+            mgr.get_connection_type("conn-ftp").await.as_deref(),
+            Some("FTP")
+        );
+
+        // Closing desktop removes an orphaned desktop protocol entry.
+        mgr.close_desktop_connection("conn-rdp").await.unwrap();
+        assert!(mgr.get_connection_type("conn-rdp").await.is_none());
+    }
+
+    #[tokio::test]
+    async fn test_close_stale_client_preserves_new_protocol_type() {
+        let mgr = ConnectionManager::new();
+        let id = "reused-id";
+        mgr.ftp_connections.write().await.insert(
+            id.to_string(),
+            Arc::new(tokio::sync::Mutex::new(FtpClient::new())),
+        );
+        mgr.sftp_connections.write().await.insert(
+            id.to_string(),
+            Arc::new(RwLock::new(StandaloneSftpClient::new())),
+        );
+        mgr.connection_types
+            .write()
+            .await
+            .insert(id.to_string(), "SFTP".to_string());
+
+        mgr.close_ftp_connection(id).await.unwrap();
+        assert!(mgr.get_ftp_connection(id).await.is_none());
+        assert!(mgr.get_sftp_connection(id).await.is_some());
+        assert_eq!(mgr.get_connection_type(id).await.as_deref(), Some("SFTP"));
+
+        mgr.close_sftp_connection(id).await.unwrap();
+        assert!(mgr.get_sftp_connection(id).await.is_none());
+        assert!(mgr.get_connection_type(id).await.is_none());
+    }
+
+    #[tokio::test]
     async fn test_cancel_nonexistent_pending_connection() {
         let mgr = ConnectionManager::new();
         let cancelled = mgr.cancel_pending_connection("ghost").await;
@@ -955,5 +1073,217 @@ mod tests {
 
         // Unknown connection returns None
         assert!(mgr.get_connection_type("conn-unknown").await.is_none());
+    }
+
+    #[tokio::test]
+    async fn stale_pty_cannot_publish_after_reconnect_or_new_start() {
+        let mgr = ConnectionManager::new();
+        let old = Arc::new(RwLock::new(SshClient::new()));
+        let current = Arc::new(RwLock::new(SshClient::new()));
+        let id = "same-id";
+        mgr.connections
+            .write()
+            .await
+            .insert(id.into(), Arc::clone(&current));
+        mgr.pty_generations.write().await.insert(id.into(), 2);
+        let make_pty = |generation| {
+            let (tx, _) = mpsc::channel(1);
+            let mut pty = fake_pty_session(tx);
+            pty.generation = generation;
+            pty
+        };
+        mgr.publish_pty(id, &current, make_pty(2)).await.unwrap();
+        for (handle, generation) in [(&old, 2), (&current, 1)] {
+            let pty = make_pty(generation);
+            let cancel = pty.cancel.clone();
+            assert!(mgr.publish_pty(id, handle, pty).await.is_err());
+            assert!(cancel.is_cancelled());
+            assert_eq!(mgr.pty_sessions.read().await[id].generation, 2);
+        }
+        mgr.close_pty_connection(id, Some(2)).await.unwrap();
+        assert!(mgr.publish_pty(id, &current, make_pty(2)).await.is_err());
+        let reserved = mgr.pty_generations.read().await[id];
+        mgr.close_connection(id).await.unwrap();
+        assert!(mgr
+            .publish_pty(id, &current, make_pty(reserved))
+            .await
+            .is_err());
+        assert!(!mgr.pty_sessions.read().await.contains_key(id));
+    }
+
+    #[tokio::test]
+    async fn test_active_ftp_operation_does_not_block_other_ftp_tab() {
+        use std::time::{Duration, Instant};
+
+        let mgr = Arc::new(ConnectionManager::new());
+        {
+            let mut ftp = mgr.ftp_connections.write().await;
+            ftp.insert(
+                "ftp-a".to_string(),
+                Arc::new(tokio::sync::Mutex::new(FtpClient::new())),
+            );
+            ftp.insert(
+                "ftp-b".to_string(),
+                Arc::new(tokio::sync::Mutex::new(FtpClient::new())),
+            );
+        }
+
+        let (ready_tx, ready_rx) = oneshot::channel();
+        let mgr_a = mgr.clone();
+        let active_transfer = tokio::spawn(async move {
+            let conn = mgr_a.get_ftp_connection("ftp-a").await.unwrap();
+            let _guard = conn.lock().await;
+            let _ = ready_tx.send(());
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        });
+
+        ready_rx.await.unwrap();
+
+        let start = Instant::now();
+        let conn_b = mgr.get_ftp_connection("ftp-b").await.unwrap();
+        {
+            let _guard_b = conn_b.lock().await;
+        }
+        mgr.close_ftp_connection("ftp-b").await.unwrap();
+        let elapsed = start.elapsed();
+
+        assert!(
+            elapsed < Duration::from_millis(100),
+            "unrelated FTP tab should not block behind active FTP operation (took {:?})",
+            elapsed
+        );
+        assert!(mgr.get_ftp_connection("ftp-b").await.is_none());
+        active_transfer.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn test_active_sftp_operation_does_not_block_sftp_map_writer() {
+        use std::time::{Duration, Instant};
+
+        let mgr = Arc::new(ConnectionManager::new());
+        {
+            let mut sftp = mgr.sftp_connections.write().await;
+            sftp.insert(
+                "sftp-a".to_string(),
+                Arc::new(RwLock::new(StandaloneSftpClient::new())),
+            );
+            sftp.insert(
+                "sftp-b".to_string(),
+                Arc::new(RwLock::new(StandaloneSftpClient::new())),
+            );
+        }
+
+        let (ready_tx, ready_rx) = oneshot::channel();
+        let mgr_a = mgr.clone();
+        let active_transfer = tokio::spawn(async move {
+            let conn = mgr_a.get_sftp_connection("sftp-a").await.unwrap();
+            let _guard = conn.read().await;
+            let _ = ready_tx.send(());
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        });
+
+        ready_rx.await.unwrap();
+
+        let start = Instant::now();
+        mgr.close_sftp_connection("sftp-b").await.unwrap();
+        {
+            let mut sftp = mgr.sftp_connections.write().await;
+            sftp.insert(
+                "sftp-c".to_string(),
+                Arc::new(RwLock::new(StandaloneSftpClient::new())),
+            );
+        }
+        let elapsed = start.elapsed();
+
+        assert!(
+            elapsed < Duration::from_millis(100),
+            "SFTP map writer should not block behind active SFTP operation (took {:?})",
+            elapsed
+        );
+        assert!(mgr.get_sftp_connection("sftp-b").await.is_none());
+        assert!(mgr.get_sftp_connection("sftp-c").await.is_some());
+        active_transfer.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn test_close_connection_waiting_on_busy_ssh_client_does_not_block_list_connections() {
+        use std::time::{Duration, Instant};
+
+        let mgr = Arc::new(ConnectionManager::new());
+        let client_a = Arc::new(RwLock::new(SshClient::new()));
+        let client_b = Arc::new(RwLock::new(SshClient::new()));
+        {
+            let mut conns = mgr.connections.write().await;
+            conns.insert("ssh-a".to_string(), client_a.clone());
+            conns.insert("ssh-b".to_string(), client_b.clone());
+        }
+
+        let read_guard = client_a.clone().read_owned().await;
+        let mgr_close = mgr.clone();
+        let close_task = tokio::spawn(async move { mgr_close.close_connection("ssh-a").await });
+
+        // Give close_connection time to remove ssh-a and block on client_a.write().await.
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        let release_task = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            drop(read_guard);
+        });
+
+        let start = Instant::now();
+        let active = mgr.list_connections().await;
+        let lookup_b = mgr.get_connection("ssh-b").await;
+        let elapsed = start.elapsed();
+
+        assert!(
+            elapsed < Duration::from_millis(100),
+            "list_connections/get_connection should not block while close_connection awaits busy SSH client (took {:?})",
+            elapsed
+        );
+        assert_eq!(active, vec!["ssh-b".to_string()]);
+        assert!(lookup_b.is_some());
+
+        release_task.await.unwrap();
+        close_task.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn test_start_pty_connection_does_not_hold_connections_map_lock() {
+        use std::time::{Duration, Instant};
+
+        let mgr = Arc::new(ConnectionManager::new());
+        let client_a = Arc::new(RwLock::new(SshClient::new()));
+        let client_b = Arc::new(RwLock::new(SshClient::new()));
+        {
+            let mut conns = mgr.connections.write().await;
+            conns.insert("ssh-a".to_string(), client_a.clone());
+            conns.insert("ssh-b".to_string(), client_b.clone());
+        }
+
+        // Hold client_a's write lock so start_pty_connection suspends while awaiting client_a.read().
+        let write_guard = client_a.clone().write_owned().await;
+        let mgr_pty = mgr.clone();
+        let pty_task =
+            tokio::spawn(async move { mgr_pty.start_pty_connection("ssh-a", 80, 24).await });
+
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        let release_task = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            drop(write_guard);
+        });
+
+        let start = Instant::now();
+        mgr.close_connection("ssh-b").await.unwrap();
+        let elapsed = start.elapsed();
+
+        assert!(
+            elapsed < Duration::from_millis(100),
+            "connections map writer should not block while start_pty_connection is running (took {:?})",
+            elapsed
+        );
+        assert!(mgr.get_connection("ssh-b").await.is_none());
+
+        release_task.await.unwrap();
+        // SshClient::new() has no live session so create_pty_session returns Err("Not connected").
+        assert!(pty_task.await.unwrap().is_err());
     }
 }
