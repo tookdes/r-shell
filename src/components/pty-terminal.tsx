@@ -1622,8 +1622,9 @@ export function PtyTerminal({
       hasSelection={hasSelection}
       searchActive={searchVisible}
     >
-    <div 
+    <div
       ref={containerRef}
+      role="presentation"
       className={`relative h-full w-full pty-terminal-container pty-term-${scopeId} overflow-hidden`}
       onClick={(e) => {
         // Don't refocus terminal if clicking on search bar or other interactive elements

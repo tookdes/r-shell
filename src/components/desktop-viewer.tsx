@@ -169,7 +169,7 @@ export function DesktopViewer({
 
   // Handle keyboard events — forward to backend
   const handleKeyDown = useCallback((e: React.KeyboardEvent) => {
-    if (!isConnected) return;
+    if (!isConnected || e.target !== e.currentTarget) return;
 
     // Intercept Ctrl+V for clipboard paste: read local clipboard and send to remote
     if ((e.ctrlKey || e.metaKey) && e.key === 'v') {
@@ -196,7 +196,7 @@ export function DesktopViewer({
   }, [connectionId, isConnected]);
 
   const handleKeyUp = useCallback((e: React.KeyboardEvent) => {
-    if (!isConnected) return;
+    if (!isConnected || e.target !== e.currentTarget) return;
     e.preventDefault();
     pressedKeysRef.current.delete(e.keyCode);
     invoke('desktop_send_key', {
@@ -349,13 +349,17 @@ export function DesktopViewer({
   }
 
   return (
+    // eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- Remote desktop viewport forwards keyboard input to the guest session
     <div
       ref={containerRef}
+      role="application"
+      aria-label={connectionName}
       className={cn(
         'h-full w-full relative bg-black outline-none',
         FOCUS_VISIBLE_RING_CLASS,
         'focus-visible:ring-inset',
       )}
+      // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- Remote desktop viewport requires keyboard focus
       tabIndex={0}
       onKeyDown={handleKeyDown}
       onKeyUp={handleKeyUp}

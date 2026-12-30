@@ -26,6 +26,8 @@ import { useWebviewFileDrop } from '@/lib/use-webview-file-drop';
 import { TransferQueue } from './transfer-queue';
 import { DirectoryTransferDialog } from './directory-transfer-dialog';
 import { DirectoryTree } from './directory-tree';
+import { SortableColumnHeader } from './ui/sortable-column-header';
+import { useRovingFileGrid } from '@/hooks/use-roving-file-grid';
 import {
   ResizablePanelGroup,
   ResizablePanel,
@@ -251,6 +253,22 @@ export function IntegratedFileBrowser({ connectionId, host: _host, isConnected, 
   const [isEditingPath, setIsEditingPath] = useState(false);
   const [editPathValue, setEditPathValue] = useState('');
   const pathInputRef = React.useRef<HTMLInputElement>(null);
+  const renameInputRef = React.useRef<HTMLInputElement>(null);
+  const lastSelectedRowRef = React.useRef<number | null>(null);
+
+  useEffect(() => {
+    if (isEditingPath) {
+      pathInputRef.current?.focus();
+      pathInputRef.current?.select();
+    }
+  }, [isEditingPath]);
+
+  useEffect(() => {
+    if (renamingFile) {
+      renameInputRef.current?.focus();
+      renameInputRef.current?.select();
+    }
+  }, [renamingFile]);
 
   // Mock file data - in real implementation, this would fetch from SSH connection
   const _mockFiles: FileItem[] = [
@@ -556,6 +574,16 @@ export function IntegratedFileBrowser({ connectionId, host: _host, isConnected, 
     e.stopPropagation();
     setResizingColumn(columnName);
   };
+
+  const handleColumnResizeStep = useCallback(
+    (columnName: 'name' | 'size' | 'modified' | 'permissions' | 'owner', delta: number) => {
+      setColumnWidths((prev) => ({
+        ...prev,
+        [columnName]: Math.max(50, Math.min(800, prev[columnName] + delta)),
+      }));
+    },
+    [],
+  );
 
   /** SSH-specific directory loader for the DirectoryTree component. */
   const loadSSHDirectories = useCallback(async (path: string): Promise<string[]> => {
@@ -1444,6 +1472,40 @@ export function IntegratedFileBrowser({ connectionId, host: _host, isConnected, 
       return { dirs, fileCount, selectedSize };
     }, [files, selectedFiles]);
 
+  const { getRowProps } = useRovingFileGrid({
+    rowCount: sortedFiles.length,
+    onSelectRow: (index, options) => {
+      const file = sortedFiles[index];
+      if (!file || file.name === '..') return;
+      if (options.range && lastSelectedRowRef.current !== null) {
+        const start = Math.min(lastSelectedRowRef.current, index);
+        const end = Math.max(lastSelectedRowRef.current, index);
+        const next = new Set<string>();
+        for (let i = start; i <= end; i++) {
+          const item = sortedFiles[i];
+          if (item && item.name !== '..') next.add(item.name);
+        }
+        setSelectedFiles(next);
+      } else if (options.toggle) {
+        setSelectedFiles((prev) => {
+          const next = new Set(prev);
+          if (next.has(file.name)) next.delete(file.name);
+          else next.add(file.name);
+          return next;
+        });
+        lastSelectedRowRef.current = index;
+      } else {
+        setSelectedFiles(new Set([file.name]));
+        lastSelectedRowRef.current = index;
+      }
+    },
+    onActivateRow: (index) => {
+      const file = sortedFiles[index];
+      if (file) void handleFileDoubleClick(file);
+    },
+    onGoUp: goUp,
+  });
+
   if (!isConnected) {
     return (
       <div className="h-full flex items-center justify-center text-muted-foreground">
@@ -1509,20 +1571,10 @@ export function IntegratedFileBrowser({ connectionId, host: _host, isConnected, 
           </IconButton>
 
           {/* Breadcrumb / Editable address bar */}
-          <div
-            className="mx-1 flex h-6 min-w-0 flex-1 cursor-text items-center rounded-md border border-border bg-muted/50 px-1.5 shadow-inner group hover:border-border"
-            onClick={() => {
-              if (!isEditingPath) {
-                setEditPathValue(currentPath);
-                setIsEditingPath(true);
-                setTimeout(() => pathInputRef.current?.select(), 0);
-              }
-            }}
-          >
+          <div className="mx-1 flex h-6 min-w-0 flex-1 items-center rounded-md border border-border bg-muted/50 px-1.5 shadow-inner hover:border-border">
             {isEditingPath ? (
               <input
                 ref={pathInputRef}
-                autoFocus
                 aria-label={t('fileBrowser.a11y.directoryPath')}
                 className="h-full w-full bg-transparent font-mono text-[11px] outline-none"
                 autoComplete="off"
@@ -1539,25 +1591,36 @@ export function IntegratedFileBrowser({ connectionId, host: _host, isConnected, 
                 onBlur={handlePathSubmit}
               />
             ) : (
-              <div className="flex items-center gap-0 overflow-x-auto whitespace-nowrap scrollbar-none">
+              <div className="flex w-full items-center gap-0 overflow-x-auto whitespace-nowrap scrollbar-none">
                 {getBreadcrumbs(currentPath).map((seg, i) => (
                   <React.Fragment key={seg.path}>
                     {i > 0 && (
                       <ChevronRight className="mx-0.5 h-2.5 w-2.5 shrink-0 text-muted-foreground" />
                     )}
                     <button
-                      className="max-w-[120px] truncate rounded px-0.5 text-[11px] text-muted-foreground transition hover:bg-muted hover:text-foreground"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        navigateTo(seg.path);
-                      }}
+                      type="button"
+                      className="max-w-[120px] truncate rounded px-0.5 text-[11px] text-muted-foreground transition hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      onClick={() => navigateTo(seg.path)}
                       title={seg.path}
                     >
                       {seg.label}
                     </button>
                   </React.Fragment>
                 ))}
-                <Pencil className="ml-auto h-2.5 w-2.5 shrink-0 text-muted-foreground/0 transition-colors group-hover:text-muted-foreground/50" />
+                <IconButton
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  className="ml-auto h-6 w-6 shrink-0 rounded text-muted-foreground hover:text-foreground"
+                  aria-label={t('fileBrowser.toolbar.editPath')}
+                  title={t('fileBrowser.toolbar.editPath')}
+                  onClick={() => {
+                    setEditPathValue(currentPath);
+                    setIsEditingPath(true);
+                  }}
+                >
+                  <Pencil className="h-2.5 w-2.5" />
+                </IconButton>
               </div>
             )}
           </div>
@@ -1678,6 +1741,9 @@ export function IntegratedFileBrowser({ connectionId, host: _host, isConnected, 
           <ResizablePanel id="ssh-file-list" order={2} defaultSize={78} minSize={40}>
             <div
               ref={dropZoneRef}
+              role="grid"
+              tabIndex={-1}
+              aria-label={t('fileBrowser.gridLabel')}
               className="relative flex flex-col h-full overflow-hidden rounded-lg border border-border bg-background shadow-sm"
               // Required on Linux/WebKit2GTK: without preventDefault the browser
               // never signals "drop accepted", so Tauri's native drop signal
@@ -1707,90 +1773,114 @@ export function IntegratedFileBrowser({ connectionId, host: _host, isConnected, 
               )}
 
               {/* Column Headers — outside ScrollArea so they never move */}
-              <div className="flex shrink-0 border-b border-border bg-muted/30 px-2 py-1 backdrop-blur-sm supports-[backdrop-filter]:bg-background/55">
-                {/* Name header */}
-                <div
-                  className={`flex items-center relative cursor-pointer select-none border-r border-border pr-2 ${sortField === 'name' ? 'bg-accent/20 text-foreground' : 'text-muted-foreground hover:text-foreground'}`}
+              <div role="row" className="flex shrink-0 border-b border-border bg-muted/30 px-2 py-1 backdrop-blur-sm supports-[backdrop-filter]:bg-background/55">
+                <SortableColumnHeader
+                  as="div"
+                  label={t('fileBrowser.column.name')}
+                  sortDirection={sortField === 'name' ? sortDirection : null}
+                  onSort={() => handleSort('name')}
+                  sortIcon={
+                    sortField === 'name' ? (
+                      sortDirection === 'asc' ? <ArrowUp className="h-3 w-3 ml-1 text-primary" /> : <ArrowDown className="h-3 w-3 ml-1 text-primary" />
+                    ) : <ArrowUpDown className="h-3 w-3 ml-1 opacity-30" />
+                  }
+                  className={`border-r border-border pr-2 ${sortField === 'name' ? 'bg-accent/20 text-foreground' : 'text-muted-foreground hover:text-foreground'}`}
+                  buttonClassName="text-[10px] uppercase tracking-wider font-semibold"
                   style={{ width: `${columnWidths.name}px` }}
-                  onClick={() => handleSort('name')}
-                >
-                  <span className="text-[10px] uppercase tracking-wider font-semibold">{t('fileBrowser.column.name')}</span>
-                  {sortField === 'name' ? (
-                    sortDirection === 'asc' ? <ArrowUp className="h-3 w-3 ml-1 text-primary" /> : <ArrowDown className="h-3 w-3 ml-1 text-primary" />
-                  ) : <ArrowUpDown className="h-3 w-3 ml-1 opacity-30" />}
-                  <div
-                    className="absolute right-[-4px] top-0 bottom-0 w-2 cursor-col-resize hover:bg-accent/50 group flex items-center justify-center"
-                    onMouseDown={(e) => handleResizeStart('name', e)}
-                    onClick={(e) => e.stopPropagation()}
-                  >
-                    <GripVertical className="h-3 w-3 opacity-0 group-hover:opacity-70" />
-                  </div>
-                </div>
-                {/* Size header */}
-                <div
-                  className={`flex items-center justify-end relative cursor-pointer select-none border-r border-border px-2 ${sortField === 'size' ? 'bg-accent/20 text-foreground' : 'text-muted-foreground hover:text-foreground'}`}
+                  resizable
+                  resizeLabel={t('fileBrowser.resizeColumn', { column: t('fileBrowser.column.name') })}
+                  resizeValueNow={columnWidths.name}
+                  resizeValueMin={50}
+                  resizeValueMax={800}
+                  onResizeMouseDown={(e) => handleResizeStart('name', e)}
+                  onResizeStep={(delta) => handleColumnResizeStep('name', delta)}
+                  resizeHandleClassName="absolute right-[-4px] top-0 bottom-0 w-2 hover:bg-accent/50 group flex items-center justify-center"
+                  resizeHandleChildren={<GripVertical className="h-3 w-3 opacity-0 group-hover:opacity-70" />}
+                />
+                <SortableColumnHeader
+                  as="div"
+                  label={t('fileBrowser.column.size')}
+                  align="right"
+                  sortDirection={sortField === 'size' ? sortDirection : null}
+                  onSort={() => handleSort('size')}
+                  sortIcon={
+                    sortField === 'size' ? (
+                      sortDirection === 'asc' ? <ArrowUp className="h-3 w-3 ml-1 text-primary" /> : <ArrowDown className="h-3 w-3 ml-1 text-primary" />
+                    ) : <ArrowUpDown className="h-3 w-3 ml-1 opacity-30" />
+                  }
+                  className={`justify-end border-r border-border px-2 ${sortField === 'size' ? 'bg-accent/20 text-foreground' : 'text-muted-foreground hover:text-foreground'}`}
+                  buttonClassName="text-[10px] uppercase tracking-wider font-semibold"
                   style={{ width: `${columnWidths.size}px` }}
-                  onClick={() => handleSort('size')}
-                >
-                  <span className="text-[10px] uppercase tracking-wider font-semibold">{t('fileBrowser.column.size')}</span>
-                  {sortField === 'size' ? (
-                    sortDirection === 'asc' ? <ArrowUp className="h-3 w-3 ml-1 text-primary" /> : <ArrowDown className="h-3 w-3 ml-1 text-primary" />
-                  ) : <ArrowUpDown className="h-3 w-3 ml-1 opacity-30" />}
-                  <div
-                    className="absolute right-[-4px] top-0 bottom-0 w-2 cursor-col-resize hover:bg-accent/50 group flex items-center justify-center"
-                    onMouseDown={(e) => handleResizeStart('size', e)}
-                    onClick={(e) => e.stopPropagation()}
-                  >
-                    <GripVertical className="h-3 w-3 opacity-0 group-hover:opacity-70" />
-                  </div>
-                </div>
-                {/* Modified header */}
-                <div
-                  className={`flex items-center relative cursor-pointer select-none border-r border-border px-2 ${sortField === 'modified' ? 'bg-accent/20 text-foreground' : 'text-muted-foreground hover:text-foreground'}`}
+                  resizable
+                  resizeLabel={t('fileBrowser.resizeColumn', { column: t('fileBrowser.column.size') })}
+                  resizeValueNow={columnWidths.size}
+                  resizeValueMin={50}
+                  resizeValueMax={800}
+                  onResizeMouseDown={(e) => handleResizeStart('size', e)}
+                  onResizeStep={(delta) => handleColumnResizeStep('size', delta)}
+                  resizeHandleClassName="absolute right-[-4px] top-0 bottom-0 w-2 hover:bg-accent/50 group flex items-center justify-center"
+                  resizeHandleChildren={<GripVertical className="h-3 w-3 opacity-0 group-hover:opacity-70" />}
+                />
+                <SortableColumnHeader
+                  as="div"
+                  label={t('fileBrowser.column.modified')}
+                  sortDirection={sortField === 'modified' ? sortDirection : null}
+                  onSort={() => handleSort('modified')}
+                  sortIcon={
+                    sortField === 'modified' ? (
+                      sortDirection === 'asc' ? <ArrowUp className="h-3 w-3 ml-1 text-primary" /> : <ArrowDown className="h-3 w-3 ml-1 text-primary" />
+                    ) : <ArrowUpDown className="h-3 w-3 ml-1 opacity-30" />
+                  }
+                  className={`border-r border-border px-2 ${sortField === 'modified' ? 'bg-accent/20 text-foreground' : 'text-muted-foreground hover:text-foreground'}`}
+                  buttonClassName="text-[10px] uppercase tracking-wider font-semibold"
                   style={{ width: `${columnWidths.modified}px` }}
-                  onClick={() => handleSort('modified')}
-                >
-                  <span className="text-[10px] uppercase tracking-wider font-semibold">{t('fileBrowser.column.modified')}</span>
-                  {sortField === 'modified' ? (
-                    sortDirection === 'asc' ? <ArrowUp className="h-3 w-3 ml-1 text-primary" /> : <ArrowDown className="h-3 w-3 ml-1 text-primary" />
-                  ) : <ArrowUpDown className="h-3 w-3 ml-1 opacity-30" />}
-                  <div
-                    className="absolute right-[-4px] top-0 bottom-0 w-2 cursor-col-resize hover:bg-accent/50 group flex items-center justify-center"
-                    onMouseDown={(e) => handleResizeStart('modified', e)}
-                    onClick={(e) => e.stopPropagation()}
-                  >
-                    <GripVertical className="h-3 w-3 opacity-0 group-hover:opacity-70" />
-                  </div>
-                </div>
-                {/* Permissions header */}
-                <div
-                  className={`flex items-center relative cursor-pointer select-none border-r border-border px-2 ${sortField === 'permissions' ? 'bg-accent/20 text-foreground' : 'text-muted-foreground hover:text-foreground'}`}
+                  resizable
+                  resizeLabel={t('fileBrowser.resizeColumn', { column: t('fileBrowser.column.modified') })}
+                  resizeValueNow={columnWidths.modified}
+                  resizeValueMin={50}
+                  resizeValueMax={800}
+                  onResizeMouseDown={(e) => handleResizeStart('modified', e)}
+                  onResizeStep={(delta) => handleColumnResizeStep('modified', delta)}
+                  resizeHandleClassName="absolute right-[-4px] top-0 bottom-0 w-2 hover:bg-accent/50 group flex items-center justify-center"
+                  resizeHandleChildren={<GripVertical className="h-3 w-3 opacity-0 group-hover:opacity-70" />}
+                />
+                <SortableColumnHeader
+                  as="div"
+                  label={t('fileBrowser.column.permissions')}
+                  sortDirection={sortField === 'permissions' ? sortDirection : null}
+                  onSort={() => handleSort('permissions')}
+                  sortIcon={
+                    sortField === 'permissions' ? (
+                      sortDirection === 'asc' ? <ArrowUp className="h-3 w-3 ml-1 text-primary" /> : <ArrowDown className="h-3 w-3 ml-1 text-primary" />
+                    ) : <ArrowUpDown className="h-3 w-3 ml-1 opacity-30" />
+                  }
+                  className={`border-r border-border px-2 ${sortField === 'permissions' ? 'bg-accent/20 text-foreground' : 'text-muted-foreground hover:text-foreground'}`}
+                  buttonClassName="text-[10px] uppercase tracking-wider font-semibold"
                   style={{ width: `${columnWidths.permissions}px` }}
-                  onClick={() => handleSort('permissions')}
-                >
-                  <span className="text-[10px] uppercase tracking-wider font-semibold">{t('fileBrowser.column.permissions')}</span>
-                  {sortField === 'permissions' ? (
-                    sortDirection === 'asc' ? <ArrowUp className="h-3 w-3 ml-1 text-primary" /> : <ArrowDown className="h-3 w-3 ml-1 text-primary" />
-                  ) : <ArrowUpDown className="h-3 w-3 ml-1 opacity-30" />}
-                  <div
-                    className="absolute right-[-4px] top-0 bottom-0 w-2 cursor-col-resize hover:bg-accent/50 group flex items-center justify-center"
-                    onMouseDown={(e) => handleResizeStart('permissions', e)}
-                    onClick={(e) => e.stopPropagation()}
-                  >
-                    <GripVertical className="h-3 w-3 opacity-0 group-hover:opacity-70" />
-                  </div>
-                </div>
-                {/* Owner header */}
-                <div
-                  className={`flex items-center cursor-pointer select-none px-2 ${sortField === 'owner' ? 'bg-accent/20 text-foreground' : 'text-muted-foreground hover:text-foreground'}`}
+                  resizable
+                  resizeLabel={t('fileBrowser.resizeColumn', { column: t('fileBrowser.column.permissions') })}
+                  resizeValueNow={columnWidths.permissions}
+                  resizeValueMin={50}
+                  resizeValueMax={800}
+                  onResizeMouseDown={(e) => handleResizeStart('permissions', e)}
+                  onResizeStep={(delta) => handleColumnResizeStep('permissions', delta)}
+                  resizeHandleClassName="absolute right-[-4px] top-0 bottom-0 w-2 hover:bg-accent/50 group flex items-center justify-center"
+                  resizeHandleChildren={<GripVertical className="h-3 w-3 opacity-0 group-hover:opacity-70" />}
+                />
+                <SortableColumnHeader
+                  as="div"
+                  label={t('fileBrowser.column.owner')}
+                  sortDirection={sortField === 'owner' ? sortDirection : null}
+                  onSort={() => handleSort('owner')}
+                  sortIcon={
+                    sortField === 'owner' ? (
+                      sortDirection === 'asc' ? <ArrowUp className="h-3 w-3 ml-1 text-primary" /> : <ArrowDown className="h-3 w-3 ml-1 text-primary" />
+                    ) : <ArrowUpDown className="h-3 w-3 ml-1 opacity-30" />
+                  }
+                  className={`px-2 ${sortField === 'owner' ? 'bg-accent/20 text-foreground' : 'text-muted-foreground hover:text-foreground'}`}
+                  buttonClassName="text-[10px] uppercase tracking-wider font-semibold"
                   style={{ width: `${columnWidths.owner}px` }}
-                  onClick={() => handleSort('owner')}
-                >
-                  <span className="text-[10px] uppercase tracking-wider font-semibold">{t('fileBrowser.column.owner')}</span>
-                  {sortField === 'owner' ? (
-                    sortDirection === 'asc' ? <ArrowUp className="h-3 w-3 ml-1 text-primary" /> : <ArrowDown className="h-3 w-3 ml-1 text-primary" />
-                  ) : <ArrowUpDown className="h-3 w-3 ml-1 opacity-30" />}
-                </div>
+                />
               </div>
 
               <ScrollArea className={`flex-1 min-h-0 transition-opacity duration-150 [&>[data-slot=scroll-area-viewport]]:[scrollbar-gutter:stable] ${showLoadingOverlay && files.length > 0 ? 'opacity-40' : ''}`}>
@@ -1815,6 +1905,7 @@ export function IntegratedFileBrowser({ connectionId, host: _host, isConnected, 
                         const isParent = file.name === '..';
                         const isDir = file.type === 'directory' && !isParent;
                         const isSel = selectedFiles.has(file.name);
+                        const rowProps = getRowProps(index, isSel);
                         return (
                         <ContextMenu key={index} onOpenChange={(open) => {
                           // Clear the right-click selection when the context menu closes (loses focus)
@@ -1824,7 +1915,13 @@ export function IntegratedFileBrowser({ connectionId, host: _host, isConnected, 
                         }}>
                           <ContextMenuTrigger asChild>
                             <div
-                              className={`flex items-center px-2 py-1 cursor-pointer transition-colors duration-100 rounded-md mx-1 my-px ${
+                              role="row"
+                              tabIndex={rowProps.tabIndex}
+                              aria-selected={rowProps['aria-selected']}
+                              ref={rowProps.ref}
+                              onFocus={rowProps.onFocus}
+                              onKeyDown={rowProps.onKeyDown}
+                              className={`flex items-center px-2 py-1 cursor-pointer transition-colors duration-100 rounded-md mx-1 my-px focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset ${
                                 isSel
                                   ? 'bg-accent/80 ring-1 ring-inset ring-accent-foreground/10'
                                   : isParent
@@ -1841,10 +1938,11 @@ export function IntegratedFileBrowser({ connectionId, host: _host, isConnected, 
                                 }
                               }}
                             >
-                    <div className="flex items-center gap-2 min-w-0 pl-1" style={{ width: `${columnWidths.name}px` }}>
+                    <div role="gridcell" className="flex items-center gap-2 min-w-0 pl-1" style={{ width: `${columnWidths.name}px` }}>
                       {getFileIcon(file)}
                       {renamingFile?.name === file.name ? (
                         <Input
+                          ref={renameInputRef}
                           aria-label={t('fileBrowser.a11y.renameFile', { name: file.name })}
                           value={newFileName}
                           onChange={(e) => setNewFileName(e.target.value)}
@@ -1855,22 +1953,21 @@ export function IntegratedFileBrowser({ connectionId, host: _host, isConnected, 
                           }}
                           onBlur={handleRenameConfirm}
                           className="text-sm h-6 px-1"
-                          autoFocus
                         />
                       ) : (
                         <span className={`text-[13px] truncate ${isDir ? 'font-medium' : ''}`}>{file.name}</span>
                       )}
                     </div>
-                    <div className="text-[11px] font-mono text-muted-foreground truncate text-right pr-2" style={{ width: `${columnWidths.size}px` }}>
+                    <div role="gridcell" className="text-[11px] font-mono text-muted-foreground truncate text-right pr-2" style={{ width: `${columnWidths.size}px` }}>
                       {file.type === 'file' ? formatFileSize(file.size) : ''}
                     </div>
-                    <div className="text-[11px] text-muted-foreground truncate px-2" style={{ width: `${columnWidths.modified}px` }}>
+                    <div role="gridcell" className="text-[11px] text-muted-foreground truncate px-2" style={{ width: `${columnWidths.modified}px` }}>
                       {!isParent ? formatRelativeDate(file.modified) : ''}
                     </div>
-                    <div className="text-[10px] font-mono text-muted-foreground/70 truncate px-2" style={{ width: `${columnWidths.permissions}px` }}>
+                    <div role="gridcell" className="text-[10px] font-mono text-muted-foreground/70 truncate px-2" style={{ width: `${columnWidths.permissions}px` }}>
                       {isParent ? '' : file.permissions}
                     </div>
-                    <div className="text-[11px] text-muted-foreground truncate px-2" style={{ width: `${columnWidths.owner}px` }}>
+                    <div role="gridcell" className="text-[11px] text-muted-foreground truncate px-2" style={{ width: `${columnWidths.owner}px` }}>
                       {isParent ? '' : `${file.owner}:${file.group}`}
                     </div>
                             </div>

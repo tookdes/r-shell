@@ -208,20 +208,19 @@ describe('IconButton and IconToggle primitives', () => {
             id: 'tab-1',
             name: 'prod-1',
             protocol: 'SSH',
-            host: '10.0.0.1',
+            isActive: true,
             connectionStatus: 'connected',
           },
         ]}
-        activeTabId="tab-1"
         onTabSelect={vi.fn()}
         onTabClose={vi.fn()}
         onNewTab={vi.fn()}
       />
     );
-    const closeBtn = screen.getByRole('button', { name: 'Close Tab' });
+    const closeBtn = screen.getByRole('button', { name: 'Close prod-1' });
     expect(closeBtn.className).toContain('min-h-6');
     expect(closeBtn.className).toContain('min-w-6');
     expect(closeBtn.className).toContain('focus-visible:opacity-100');
-    expect(screen.getByRole('button', { name: 'New Tab' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'New tab' })).toBeTruthy();
   });
 });

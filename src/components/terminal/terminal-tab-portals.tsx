@@ -177,6 +177,7 @@ function TerminalTabContent({ tab, themeKey, appearanceKey }: { tab: TerminalTab
   // same behaviour that TerminalGroupView previously provided.
   return (
     <div
+      role="presentation"
       className="h-full w-full"
       onMouseDownCapture={handleActivateGroup}
       onFocusCapture={handleActivateGroup}
@@ -285,6 +286,9 @@ export function TerminalTabPortalHost({
   return (
     <div
       ref={hostRef}
+      role="tabpanel"
+      id={`terminal-panel-${tabId}`}
+      aria-labelledby={`terminal-tab-${tabId}`}
       data-terminal-tab-host={tabId}
       className="absolute inset-0"
       style={{ display: isActive ? 'block' : 'none' }}

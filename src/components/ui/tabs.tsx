@@ -4,6 +4,7 @@ import * as React from "react";
 import * as TabsPrimitive from "@radix-ui/react-tabs";
 
 import { cn, FOCUS_VISIBLE_RING_CLASS } from "./utils";
+import { IconButton, type IconButtonProps } from "./icon-button";
 
 function Tabs({
   className,
@@ -63,4 +64,80 @@ function TabsContent({
   );
 }
 
-export { Tabs, TabsList, TabsTrigger, TabsContent };
+function TabBarList({
+  className,
+  ...props
+}: React.ComponentProps<typeof TabsPrimitive.List>) {
+  return (
+    <TabsPrimitive.List
+      data-slot="tab-bar-list"
+      className={cn("flex items-center overflow-x-auto", className)}
+      {...props}
+    />
+  );
+}
+
+function TabBarItem({
+  className,
+  ...props
+}: React.ComponentProps<"div">) {
+  return (
+    <div
+      data-slot="tab-bar-item"
+      className={cn(
+        "group flex items-center border-r border-border min-w-0 select-none",
+        className,
+      )}
+      {...props}
+    />
+  );
+}
+
+function TabBarTrigger({
+  className,
+  ...props
+}: React.ComponentProps<typeof TabsPrimitive.Trigger>) {
+  return (
+    <TabsPrimitive.Trigger
+      data-slot="tab-bar-trigger"
+      className={cn(
+        "flex items-center gap-2 pl-3 pr-1 py-2 text-sm min-w-0 cursor-pointer bg-transparent border-0 text-left",
+        FOCUS_VISIBLE_RING_CLASS,
+        "focus-visible:ring-inset",
+        className,
+      )}
+      {...props}
+    />
+  );
+}
+
+type TabBarCloseButtonProps = IconButtonProps;
+
+function TabBarCloseButton({
+  className,
+  ...props
+}: TabBarCloseButtonProps) {
+  return (
+    <IconButton
+      variant="ghost"
+      size="sm"
+      data-slot="tab-bar-close"
+      className={cn(
+        "p-0 mr-2 h-6 w-6 shrink-0 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100",
+        className,
+      )}
+      {...props}
+    />
+  );
+}
+
+export {
+  Tabs,
+  TabsList,
+  TabsTrigger,
+  TabsContent,
+  TabBarList,
+  TabBarItem,
+  TabBarTrigger,
+  TabBarCloseButton,
+};

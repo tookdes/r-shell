@@ -1,6 +1,6 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
-import { ChevronRight, ChevronDown, Folder, FolderOpen, Monitor, Server, HardDrive, Plus, Pencil, Copy, Trash2, FolderPlus, FolderEdit, Zap, Clock } from 'lucide-react';
+import { ChevronRight, ChevronDown, Folder, FolderOpen, Monitor, Server, HardDrive, Plus, Pencil, Copy, Trash2, FolderPlus, FolderEdit, Zap, Clock, ArrowUp, ArrowDown, FolderInput } from 'lucide-react';
 import { Button } from './ui/button';
 import { IconButton } from './ui/icon-button';
 import { Badge } from './ui/badge';
@@ -41,10 +41,15 @@ import {
   ContextMenuContent,
   ContextMenuItem,
   ContextMenuSeparator,
+  ContextMenuSub,
+  ContextMenuSubContent,
+  ContextMenuSubTrigger,
   ContextMenuTrigger,
 } from './ui/context-menu';
 import { toast } from 'sonner';
 import { DEFAULT_APP_KEYBOARD_SHORTCUTS, formatKeyboardShortcut } from '../lib/keyboard-shortcuts';
+import { announce } from '../lib/live-announcer';
+import { useRovingTree, type RovingTreeItem } from '../hooks/use-roving-tree';
 
 interface ConnectionNode {
   id: string;
@@ -103,6 +108,8 @@ export function ConnectionManager({
     return tree.length > 0 ? applyCollapsedState(tree, loadCollapsedFolderIds()) : [];
   }, [activeConnections]);
 
+  const treeId = React.useId();
+  const [menuNodeId, setMenuNodeId] = useState<string | null>(null);
   const [connections, setConnections] = useState<ConnectionNode[]>(() => loadConnections());
 
   // Folder management state
@@ -600,21 +607,184 @@ export function ConnectionManager({
 
   const selectedConnection = getSelectedConnection(connections);
 
-  const toggleExpanded = (nodeId: string) => {
-    const updateNode = (nodes: ConnectionNode[]): ConnectionNode[] => {
-      return nodes.map(node => {
-        if (node.id === nodeId) {
-          return { ...node, isExpanded: !node.isExpanded };
+  const toggleExpanded = useCallback((nodeId: string) => {
+    setConnections((prev) => {
+      const updateNode = (nodes: ConnectionNode[]): ConnectionNode[] => {
+        return nodes.map(node => {
+          if (node.id === nodeId) {
+            return { ...node, isExpanded: !node.isExpanded };
+          }
+          if (node.children) {
+            return { ...node, children: updateNode(node.children) };
+          }
+          return node;
+        });
+      };
+      const next = updateNode(prev);
+      saveCollapsedFolderIds(collectCollapsedFolderIds(next));
+      return next;
+    });
+  }, []);
+
+  const visibleTreeItems = useMemo(() => {
+    const result: RovingTreeItem[] = [];
+    const walk = (nodes: ConnectionNode[], parentId: string | null, level: number) => {
+      for (const node of nodes) {
+        const isFolder = node.type === 'folder';
+        const isExpanded = Boolean(node.isExpanded);
+        const hasChildren = Boolean(node.children && node.children.length > 0);
+        result.push({ id: node.id, parentId, isFolder, isExpanded, hasChildren, level });
+        if (isFolder && isExpanded && node.children) {
+          walk(node.children, node.id, level + 1);
         }
-        if (node.children) {
-          return { ...node, children: updateNode(node.children) };
-        }
-        return node;
-      });
+      }
     };
-    const next = updateNode(connections);
-    saveCollapsedFolderIds(collectCollapsedFolderIds(next));
-    setConnections(next);
+    walk(connections, null, 0);
+    return result;
+  }, [connections]);
+
+  const visibleItemById = useMemo(() => {
+    const map = new Map<string, RovingTreeItem>();
+    for (const item of visibleTreeItems) {
+      map.set(item.id, item);
+    }
+    return map;
+  }, [visibleTreeItems]);
+
+  const { getItemProps } = useRovingTree({
+    items: visibleTreeItems,
+    selectedId: selectedConnectionId,
+    onSelect: (id) => {
+      const node = findNodeById(connections, id);
+      if (node) onConnectionSelect(node);
+    },
+    onActivate: (id) => {
+      const node = findNodeById(connections, id);
+      if (!node) return;
+      if (node.type === 'connection') {
+        if (onConnectionConnect) {
+          onConnectionConnect(node);
+        } else {
+          onConnectionSelect(node);
+        }
+      } else {
+        toggleExpanded(node.id);
+      }
+    },
+    onToggleExpand: toggleExpanded,
+  });
+
+  const handleMoveSibling = (node: ConnectionNode, direction: 'up' | 'down') => {
+    const ctx = findNodeContext(connections, node.id);
+    if (!ctx) return;
+    const currentIndex = ctx.sameTypeSiblings.findIndex(s => s.id === node.id);
+    if (currentIndex === -1) return;
+    const targetIndex = direction === 'up' ? currentIndex - 1 : currentIndex + 1;
+    if (targetIndex < 0 || targetIndex >= ctx.sameTypeSiblings.length) return;
+
+    const success = ConnectionStorageManager.reorderItem(
+      node.id,
+      node.type,
+      ctx.parentPath,
+      targetIndex,
+    );
+    if (success) {
+      setConnections(loadConnections());
+      announce(
+        t('connectionManager.announceMovedPosition', {
+          name: node.name,
+          position: targetIndex + 1,
+          total: ctx.sameTypeSiblings.length,
+        }),
+      );
+    } else {
+      toast.error(t('connectionManager.failedToReorder'));
+    }
+  };
+
+  const handleMoveToFolder = (
+    node: ConnectionNode,
+    targetFolderPath: string | undefined,
+    targetFolderLabel: string,
+  ) => {
+    if (node.type === 'folder' && targetFolderPath !== undefined && node.path) {
+      if (targetFolderPath === node.path || targetFolderPath.startsWith(node.path + '/')) {
+        toast.error(t('connectionManager.cannotMoveIntoOwn'));
+        return;
+      }
+    }
+
+    let success: boolean;
+    if (node.type === 'connection') {
+      const resolvedParent = targetFolderPath ?? 'All Connections';
+      const targetIndex = ConnectionStorageManager.getConnectionsByFolder(resolvedParent).length;
+      success = ConnectionStorageManager.reorderItem(
+        node.id,
+        'connection',
+        resolvedParent,
+        targetIndex,
+      );
+    } else {
+      success = ConnectionStorageManager.moveFolderRecursive(node.path!, targetFolderPath);
+      if (success) {
+        const siblingsCount = ConnectionStorageManager.getFolders().filter(
+          f => f.parentPath === targetFolderPath && f.id !== node.id,
+        ).length;
+        success = ConnectionStorageManager.reorderItem(
+          node.id,
+          'folder',
+          targetFolderPath,
+          siblingsCount,
+        );
+      }
+    }
+
+    if (success) {
+      setConnections(loadConnections());
+      const isRootTarget = !targetFolderPath || targetFolderPath === 'All Connections';
+      if (isRootTarget) {
+        toast.success(t('connectionManager.movedToRoot', { name: node.name }));
+      } else if (node.type === 'connection') {
+        toast.success(t('connectionManager.movedConnection', { source: node.name, target: targetFolderLabel }));
+      } else {
+        toast.success(t('connectionManager.movedFolder', { source: node.name, target: targetFolderLabel }));
+      }
+      announce(
+        t('connectionManager.announceMovedToFolder', {
+          name: node.name,
+          folder: targetFolderLabel,
+        }),
+      );
+    } else {
+      toast.error(t('connectionManager.failedToReorder'));
+    }
+  };
+
+  const getMoveFolderTargets = (node: ConnectionNode): Array<{ path: string | undefined; label: string }> => {
+    const validFolders = ConnectionStorageManager.getValidFolders();
+    const rootLabel = t('connectionManager.folder.allConnections');
+
+    if (node.type === 'connection') {
+      const currentFolder = ConnectionStorageManager.getConnection(node.id)?.folder || 'All Connections';
+      const targets: Array<{ path: string | undefined; label: string }> = [
+        { path: 'All Connections', label: rootLabel },
+        ...validFolders.filter(f => f.path !== 'All Connections').map(f => ({ path: f.path, label: f.path })),
+      ];
+      return targets.filter(target => target.path !== currentFolder);
+    }
+
+    const currentParent = ConnectionStorageManager.getFolders().find(f => f.id === node.id)?.parentPath;
+    const targets: Array<{ path: string | undefined; label: string }> = [
+      { path: undefined, label: rootLabel },
+      ...validFolders.map(f => ({ path: f.path, label: f.path })),
+    ];
+    return targets.filter(target => {
+      if (target.path === currentParent) return false;
+      if (node.path && target.path && (target.path === node.path || target.path.startsWith(node.path + '/'))) {
+        return false;
+      }
+      return true;
+    });
   };
 
   const getIcon = (node: ConnectionNode) => {
@@ -663,10 +833,34 @@ export function ConnectionManager({
       }
     };
 
+    const treeItem = visibleItemById.get(node.id);
+    const itemProps = treeItem ? getItemProps(treeItem) : undefined;
+    // Construct move choices only for the menu that is actually open. Each
+    // storage lookup deserializes the complete profile list synchronously.
+    const moving = menuNodeId === node.id && node.path !== 'All Connections';
+    const nodeCtx = moving ? findNodeContext(connections, node.id) : null;
+    const siblingIndex = nodeCtx ? nodeCtx.sameTypeSiblings.findIndex(s => s.id === node.id) : -1;
+    const canMoveUp = node.path !== 'All Connections' && siblingIndex > 0;
+    const canMoveDown =
+      node.path !== 'All Connections' &&
+      nodeCtx !== null &&
+      siblingIndex !== -1 &&
+      siblingIndex < nodeCtx.sameTypeSiblings.length - 1;
+    const moveFolderTargets = moving ? getMoveFolderTargets(node) : [];
+
     const nodeContent = (
       <div
+        role="treeitem"
+        tabIndex={itemProps?.tabIndex ?? -1}
+        aria-selected={itemProps?.['aria-selected'] ?? isSelected}
+        aria-expanded={itemProps?.['aria-expanded']}
+        aria-owns={node.isExpanded && node.children?.length ? `${treeId}-group-${node.id}` : undefined}
+        aria-level={itemProps?.['aria-level']}
+        ref={itemProps?.ref}
+        onFocus={itemProps?.onFocus}
+        onKeyDown={itemProps?.onKeyDown}
         data-conn-node-id={node.id}
-        className={`relative flex items-center gap-2 px-2 py-1 hover:bg-accent cursor-pointer select-none ${
+        className={`relative flex items-center gap-2 px-2 py-1 hover:bg-accent cursor-pointer select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset ${
           isSelected ? 'bg-accent' : ''
         } ${isDragging ? 'opacity-50' : ''} ${isDropInside ? 'bg-accent/60 ring-1 ring-primary/50 rounded-sm' : ''}`}
         style={{ paddingLeft: `${level * 16 + 8}px` }}
@@ -693,6 +887,7 @@ export function ConnectionManager({
                 : 'connectionManager.expandFolder',
               { name: node.name }
             )}
+            tabIndex={-1}
             aria-expanded={node.isExpanded}
             onClick={(e) => {
               e.stopPropagation();
@@ -721,6 +916,7 @@ export function ConnectionManager({
       <div key={node.id}>
         {node.type === 'connection' ? (
           <ContextMenu onOpenChange={(open) => {
+            setMenuNodeId(current => open ? node.id : current === node.id ? null : current);
             if (open) {
               // Select the connection when context menu opens (right-click)
               onConnectionSelect(node);
@@ -755,6 +951,42 @@ export function ConnectionManager({
                 <Copy className="w-4 h-4 mr-2" />
                 {t('connectionManager.duplicate')}
               </ContextMenuItem>
+              {(canMoveUp || canMoveDown || moveFolderTargets.length > 0) && (
+                <>
+                  <ContextMenuSeparator />
+                  {canMoveUp && (
+                    <ContextMenuItem onClick={() => handleMoveSibling(node, 'up')}>
+                      <ArrowUp className="w-4 h-4 mr-2" />
+                      {t('connectionManager.moveUp')}
+                    </ContextMenuItem>
+                  )}
+                  {canMoveDown && (
+                    <ContextMenuItem onClick={() => handleMoveSibling(node, 'down')}>
+                      <ArrowDown className="w-4 h-4 mr-2" />
+                      {t('connectionManager.moveDown')}
+                    </ContextMenuItem>
+                  )}
+                  {moveFolderTargets.length > 0 && (
+                    <ContextMenuSub>
+                      <ContextMenuSubTrigger>
+                        <FolderInput className="w-4 h-4 mr-2" />
+                        {t('connectionManager.moveToFolder')}
+                      </ContextMenuSubTrigger>
+                      <ContextMenuSubContent>
+                        {moveFolderTargets.map(target => (
+                          <ContextMenuItem
+                            key={target.path ?? '__root__'}
+                            onClick={() => handleMoveToFolder(node, target.path, target.label)}
+                          >
+                            <Folder className="w-4 h-4 mr-2" />
+                            {target.label}
+                          </ContextMenuItem>
+                        ))}
+                      </ContextMenuSubContent>
+                    </ContextMenuSub>
+                  )}
+                </>
+              )}
               <ContextMenuSeparator />
               <ContextMenuItem
                 onClick={() => handleDelete(node.id)}
@@ -767,6 +999,7 @@ export function ConnectionManager({
           </ContextMenu>
         ) : node.type === 'folder' ? (
           <ContextMenu onOpenChange={(open) => {
+            setMenuNodeId(current => open ? node.id : current === node.id ? null : current);
             if (open && node.type === 'folder') {
               // Select the folder when context menu opens (right-click)
               onConnectionSelect(node);
@@ -801,6 +1034,42 @@ export function ConnectionManager({
                     <FolderEdit className="w-4 h-4 mr-2" />
                     {t('connectionManager.folder.renameFolder')}
                   </ContextMenuItem>
+                  {(canMoveUp || canMoveDown || moveFolderTargets.length > 0) && (
+                    <>
+                      <ContextMenuSeparator />
+                      {canMoveUp && (
+                        <ContextMenuItem onClick={() => handleMoveSibling(node, 'up')}>
+                          <ArrowUp className="w-4 h-4 mr-2" />
+                          {t('connectionManager.moveUp')}
+                        </ContextMenuItem>
+                      )}
+                      {canMoveDown && (
+                        <ContextMenuItem onClick={() => handleMoveSibling(node, 'down')}>
+                          <ArrowDown className="w-4 h-4 mr-2" />
+                          {t('connectionManager.moveDown')}
+                        </ContextMenuItem>
+                      )}
+                      {moveFolderTargets.length > 0 && (
+                        <ContextMenuSub>
+                          <ContextMenuSubTrigger>
+                            <FolderInput className="w-4 h-4 mr-2" />
+                            {t('connectionManager.moveToFolder')}
+                          </ContextMenuSubTrigger>
+                          <ContextMenuSubContent>
+                            {moveFolderTargets.map(target => (
+                              <ContextMenuItem
+                                key={target.path ?? '__root__'}
+                                onClick={() => handleMoveToFolder(node, target.path, target.label)}
+                              >
+                                <Folder className="w-4 h-4 mr-2" />
+                                {target.label}
+                              </ContextMenuItem>
+                            ))}
+                          </ContextMenuSubContent>
+                        </ContextMenuSub>
+                      )}
+                    </>
+                  )}
                   <ContextMenuSeparator />
                   <ContextMenuItem
                     onClick={() => openDeleteFolderDialog(node.path!, node.name)}
@@ -818,7 +1087,7 @@ export function ConnectionManager({
         )}
 
         {node.type === 'folder' && node.isExpanded && node.children && (
-          <div>
+          <div role="group" id={`${treeId}-group-${node.id}`}>
             {node.children.map(child => renderNode(child, level + 1))}
           </div>
         )}
@@ -921,6 +1190,8 @@ export function ConnectionManager({
         </div>
         <div
           ref={treeContainerRef}
+          role="tree"
+          aria-label={t('connectionManager.treeLabel')}
           data-conn-tree-container="true"
           className={`flex-1 overflow-auto ${dropTarget?.nodeId === ROOT_DROP_ID ? 'ring-1 ring-inset ring-primary/30' : ''}`}
         >

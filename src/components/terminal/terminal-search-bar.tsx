@@ -114,7 +114,8 @@ export function TerminalSearchBar({ searchAddon, visible, focusTrigger, onClose,
   if (!visible) return null;
 
   return (
-    <div 
+    <div
+      role="presentation"
       data-search-bar
       className="absolute top-2 right-2 z-50 flex items-center gap-2 bg-background/95 backdrop-blur-sm border border-border rounded-md p-2 shadow-lg"
       onClick={(e) => e.stopPropagation()}
@@ -130,7 +131,6 @@ export function TerminalSearchBar({ searchAddon, visible, focusTrigger, onClose,
           onChange={(e) => setQuery(e.target.value)}
           onKeyDown={handleKeyDown}
           onFocus={(e) => e.target.select()}
-          autoFocus
           className="w-64 h-8"
         />
         

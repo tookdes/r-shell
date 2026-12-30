@@ -81,14 +81,15 @@ describe('GroupTabBar accessibility', () => {
       <GroupTabBar groupId="group-1" tabs={tabs} activeTabId="tab-1" />,
     );
 
-    const tab1 = container.querySelector('[data-tab-id="tab-1"]');
+    const tab1 = screen.getByRole('tab', { name: /server-a/ });
+    fireEvent.focus(tab1);
     expect(tab1?.getAttribute('tabindex')).toBe('0');
     for (const token of FOCUS_VISIBLE_RING_CLASS.split(' ')) {
       expect(tab1?.className).toContain(token);
     }
 
     // Keyboard activation selects the tab
-    const tab2 = container.querySelector('[data-tab-id="tab-2"]') as HTMLElement;
+    const tab2 = screen.getByRole('tab', { name: /server-b/ });
     fireEvent.keyDown(tab2, { key: 'Enter' });
     expect(mocks.dispatch).toHaveBeenCalledWith({
       type: 'ACTIVATE_TAB',

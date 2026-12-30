@@ -6,7 +6,13 @@ import { getTabDisplayName } from '../../lib/terminal-group-utils';
 import { useTerminalGroups } from '../../lib/terminal-group-context';
 import { useTerminalCallbacks } from '../../lib/terminal-callbacks-context';
 import { IconButton } from "../ui/icon-button";
-import { cn, FOCUS_VISIBLE_RING_CLASS } from '../ui/utils';
+import {
+  Tabs,
+  TabBarList,
+  TabBarItem,
+  TabBarTrigger,
+  TabBarCloseButton,
+} from '../ui/tabs';
 import {
   ContextMenu,
   ContextMenuContent,
@@ -171,10 +177,10 @@ export function GroupTabBar({
   const handlePointerDown = useCallback(
     (e: React.PointerEvent, tabId: string, tabName: string) => {
       if (e.button !== 0) return; // left click only
-      e.preventDefault(); // prevent native drag ghost + text selection
-
-      try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* jsdom / old WebKit */ }
+      // Do not call e.preventDefault() here so Radix TabsTrigger receives focus
+      // and activation on simple click; drag only begins after DRAG_THRESHOLD.
       const pointerId = e.pointerId;
+      const targetEl = e.currentTarget;
       const startX = e.clientX;
       const startY = e.clientY;
       let dragging = false;
@@ -189,6 +195,7 @@ export function GroupTabBar({
         if (!dragging) {
           if (Math.hypot(dx, dy) < DRAG_THRESHOLD) return;
           dragging = true;
+          try { targetEl.setPointerCapture(pointerId); } catch { /* jsdom / old WebKit */ }
           activeDrag = { tabId, sourceGroupId: groupId, tabName };
           document.body.style.userSelect = 'none';
           notifyDragChange();
@@ -337,99 +344,87 @@ export function GroupTabBar({
   return (
     <>
       <div className="bg-muted border-b border-border flex items-center">
-        <div
-          ref={tabBarRef}
-          data-tab-bar-group={groupId}
-          className={`flex items-center overflow-x-auto relative flex-1 transition-colors ${
-            isDragOver ? 'bg-primary/10 ring-2 ring-primary/40 ring-inset' : ''
-          }`}
+        <Tabs
+          value={activeTabId ?? ''}
+          onValueChange={handleTabSelect}
+          className="flex-1 min-w-0"
         >
-          {tabs.map((tab, index) => {
-            const statusLabel =
-              tab.connectionStatus === 'connected'
+          <TabBarList
+            ref={tabBarRef}
+            data-tab-bar-group={groupId}
+            aria-label={t('terminal.tabList')}
+            className={`relative flex-1 transition-colors ${
+              isDragOver ? 'bg-primary/10 ring-2 ring-primary/40 ring-inset' : ''
+            }`}
+          >
+            {tabs.map((tab, index) => {
+              const displayName = getTabDisplayName(tab, tabs);
+              const statusLabel = tab.connectionStatus === 'connected'
                 ? t('statusBar.connected')
                 : tab.connectionStatus === 'connecting'
                   ? t('statusBar.connecting')
                   : t('statusBar.disconnected');
-            return (
-            <React.Fragment key={tab.id}>
-              {/* Insertion indicator line */}
-              {dropIndex === index && (
-                <div className="w-0.5 h-6 bg-primary shrink-0" />
-              )}
-              <ContextMenu>
-                <ContextMenuTrigger asChild>
-                  <div
-                    data-tab-id={tab.id}
-                    tabIndex={0}
-                    className={cn(
-                      'flex items-center gap-2 px-3 py-2 border-r border-border cursor-pointer group min-w-0 select-none',
-                      FOCUS_VISIBLE_RING_CLASS,
-                      'focus-visible:ring-inset',
-                      tab.id === activeTabId ? 'bg-background' : 'hover:bg-background/50',
-                      activeDrag?.tabId === tab.id ? 'opacity-40' : '',
-                    )}
-                    onPointerDown={(e) => handlePointerDown(e, tab.id, tab.name)}
-                    onDragStart={handleNativeDragStart}
-                    draggable={false}
-                    onClick={() => handleTabSelect(tab.id)}
-                    onKeyDown={(e) => {
-                      if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) {
-                        e.preventDefault();
-                        handleTabSelect(tab.id);
-                      }
-                    }}
-                  >
-                    <div className="flex items-center gap-2 min-w-0">
-                      {tab.tabType === 'file-browser' ? (
-                        <FolderSync className="h-3.5 w-3.5 shrink-0 text-yellow-500" />
-                      ) : tab.tabType === 'desktop' ? (
-                        <Monitor className="h-3.5 w-3.5 shrink-0 text-blue-500" />
-                      ) : tab.tabType === 'editor' ? (
-                        <FileCode className="h-3.5 w-3.5 shrink-0 text-green-500" />
-                      ) : (
-                        <Terminal className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-                      )}
-                      <div className="relative h-2 w-2 shrink-0">
-                        <div
-                          aria-hidden="true"
-                          title={statusLabel}
-                          className={`h-2 w-2 rounded-full ${
-                            tab.connectionStatus === 'connected'
-                              ? 'bg-green-500'
-                              : tab.connectionStatus === 'connecting'
-                                ? 'bg-yellow-500 animate-pulse'
-                                : 'bg-red-500'
-                          }`}
-                        />
-                        <span className="sr-only">{statusLabel}</span>
-                        {tab.hasUnreadOutput && (
-                          <span
-                            data-testid={`tab-unread-output-${tab.id}`}
-                            role="img"
-                            aria-label={t('terminal.unreadOutput')}
-                            className="absolute -right-1.5 -top-1.5 h-2 w-2 rounded-full bg-sky-500 ring-2 ring-background animate-pulse"
-                          />
-                        )}
-                      </div>
-                      <span className="text-sm truncate">{getTabDisplayName(tab, tabs)}</span>
-                    </div>
+              return (
+                <React.Fragment key={tab.id}>
+                  {/* Insertion indicator line */}
+                  {dropIndex === index && (
+                    <div className="w-0.5 h-6 bg-primary shrink-0" />
+                  )}
+                  <ContextMenu>
+                    <ContextMenuTrigger asChild>
+                      <TabBarItem
+                        data-tab-id={tab.id}
+                        className={`${
+                          tab.id === activeTabId ? 'bg-background' : 'hover:bg-background/50'
+                        } ${activeDrag?.tabId === tab.id ? 'opacity-40' : ''}`}
+                        onPointerDown={(e) => handlePointerDown(e, tab.id, tab.name)}
+                        onDragStart={handleNativeDragStart}
+                        draggable={false}
+                      >
+                        <TabBarTrigger value={tab.id} id={`terminal-tab-${tab.id}`} aria-controls={`terminal-panel-${tab.id}`}>
+                          {tab.tabType === 'file-browser' ? (
+                            <FolderSync className="h-3.5 w-3.5 shrink-0 text-yellow-500" />
+                          ) : tab.tabType === 'desktop' ? (
+                            <Monitor className="h-3.5 w-3.5 shrink-0 text-blue-500" />
+                          ) : tab.tabType === 'editor' ? (
+                            <FileCode className="h-3.5 w-3.5 shrink-0 text-green-500" />
+                          ) : (
+                            <Terminal className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                          )}
+                          <div className="relative h-2 w-2 shrink-0">
+                            <div
+                              aria-hidden="true"
+                              title={statusLabel}
+                              className={`h-2 w-2 rounded-full ${
+                                tab.connectionStatus === 'connected'
+                                  ? 'bg-green-500'
+                                  : tab.connectionStatus === 'connecting'
+                                    ? 'bg-yellow-500 animate-pulse'
+                                    : 'bg-red-500'
+                              }`}
+                            />
+                            <span className="sr-only">{statusLabel}</span>
+                            {tab.hasUnreadOutput && (
+                              <span
+                                data-testid={`tab-unread-output-${tab.id}`}
+                                role="img"
+                                aria-label={t('terminal.unreadOutput')}
+                                className="absolute -right-1.5 -top-1.5 h-2 w-2 rounded-full bg-sky-500 ring-2 ring-background animate-pulse"
+                              />
+                            )}
+                          </div>
+                          <span className="truncate">{displayName}</span>
+                        </TabBarTrigger>
 
-                    <IconButton
-                      variant="ghost"
-                      size="sm"
-                      aria-label={t('terminal.closeTab', { name: tab.name })}
-                      className="p-0 h-6 w-6 opacity-0 group-hover:opacity-100"
-                      onPointerDown={(e) => e.stopPropagation()}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        handleTabClose(tab.id);
-                      }}
-                    >
-                      <X className="w-3 h-3" />
-                    </IconButton>
-                  </div>
-                </ContextMenuTrigger>
+                        <TabBarCloseButton
+                          aria-label={t('contextMenu.closeTabNamed', { name: displayName })}
+                          onPointerDown={(e) => e.stopPropagation()}
+                          onClick={() => handleTabClose(tab.id)}
+                        >
+                          <X className="w-3 h-3" />
+                        </TabBarCloseButton>
+                      </TabBarItem>
+                    </ContextMenuTrigger>
                 <ContextMenuContent>
                   {/* Reconnect when disconnected */}
                   {onReconnect && (
@@ -552,20 +547,22 @@ export function GroupTabBar({
                 </ContextMenuContent>
               </ContextMenu>
             </React.Fragment>
-            );
-          })}
-          {/* Insertion indicator at the end */}
-          {dropIndex === tabs.length && (
-            <div className="w-0.5 h-6 bg-primary shrink-0" />
-          )}
-        </div>
+              );
+            })}
+            {/* Insertion indicator at the end */}
+            {dropIndex === tabs.length && (
+              <div className="w-0.5 h-6 bg-primary shrink-0" />
+            )}
+          </TabBarList>
+        </Tabs>
 
         {/* Add new tab button */}
         <IconButton
+          type="button"
           variant="ghost"
           size="sm"
           className="p-2 h-8 w-8"
-          aria-label={t('menuBar.newTab')}
+          aria-label={t('terminal.newTab')}
           onClick={onNewTab}
         >
           <Plus className="w-4 h-4" />

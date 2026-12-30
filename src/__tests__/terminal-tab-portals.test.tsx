@@ -149,6 +149,9 @@ describe('TerminalTabPortalProvider', () => {
   it('keeps live terminal components mounted when a tab moves to a new group', () => {
     const view = render(<PortalHosts split={false} />);
 
+    const panel = screen.getByRole('tabpanel');
+    expect(panel.id).toBe(`terminal-panel-${tabA.id}`);
+    expect(panel.getAttribute('aria-labelledby')).toBe(`terminal-tab-${tabA.id}`);
     expect(screen.getByTestId('pty-tab-a')).toBeTruthy();
     expect(screen.getByTestId('pty-tab-b')).toBeTruthy();
     expect(lifecycle.mounted).toHaveBeenCalledTimes(2);

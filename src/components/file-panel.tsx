@@ -49,6 +49,8 @@ import {
   localBreadcrumbSegments,
 } from "@/lib/file-entry-types";
 import { useWebviewFileDrop } from "@/lib/use-webview-file-drop";
+import { SortableColumnHeader } from "./ui/sortable-column-header";
+import { useRovingFileGrid } from "@/hooks/use-roving-file-grid";
 
 // ---------- Types ----------
 
@@ -88,6 +90,7 @@ export interface FilePanelProps {
 export interface FilePanelRef {
   getCurrentPath: () => string;
   getSelectedEntries: () => FileEntry[];
+  focusPanel: () => void;
   refresh: () => void;
   selectAll: () => void;
   navigateTo: (path: string) => void;
@@ -168,6 +171,12 @@ export const FilePanel = forwardRef<FilePanelRef, FilePanelProps>(
         getCurrentPath: () => currentPath,
         getSelectedEntries: () =>
           entries.filter((e) => selectedNames.has(e.name)),
+        focusPanel: () => {
+          const panel = containerRef.current;
+          const target = panel?.querySelector<HTMLElement>('tbody tr[tabindex="0"]') ??
+            panel?.querySelector<HTMLElement>('button:not(:disabled)');
+          target?.focus();
+        },
         refresh: () => {
           loadDirectory(currentPath);
         },
@@ -311,6 +320,23 @@ export const FilePanel = forwardRef<FilePanelRef, FilePanelProps>(
         document.addEventListener("mouseup", onUp);
       },
       [colWidths],
+    );
+
+    const handleColumnResizeStep = useCallback(
+      (
+        column: "size" | "modified" | "permissions",
+        delta: number,
+        inverted = false,
+      ) => {
+        setColWidths((prev) => ({
+          ...prev,
+          [column]: Math.max(
+            40,
+            Math.min(400, inverted ? prev[column] - delta : prev[column] + delta),
+          ),
+        }));
+      },
+      [],
     );
 
     // ------ Selection ------
@@ -491,17 +517,41 @@ export const FilePanel = forwardRef<FilePanelRef, FilePanelProps>(
     };
 
     // ------ Keyboard ------
-    const handleKeyDown = (e: React.KeyboardEvent) => {
-      // Don't intercept keys when typing in the filter input
-      const tag = (e.target as HTMLElement).tagName;
-      if (tag === "INPUT" || tag === "TEXTAREA") return;
-
-      if (e.key === "Backspace") {
-        e.preventDefault();
+    const { getRowProps } = useRovingFileGrid({
+      rowCount: filteredEntries.length,
+      onSelectRow: (index, options) => {
+        const entry = filteredEntries[index];
+        if (!entry) return;
+        if (options.range && lastSelectedIndex !== null) {
+          const start = Math.min(lastSelectedIndex, index);
+          const end = Math.max(lastSelectedIndex, index);
+          const newSet = new Set<string>();
+          for (let i = start; i <= end; i++) {
+            if (filteredEntries[i]) newSet.add(filteredEntries[i].name);
+          }
+          setSelectedNames(newSet);
+        } else if (options.toggle) {
+          setSelectedNames((prev) => {
+            const next = new Set(prev);
+            if (next.has(entry.name)) next.delete(entry.name);
+            else next.add(entry.name);
+            return next;
+          });
+          setLastSelectedIndex(index);
+        } else {
+          setSelectedNames(new Set([entry.name]));
+          setLastSelectedIndex(index);
+        }
+      },
+      onActivateRow: (index) => {
+        const entry = filteredEntries[index];
+        if (entry) handleDoubleClick(entry);
+      },
+      onGoUp: () => {
         const parent = getParentPath(currentPath);
         if (parent !== currentPath) loadDirectory(parent);
-      }
-    };
+      },
+    });
 
     // ------ Render ------
     const segments = getSegments(currentPath);
@@ -518,17 +568,20 @@ export const FilePanel = forwardRef<FilePanelRef, FilePanelProps>(
     // Show the ring overlay for either cross-panel drag or OS drop;
     // the inner banner picks the right copy below.
     const showDropOverlay = isDragOver || isOsDragOver;
+    const panelModeLabel = t(
+      mode === "local" ? 'filePanel.panel.local' : 'filePanel.panel.remote',
+    );
+    const gridLabel = t('filePanel.gridLabel', { mode: panelModeLabel });
 
     return (
-      <div
+      <section
         ref={containerRef}
+        aria-label={gridLabel}
         className={`h-full flex flex-col relative bg-background text-foreground ${borderClass} rounded-sm overflow-hidden ${showDropOverlay ? "ring-2 ring-primary ring-inset bg-primary/5" : ""}`}
-        onClick={onFocus}
-        onKeyDown={handleKeyDown}
+        onFocus={onFocus}
         onDragOver={handleDragOver}
         onDragLeave={handleDragLeave}
         onDrop={handleDrop}
-        tabIndex={0}
         data-panel-mode={mode}
       >
         {/* Panel header */}
@@ -643,7 +696,12 @@ export const FilePanel = forwardRef<FilePanelRef, FilePanelProps>(
                   {filter ? t('filePanel.empty.noMatches') : t('filePanel.empty.emptyDirectory')}
                 </div>
               ) : (
-                <table className="w-full text-[11px]" style={{ tableLayout: "fixed" }}>
+                <table
+                  role="grid"
+                  aria-label={gridLabel}
+                  className="w-full text-[11px]"
+                  style={{ tableLayout: "fixed" }}
+                >
                   <colgroup>
                     <col />
                     <col style={{ width: colWidths.size }} />
@@ -654,56 +712,55 @@ export const FilePanel = forwardRef<FilePanelRef, FilePanelProps>(
                   </colgroup>
                   <thead className="sticky top-0 bg-muted/60 z-10">
                     <tr className="border-b border-border text-muted-foreground">
-                      <th
-                        className="text-left px-2 py-0.5 font-medium cursor-pointer hover:bg-muted/80 select-none relative"
-                        onClick={() => handleSortClick("name")}
-                      >
-                        <span className="inline-flex items-center">
-                          {t('filePanel.column.name')}
-                          <SortIndicator column="name" />
-                        </span>
-                        <div
-                          className="absolute right-0 top-0 bottom-0 w-1.5 cursor-col-resize hover:bg-primary/40 z-20"
-                          onMouseDown={(e) =>
-                            handleColumnResize(e, "size", true)
-                          }
-                          onClick={(e) => e.stopPropagation()}
-                        />
-                      </th>
-                      <th
-                        className="text-right px-2 py-0.5 font-medium cursor-pointer hover:bg-muted/80 select-none relative"
-                        onClick={() => handleSortClick("size")}
-                      >
-                        <span className="inline-flex items-center justify-end w-full">
-                          {t('filePanel.column.size')}
-                          <SortIndicator column="size" />
-                        </span>
-                        <div
-                          className="absolute right-0 top-0 bottom-0 w-1.5 cursor-col-resize hover:bg-primary/40 z-20"
-                          onMouseDown={(e) =>
-                            handleColumnResize(e, "modified", true)
-                          }
-                          onClick={(e) => e.stopPropagation()}
-                        />
-                      </th>
-                      <th
-                        className="text-left px-2 py-0.5 font-medium cursor-pointer hover:bg-muted/80 select-none relative"
-                        onClick={() => handleSortClick("modified")}
-                      >
-                        <span className="inline-flex items-center">
-                          {t('filePanel.column.modified')}
-                          <SortIndicator column="modified" />
-                        </span>
-                        {showPermissions && (
-                          <div
-                            className="absolute right-0 top-0 bottom-0 w-1.5 cursor-col-resize hover:bg-primary/40 z-20"
-                            onMouseDown={(e) =>
-                              handleColumnResize(e, "permissions", true)
-                            }
-                            onClick={(e) => e.stopPropagation()}
-                          />
-                        )}
-                      </th>
+                      <SortableColumnHeader
+                        as="th"
+                        label={t('filePanel.column.name')}
+                        sortDirection={sortColumn === "name" ? sortDirection : null}
+                        onSort={() => handleSortClick("name")}
+                        sortIcon={<SortIndicator column="name" />}
+                        className="text-left px-2 py-0.5 font-medium hover:bg-muted/80"
+                        resizable
+                        resizeLabel={t('filePanel.resizeColumn', { column: t('filePanel.column.size') })}
+                        resizeValueNow={colWidths.size}
+                        resizeValueMin={40}
+                        resizeValueMax={400}
+                        onResizeMouseDown={(e) => handleColumnResize(e, "size", true)}
+                        onResizeStep={(delta) => handleColumnResizeStep("size", delta, true)}
+                        resizeHandleClassName="absolute right-0 top-0 bottom-0 w-1.5 hover:bg-primary/40 z-20"
+                      />
+                      <SortableColumnHeader
+                        as="th"
+                        label={t('filePanel.column.size')}
+                        align="right"
+                        sortDirection={sortColumn === "size" ? sortDirection : null}
+                        onSort={() => handleSortClick("size")}
+                        sortIcon={<SortIndicator column="size" />}
+                        className="text-right px-2 py-0.5 font-medium hover:bg-muted/80"
+                        resizable
+                        resizeLabel={t('filePanel.resizeColumn', { column: t('filePanel.column.modified') })}
+                        resizeValueNow={colWidths.modified}
+                        resizeValueMin={40}
+                        resizeValueMax={400}
+                        onResizeMouseDown={(e) => handleColumnResize(e, "modified", true)}
+                        onResizeStep={(delta) => handleColumnResizeStep("modified", delta, true)}
+                        resizeHandleClassName="absolute right-0 top-0 bottom-0 w-1.5 hover:bg-primary/40 z-20"
+                      />
+                      <SortableColumnHeader
+                        as="th"
+                        label={t('filePanel.column.modified')}
+                        sortDirection={sortColumn === "modified" ? sortDirection : null}
+                        onSort={() => handleSortClick("modified")}
+                        sortIcon={<SortIndicator column="modified" />}
+                        className="text-left px-2 py-0.5 font-medium hover:bg-muted/80"
+                        resizable={showPermissions}
+                        resizeLabel={t('filePanel.resizeColumn', { column: t('filePanel.column.permissions') })}
+                        resizeValueNow={colWidths.permissions}
+                        resizeValueMin={40}
+                        resizeValueMax={400}
+                        onResizeMouseDown={(e) => handleColumnResize(e, "permissions", true)}
+                        onResizeStep={(delta) => handleColumnResizeStep("permissions", delta, true)}
+                        resizeHandleClassName="absolute right-0 top-0 bottom-0 w-1.5 hover:bg-primary/40 z-20"
+                      />
                       {showPermissions && (
                         <th className="text-left px-2 py-0.5 font-medium relative">
                           {t('filePanel.column.permissions')}
@@ -714,12 +771,17 @@ export const FilePanel = forwardRef<FilePanelRef, FilePanelProps>(
                   <tbody>
                     {filteredEntries.map((entry, idx) => {
                       const isSelected = selectedNames.has(entry.name);
+                      const rowProps = getRowProps(idx, isSelected);
                       return (
                         <ContextMenu key={entry.name}>
                           <ContextMenuTrigger asChild>
                             <tr
-                              className={`border-b border-border cursor-pointer transition-colors ${isSelected ? `${selectedBg} font-medium` : "hover:bg-muted/40"}`}
-                              onClick={(e) => handleRowClick(idx, e)}
+                              {...rowProps}
+                              className={`border-b border-border cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset ${isSelected ? `${selectedBg} font-medium` : "hover:bg-muted/40"}`}
+                              onClick={(e) => {
+                                onFocus();
+                                handleRowClick(idx, e);
+                              }}
                               onDoubleClick={() => handleDoubleClick(entry)}
                               draggable
                               onDragStart={(e) => handleDragStart(e, entry)}
@@ -886,7 +948,7 @@ export const FilePanel = forwardRef<FilePanelRef, FilePanelProps>(
             {currentPath}
           </span>
         </div>
-      </div>
+      </section>
     );
   },
 );

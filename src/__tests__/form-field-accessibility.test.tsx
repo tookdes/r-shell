@@ -443,7 +443,7 @@ describe('Compact toolbar and inline controls accessibility', () => {
       return { success: true };
     });
 
-    const { container } = render(
+    render(
       <IntegratedFileBrowser
         connectionId="conn-1"
         isConnected={true}
@@ -453,10 +453,8 @@ describe('Compact toolbar and inline controls accessibility', () => {
 
     expect(screen.getByRole('textbox', { name: 'Search files...' })).toBeTruthy();
 
-    // Click the editable breadcrumb container to enter inline path edit mode
-    const pathContainer = container.querySelector('.cursor-text');
-    expect(pathContainer).toBeTruthy();
-    fireEvent.click(pathContainer!);
+    // Native Edit path control replaces the previous clickable container.
+    fireEvent.click(screen.getByRole('button', { name: 'Edit path' }));
     expect(await screen.findByRole('textbox', { name: 'Directory path' })).toBeTruthy();
   });
 });
