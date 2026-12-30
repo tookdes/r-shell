@@ -140,7 +140,7 @@ export function IntegratedFileBrowser({ connectionId, host: _host, isConnected, 
   const progressStateRef = useRef<Record<string, { bytes: number; time: number }>>({});
 
   // Real-time transfer progress from the backend (upload_remote_file /
-  // download_remote_file emit `transfer-progress` events per chunk).
+  // download_remote_file emit throttled `transfer-progress` events).
   useEffect(() => {
     let unlisten: (() => void) | undefined;
     void listen<{
@@ -153,7 +153,7 @@ export function IntegratedFileBrowser({ connectionId, host: _host, isConnected, 
       const item = transfersRef.current.find(i => i.id === payload.transfer_id);
       if (!item) return;
       const total = item.totalBytes > 0 ? item.totalBytes : 1;
-      const now = Date.now();
+      const now = performance.now();
       const prev = progressStateRef.current[payload.transfer_id];
       let speed = item.speed;
       if (!prev || payload.bytes < prev.bytes) {

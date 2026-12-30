@@ -132,7 +132,7 @@ afterEach(() => {
 describe('Transfer progress speed window guard', () => {
   it('IntegratedFileBrowser preserves progressStateRef baseline across <50ms events and computes non-zero speed', async () => {
     let nowMs = 10_000;
-    vi.spyOn(Date, 'now').mockImplementation(() => nowMs);
+    vi.spyOn(performance, 'now').mockImplementation(() => nowMs);
 
     let capturedTransferId: string | undefined;
     mocks.invoke.mockImplementation((cmd: string, args?: Record<string, unknown>) => {
@@ -193,7 +193,7 @@ describe('Transfer progress speed window guard', () => {
 
   it('FileBrowserView preserves progressStateRef baseline across <50ms events and computes non-zero speed', async () => {
     let nowMs = 20_000;
-    vi.spyOn(Date, 'now').mockImplementation(() => nowMs);
+    vi.spyOn(performance, 'now').mockImplementation(() => nowMs);
 
     let capturedTransferId: string | undefined;
     mocks.invoke.mockImplementation((cmd: string, args?: Record<string, unknown>) => {

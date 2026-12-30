@@ -174,7 +174,7 @@ export function FileBrowserView({
       const item = transfersRef.current.find(i => i.id === payload.transfer_id);
       if (!item) return;
       const total = item.totalBytes > 0 ? item.totalBytes : 1;
-      const now = Date.now();
+      const now = performance.now();
       const prev = progressStateRef.current[payload.transfer_id];
       let speed = item.speed;
       if (!prev || payload.bytes < prev.bytes) {
