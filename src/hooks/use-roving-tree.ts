@@ -66,6 +66,7 @@ export function useRovingTree({
 
       const onKeyDown = (e: React.KeyboardEvent<HTMLElement>) => {
         if (e.defaultPrevented || isEditableTarget(e.target)) return;
+        if (e.nativeEvent.isComposing || e.keyCode === 229) return;
         const currentIndex = itemIndexById.get(item.id);
         if (currentIndex === undefined) return;
 

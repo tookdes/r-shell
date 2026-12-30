@@ -376,7 +376,7 @@ export function GroupTabBar({
                         onDragStart={handleNativeDragStart}
                         draggable={false}
                       >
-                        <TabBarTrigger value={tab.id}>
+                        <TabBarTrigger value={tab.id} id={`terminal-tab-${tab.id}`} aria-controls={`terminal-panel-${tab.id}`}>
                           {tab.tabType === 'file-browser' ? (
                             <FolderSync className="h-3.5 w-3.5 shrink-0 text-yellow-500" />
                           ) : tab.tabType === 'desktop' ? (

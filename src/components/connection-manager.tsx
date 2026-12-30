@@ -107,6 +107,8 @@ export function ConnectionManager({
     return tree.length > 0 ? applyCollapsedState(tree, loadCollapsedFolderIds()) : [];
   }, [activeConnections]);
 
+  const treeId = React.useId();
+  const [menuNodeId, setMenuNodeId] = useState<string | null>(null);
   const [connections, setConnections] = useState<ConnectionNode[]>(() => loadConnections());
 
   // Folder management state
@@ -765,7 +767,7 @@ export function ConnectionManager({
       const currentFolder = ConnectionStorageManager.getConnection(node.id)?.folder || 'All Connections';
       const targets: Array<{ path: string | undefined; label: string }> = [
         { path: 'All Connections', label: rootLabel },
-        ...validFolders.map(f => ({ path: f.path, label: f.path })),
+        ...validFolders.filter(f => f.path !== 'All Connections').map(f => ({ path: f.path, label: f.path })),
       ];
       return targets.filter(target => target.path !== currentFolder);
     }
@@ -832,7 +834,10 @@ export function ConnectionManager({
 
     const treeItem = visibleItemById.get(node.id);
     const itemProps = treeItem ? getItemProps(treeItem) : undefined;
-    const nodeCtx = findNodeContext(connections, node.id);
+    // Construct move choices only for the menu that is actually open. Each
+    // storage lookup deserializes the complete profile list synchronously.
+    const moving = menuNodeId === node.id && node.path !== 'All Connections';
+    const nodeCtx = moving ? findNodeContext(connections, node.id) : null;
     const siblingIndex = nodeCtx ? nodeCtx.sameTypeSiblings.findIndex(s => s.id === node.id) : -1;
     const canMoveUp = node.path !== 'All Connections' && siblingIndex > 0;
     const canMoveDown =
@@ -840,7 +845,7 @@ export function ConnectionManager({
       nodeCtx !== null &&
       siblingIndex !== -1 &&
       siblingIndex < nodeCtx.sameTypeSiblings.length - 1;
-    const moveFolderTargets = node.path !== 'All Connections' ? getMoveFolderTargets(node) : [];
+    const moveFolderTargets = moving ? getMoveFolderTargets(node) : [];
 
     const nodeContent = (
       <div
@@ -848,6 +853,7 @@ export function ConnectionManager({
         tabIndex={itemProps?.tabIndex ?? -1}
         aria-selected={itemProps?.['aria-selected'] ?? isSelected}
         aria-expanded={itemProps?.['aria-expanded']}
+        aria-owns={node.isExpanded && node.children?.length ? `${treeId}-group-${node.id}` : undefined}
         aria-level={itemProps?.['aria-level']}
         ref={itemProps?.ref}
         onFocus={itemProps?.onFocus}
@@ -904,6 +910,7 @@ export function ConnectionManager({
       <div key={node.id}>
         {node.type === 'connection' ? (
           <ContextMenu onOpenChange={(open) => {
+            setMenuNodeId(current => open ? node.id : current === node.id ? null : current);
             if (open) {
               // Select the connection when context menu opens (right-click)
               onConnectionSelect(node);
@@ -986,6 +993,7 @@ export function ConnectionManager({
           </ContextMenu>
         ) : node.type === 'folder' ? (
           <ContextMenu onOpenChange={(open) => {
+            setMenuNodeId(current => open ? node.id : current === node.id ? null : current);
             if (open && node.type === 'folder') {
               // Select the folder when context menu opens (right-click)
               onConnectionSelect(node);
@@ -1073,7 +1081,7 @@ export function ConnectionManager({
         )}
 
         {node.type === 'folder' && node.isExpanded && node.children && (
-          <div role="group">
+          <div role="group" id={`${treeId}-group-${node.id}`}>
             {node.children.map(child => renderNode(child, level + 1))}
           </div>
         )}

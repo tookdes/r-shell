@@ -531,10 +531,15 @@ export function FileBrowserView({
 
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent) => {
-      if (e.key === "Tab" && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      if (e.defaultPrevented || e.nativeEvent.isComposing || e.keyCode === 229) return;
+      // Leave Tab/Shift+Tab to the browser; F6 moves actual focus between panes.
+      if (e.key === "F6" && !e.ctrlKey && !e.metaKey && !e.altKey) {
         e.preventDefault();
-        setActivePanel((prev) => (prev === "local" ? "remote" : "local"));
+        (activePanel === "local" ? remotePanelRef : localPanelRef).current?.focusPanel();
+        return;
       }
+      if (e.target instanceof HTMLElement && (e.target.isContentEditable ||
+        ["INPUT", "TEXTAREA", "SELECT"].includes(e.target.tagName))) return;
       if (e.key === "F5") {
         e.preventDefault();
         if (activePanel === "local") {

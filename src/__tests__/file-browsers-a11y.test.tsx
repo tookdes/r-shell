@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { IntegratedFileBrowser } from '../components/integrated-file-browser';
 import { FilePanel } from '../components/file-panel';
+import { FileBrowserView } from '../components/file-browser-view';
 import { SortableColumnHeader } from '../components/ui/sortable-column-header';
 import type { FileEntry } from '../lib/file-entry-types';
 
@@ -13,6 +14,8 @@ const mocks = vi.hoisted(() => ({
 vi.mock('@tauri-apps/api/core', () => ({
   invoke: mocks.invoke,
 }));
+
+vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn(async () => () => {}) }));
 
 vi.mock('@tauri-apps/plugin-dialog', () => ({
   open: vi.fn(),
@@ -236,5 +239,25 @@ describe('FilePanel accessibility', () => {
     await waitFor(() => {
       expect(onLoadDirectory).toHaveBeenCalledWith('/');
     });
+  });
+});
+
+describe('FileBrowserView pane focus', () => {
+  it('does not trap Tab or Shift+Tab; F6 focuses the other pane', async () => {
+    mocks.invoke.mockImplementation(async (command: string) => {
+      if (command === 'get_home_directory') return '/';
+      return [{ name: command === 'list_local_files' ? 'local.txt' : 'remote.txt',
+        file_type: 'File', size: 1, modified: null, permissions: null }];
+    });
+    render(<FileBrowserView connectionId="test" connectionName="test" isConnected />);
+    const local = (await screen.findByText('local.txt')).closest('tr')!;
+    const remote = (await screen.findByText('remote.txt')).closest('tr')!;
+    local.focus();
+    expect(fireEvent.keyDown(local, { key: 'Tab' })).toBe(true);
+    expect(fireEvent.keyDown(local, { key: 'Tab', shiftKey: true })).toBe(true);
+    fireEvent.keyDown(local, { key: 'F6' });
+    expect(document.activeElement).toBe(remote);
+    fireEvent.keyDown(remote, { key: 'F6' });
+    expect(document.activeElement).toBe(local);
   });
 });

@@ -354,7 +354,7 @@ export function DirectoryTree({
           const canExpand = row.path === "/" || !hasLoadedChildren || childCount > 0;
 
           return (
-            <div key={row.path} role="treeitem" aria-expanded={canExpand ? isExpanded : undefined}>
+            <div key={row.path} role="treeitem" aria-selected={isSelected} aria-expanded={canExpand ? isExpanded : undefined}>
               <div
                 className={`group flex items-center rounded-sm ${
                   isSelected

@@ -261,6 +261,11 @@ export function LogMonitor({
   const [selectedSourceId, setSelectedSourceId] = useState("");
   const [customPath, setCustomPath] = useState("");
   const [showCustomInput, setShowCustomInput] = useState(false);
+  const customPathInputRef = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    // This field opens only after the user explicitly chooses "Add custom path".
+    if (showCustomInput) customPathInputRef.current?.focus();
+  }, [showCustomInput]);
   const [isDiscovering, setIsDiscovering] = useState(false);
 
   // Log data state
@@ -867,7 +872,7 @@ export function LogMonitor({
                 if (e.key === "Enter") handleAddCustomPath();
               }}
               className="h-7 text-xs flex-1"
-              autoFocus
+              ref={customPathInputRef}
             />
             <Button
               size="sm"

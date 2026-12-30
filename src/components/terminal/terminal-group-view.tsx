@@ -1,4 +1,4 @@
-import { useCallback, type KeyboardEvent } from 'react';
+import { useCallback } from 'react';
 import { useTerminalGroups } from '../../lib/terminal-group-context';
 import { useTerminalCallbacks } from '../../lib/terminal-callbacks-context';
 import { GroupTabBar } from './group-tab-bar';
@@ -35,27 +35,6 @@ export function TerminalGroupView({ groupId }: TerminalGroupViewProps) {
     [dispatch, onReconnectTab],
   );
 
-  const handleKeyDown = useCallback(
-    (e: KeyboardEvent) => {
-      // Don't intercept keys that originate from within the terminal.
-      // xterm.js uses a hidden <textarea> for keyboard input; calling
-      // preventDefault() here would block the character from reaching
-      // the textarea, which breaks Space (and Enter) input – especially
-      // when an IME is active (keyCode 229 path relies on the browser
-      // inserting the character into the textarea).
-      const target = e.target as HTMLElement;
-      if (target.tagName === 'TEXTAREA' || target.closest('.xterm')) {
-        return;
-      }
-
-      if (e.key === 'Enter' || e.key === ' ') {
-        e.preventDefault();
-        handleMouseDown();
-      }
-    },
-    [handleMouseDown],
-  );
-
   if (!group) return null;
 
   const isLastGroup = Object.keys(state.groups).length === 1;
@@ -73,7 +52,7 @@ export function TerminalGroupView({ groupId }: TerminalGroupViewProps) {
       data-testid={`terminal-group-view-${groupId}`}
       className={containerClass}
       onMouseDownCapture={handleMouseDown}
-      onKeyDown={handleKeyDown}
+      onFocusCapture={handleMouseDown}
       aria-label={`Terminal group ${groupId}`}
     >
       <GroupTabBar

@@ -90,6 +90,7 @@ export interface FilePanelProps {
 export interface FilePanelRef {
   getCurrentPath: () => string;
   getSelectedEntries: () => FileEntry[];
+  focusPanel: () => void;
   refresh: () => void;
   selectAll: () => void;
   navigateTo: (path: string) => void;
@@ -170,6 +171,12 @@ export const FilePanel = forwardRef<FilePanelRef, FilePanelProps>(
         getCurrentPath: () => currentPath,
         getSelectedEntries: () =>
           entries.filter((e) => selectedNames.has(e.name)),
+        focusPanel: () => {
+          const panel = containerRef.current;
+          const target = panel?.querySelector<HTMLElement>('tbody tr[tabindex="0"]') ??
+            panel?.querySelector<HTMLElement>('button:not(:disabled)');
+          target?.focus();
+        },
         refresh: () => {
           loadDirectory(currentPath);
         },

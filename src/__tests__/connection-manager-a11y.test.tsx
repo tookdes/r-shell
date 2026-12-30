@@ -59,6 +59,7 @@ describe('ConnectionManager keyboard tree and move actions', () => {
   it('supports WAI-ARIA tree roles, roving tabIndex, arrow navigation, expand/collapse, and Enter to connect', () => {
     const onSelect = vi.fn();
     const onConnect = vi.fn();
+    const foldersRead = vi.spyOn(ConnectionStorageManager, 'getValidFolders');
 
     render(
       <ConnectionManager
@@ -69,6 +70,8 @@ describe('ConnectionManager keyboard tree and move actions', () => {
       />,
     );
 
+    expect(foldersRead).not.toHaveBeenCalled();
+    foldersRead.mockRestore();
     const tree = screen.getByRole('tree', { name: 'Saved connections' });
     expect(tree).toBeTruthy();
 
@@ -102,6 +105,10 @@ describe('ConnectionManager keyboard tree and move actions', () => {
     const betaItem = screen.getAllByRole('treeitem').find((el) => el.textContent?.includes('Beta'))!;
     expect(document.activeElement).toBe(betaItem);
 
+    fireEvent.keyDown(betaItem, { key: 'Enter', isComposing: true });
+    fireEvent.keyDown(betaItem, { key: 'Enter', keyCode: 229 });
+    expect(onConnect).not.toHaveBeenCalled();
+    expect(document.getElementById(workFolder.getAttribute('aria-owns')!)?.contains(alphaItem)).toBe(true);
     // Enter on connection invokes onConnectionConnect
     fireEvent.keyDown(betaItem, { key: 'Enter' });
     expect(onConnect).toHaveBeenCalledWith(expect.objectContaining({ id: connBetaId, name: 'Beta' }));

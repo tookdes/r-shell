@@ -42,6 +42,8 @@ describe('GroupTabBar accessibility', () => {
     const prodTab = screen.getByRole('tab', { name: /Prod/ });
     const stagingTab = screen.getByRole('tab', { name: /Staging/ });
 
+    expect(prodTab.id).toBe('terminal-tab-t1');
+    expect(prodTab.getAttribute('aria-controls')).toBe('terminal-panel-t1');
     expect(prodTab.getAttribute('aria-selected')).toBe('true');
     expect(stagingTab.getAttribute('aria-selected')).toBe('false');
 
