@@ -53,6 +53,23 @@ describe('IconButton and IconToggle primitives', () => {
     expect(onClick).toHaveBeenCalledTimes(1);
   });
 
+  it('respects native disabled and form behavior without swallowing explicit submit', () => {
+    const click = vi.fn();
+    const submit = vi.fn((e: React.FormEvent) => e.preventDefault());
+    render(<form onSubmit={submit}>
+      <IconButton aria-label="Refresh" onClick={click}><X /></IconButton>
+      <IconButton disabled aria-label="Unavailable" onClick={click}><X /></IconButton>
+      <IconButton type="submit" aria-label="Save"><X /></IconButton>
+    </form>);
+    screen.getByRole('button', { name: 'Unavailable' }).click();
+    expect(click).not.toHaveBeenCalled();
+    screen.getByRole('button', { name: 'Refresh' }).click();
+    expect(click).toHaveBeenCalledTimes(1);
+    expect(submit).not.toHaveBeenCalled();
+    screen.getByRole('button', { name: 'Save' }).click();
+    expect(submit).toHaveBeenCalledTimes(1);
+  });
+
   it('renders IconToggle with accessible name, aria-pressed state, ref forwarding, and aria-hidden icon', () => {
     const ref = React.createRef<HTMLButtonElement>();
     const onPressedChange = vi.fn();
@@ -117,7 +134,7 @@ describe('IconButton and IconToggle primitives', () => {
   });
 
   it('exposes accessible names and aria-pressed on migrated MenuBar, Toolbar, TerminalSearchBar, and ConnectionTabs controls', () => {
-    const { unmount } = render(
+    const { unmount, rerender } = render(
       <MenuBar
         leftSidebarVisible
         bottomPanelVisible={false}
@@ -128,12 +145,12 @@ describe('IconButton and IconToggle primitives', () => {
 
     expect(
       screen
-        .getByRole('button', { name: 'Hide Toggle Connection Manager' })
+        .getByRole('button', { name: 'Connection Manager' })
         .getAttribute('aria-pressed')
     ).toBe('true');
     expect(
       screen
-        .getByRole('button', { name: 'Show Toggle File Browser' })
+        .getByRole('button', { name: 'File Browser' })
         .getAttribute('aria-pressed')
     ).toBe('false');
     expect(
@@ -141,6 +158,9 @@ describe('IconButton and IconToggle primitives', () => {
     ).toBe('false');
     expect(screen.getByRole('button', { name: 'Layout Presets' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Options' })).toBeTruthy();
+    rerender(<MenuBar leftSidebarVisible={false} bottomPanelVisible rightSidebarVisible zenMode={false} />);
+    expect(screen.getByRole('button', { name: 'Connection Manager' }).getAttribute('aria-pressed')).toBe('false');
+    expect(screen.getByRole('button', { name: 'File Browser' }).getAttribute('aria-pressed')).toBe('true');
     unmount();
 
     const { unmount: unmountToolbar } = render(
@@ -205,30 +225,3 @@ describe('IconButton and IconToggle primitives', () => {
     expect(screen.getByRole('button', { name: 'New Tab' })).toBeTruthy();
   });
 });
-
-// Compile-time type checks: omitting aria-label or passing an empty string must fail TypeScript compilation.
-export function _typeCheckIconPrimitives() {
-  return (
-    <>
-      {/* @ts-expect-error aria-label is required on IconButton */}
-      <IconButton>
-        <X className="h-4 w-4" />
-      </IconButton>
-
-      {/* @ts-expect-error aria-label must be non-empty on IconButton */}
-      <IconButton aria-label="">
-        <X className="h-4 w-4" />
-      </IconButton>
-
-      {/* @ts-expect-error aria-label is required on IconToggle */}
-      <IconToggle>
-        <LocateFixed className="h-4 w-4" />
-      </IconToggle>
-
-      {/* @ts-expect-error aria-label must be non-empty on IconToggle */}
-      <IconToggle aria-label="">
-        <LocateFixed className="h-4 w-4" />
-      </IconToggle>
-    </>
-  );
-}

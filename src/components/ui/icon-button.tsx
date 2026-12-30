@@ -50,6 +50,7 @@ const IconButtonImpl = React.forwardRef<HTMLButtonElement, IconButtonProps>(
     return (
       <Button
         ref={ref}
+        type={asChild ? undefined : "button"}
         variant={variant}
         size={size}
         asChild={asChild}

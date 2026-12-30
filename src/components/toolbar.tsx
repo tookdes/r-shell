@@ -293,7 +293,7 @@ export function Toolbar({
             <IconButton 
               variant="ghost" 
               size="sm" 
-              aria-label={`${t(leftSidebarVisible ? 'common.hide' : 'common.show')} ${t('toolbar.toggleConnectionManager')}`}
+              aria-label={t('connectionManager.title')}
               aria-pressed={leftSidebarVisible}
               onClick={onToggleLeftSidebar}
               className={!leftSidebarVisible ? 'opacity-50' : ''}
@@ -301,7 +301,7 @@ export function Toolbar({
               {leftSidebarVisible ? <PanelLeftClose className="w-4 h-4" /> : <PanelLeftOpen className="w-4 h-4" />}
             </IconButton>
           </TooltipTrigger>
-          <TooltipContent>{t(leftSidebarVisible ? 'common.hide' : 'common.show')} {t('toolbar.toggleConnectionManager')}</TooltipContent>
+          <TooltipContent>{t(leftSidebarVisible ? 'common.hide' : 'common.show')} {t('connectionManager.title')}</TooltipContent>
         </Tooltip>
 
         <Tooltip>
@@ -309,7 +309,7 @@ export function Toolbar({
             <IconButton 
               variant="ghost" 
               size="sm" 
-              aria-label={`${t(bottomPanelVisible ? 'common.hide' : 'common.show')} ${t('toolbar.toggleFileBrowser')}`}
+              aria-label={t('app.fileBrowser')}
               aria-pressed={bottomPanelVisible}
               onClick={onToggleBottomPanel}
               className={!bottomPanelVisible ? 'opacity-50' : ''}
@@ -317,7 +317,7 @@ export function Toolbar({
               {bottomPanelVisible ? <PanelBottomClose className="w-4 h-4" /> : <PanelBottomOpen className="w-4 h-4" />}
             </IconButton>
           </TooltipTrigger>
-          <TooltipContent>{t(bottomPanelVisible ? 'common.hide' : 'common.show')} {t('toolbar.toggleFileBrowser')}</TooltipContent>
+          <TooltipContent>{t(bottomPanelVisible ? 'common.hide' : 'common.show')} {t('app.fileBrowser')}</TooltipContent>
         </Tooltip>
 
         <Tooltip>
@@ -325,7 +325,7 @@ export function Toolbar({
             <IconButton 
               variant="ghost" 
               size="sm" 
-              aria-label={`${t(rightSidebarVisible ? 'common.hide' : 'common.show')} ${t('toolbar.toggleMonitorPanel')}`}
+              aria-label={t('app.monitor')}
               aria-pressed={rightSidebarVisible}
               onClick={onToggleRightSidebar}
               className={!rightSidebarVisible ? 'opacity-50' : ''}
@@ -333,7 +333,7 @@ export function Toolbar({
               {rightSidebarVisible ? <PanelRightClose className="w-4 h-4" /> : <PanelRightOpen className="w-4 h-4" />}
             </IconButton>
           </TooltipTrigger>
-          <TooltipContent>{t(rightSidebarVisible ? 'common.hide' : 'common.show')} {t('toolbar.toggleMonitorPanel')}</TooltipContent>
+          <TooltipContent>{t(rightSidebarVisible ? 'common.hide' : 'common.show')} {t('app.monitor')}</TooltipContent>
         </Tooltip>
 
         <Tooltip>

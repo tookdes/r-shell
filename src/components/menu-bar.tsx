@@ -471,7 +471,7 @@ export function MenuBar({
                 variant="ghost"
                 size="sm"
                 className="h-7 w-7 p-0"
-                aria-label={`${t(leftSidebarVisible ? 'common.hide' : 'common.show')} ${t('menuBar.toggleConnectionManager')}`}
+                aria-label={t('connectionManager.title')}
                 aria-pressed={leftSidebarVisible}
                 onClick={onToggleLeftSidebar}
               >
@@ -481,7 +481,7 @@ export function MenuBar({
               </IconButton>
             </TooltipTrigger>
             <TooltipContent className="flex items-center gap-2">
-              <span>{t(leftSidebarVisible ? 'common.hide' : 'common.show')} {t('menuBar.toggleConnectionManager')}</span>
+              <span>{t(leftSidebarVisible ? 'common.hide' : 'common.show')} {t('connectionManager.title')}</span>
               <kbd className="rounded border border-border bg-muted px-1 py-0.5 font-mono text-[10px] text-muted-foreground">
                 {formatShortcut(DEFAULT_LAYOUT_SHORTCUTS.toggleLeftSidebar)}
               </kbd>
@@ -494,7 +494,7 @@ export function MenuBar({
                 variant="ghost"
                 size="sm"
                 className="h-7 w-7 p-0"
-                aria-label={`${t(bottomPanelVisible ? 'common.hide' : 'common.show')} ${t('menuBar.toggleFileBrowser')}`}
+                aria-label={t('app.fileBrowser')}
                 aria-pressed={bottomPanelVisible}
                 onClick={onToggleBottomPanel}
               >
@@ -504,7 +504,7 @@ export function MenuBar({
               </IconButton>
             </TooltipTrigger>
             <TooltipContent className="flex items-center gap-2">
-              <span>{t(bottomPanelVisible ? 'common.hide' : 'common.show')} {t('menuBar.toggleFileBrowser')}</span>
+              <span>{t(bottomPanelVisible ? 'common.hide' : 'common.show')} {t('app.fileBrowser')}</span>
               <kbd className="rounded border border-border bg-muted px-1 py-0.5 font-mono text-[10px] text-muted-foreground">
                 {formatShortcut(DEFAULT_LAYOUT_SHORTCUTS.toggleBottomPanel)}
               </kbd>
@@ -517,7 +517,7 @@ export function MenuBar({
                 variant="ghost"
                 size="sm"
                 className="h-7 w-7 p-0"
-                aria-label={`${t(rightSidebarVisible ? 'common.hide' : 'common.show')} ${t('menuBar.toggleMonitorPanel')}`}
+                aria-label={t('app.monitor')}
                 aria-pressed={rightSidebarVisible}
                 onClick={onToggleRightSidebar}
               >
@@ -527,7 +527,7 @@ export function MenuBar({
               </IconButton>
             </TooltipTrigger>
             <TooltipContent className="flex items-center gap-2">
-              <span>{t(rightSidebarVisible ? 'common.hide' : 'common.show')} {t('menuBar.toggleMonitorPanel')}</span>
+              <span>{t(rightSidebarVisible ? 'common.hide' : 'common.show')} {t('app.monitor')}</span>
               <kbd className="rounded border border-border bg-muted px-1 py-0.5 font-mono text-[10px] text-muted-foreground">
                 {formatShortcut(DEFAULT_LAYOUT_SHORTCUTS.toggleRightSidebar)}
               </kbd>

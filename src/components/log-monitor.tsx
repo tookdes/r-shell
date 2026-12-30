@@ -795,7 +795,7 @@ export function LogMonitor({
                   "h-7 w-7 shrink-0",
                   autoRefresh && "bg-green-600 hover:bg-green-700 text-white"
                 )}
-                aria-label={autoRefresh ? t('logMonitor.stopLiveTail') : t('logMonitor.startLiveTail')}
+                aria-label={t('logMonitor.liveTail')}
                 aria-pressed={autoRefresh}
                 onClick={() => setAutoRefresh(!autoRefresh)}
                 disabled={!selectedSourceId}

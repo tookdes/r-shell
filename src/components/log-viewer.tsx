@@ -258,7 +258,7 @@ export function LogViewer({ connectionId }: LogViewerProps) {
               variant={scrollLocked ? 'default' : 'outline'}
               onClick={() => setScrollLocked(!scrollLocked)}
               disabled={!selectedLogPath}
-              aria-label={scrollLocked ? t('logViewer.unlockScroll') : t('logViewer.lockScroll')}
+              aria-label={t('logViewer.autoScroll')}
               aria-pressed={scrollLocked}
               title={scrollLocked ? t('logViewer.unlockScroll') : t('logViewer.lockScroll')}
             >

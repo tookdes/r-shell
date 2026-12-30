@@ -94,7 +94,7 @@ export function DesktopToolbar({
           size="sm"
           className="h-7 px-2 text-xs"
           onClick={onToggleFullScreen}
-          aria-label={isFullScreen ? t('desktopToolbar.exitFullScreen') : t('desktopToolbar.fullScreen')}
+          aria-label={t('desktopToolbar.fullScreen')}
           aria-pressed={isFullScreen}
           title={isFullScreen ? t('desktopToolbar.exitFullScreen') : t('desktopToolbar.fullScreen')}
         >
