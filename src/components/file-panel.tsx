@@ -601,6 +601,7 @@ export const FilePanel = forwardRef<FilePanelRef, FilePanelProps>(
           <div className="flex items-center shrink-0 h-6 rounded bg-muted/50 px-1.5 gap-1">
             <Search className="h-3 w-3 text-muted-foreground/60 shrink-0" />
             <input
+              aria-label={t('filePanel.toolbar.filterFiles')}
               placeholder={t('filePanel.toolbar.filter')}
               className="h-full w-24 text-[10px] bg-transparent outline-none placeholder:text-muted-foreground/50"
               autoComplete="off"

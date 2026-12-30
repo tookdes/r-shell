@@ -238,7 +238,12 @@
       "connectionError": "连接错误",
       "connectionErrorDesc": "连接时发生意外错误。"
     },
-    "startupCommandDesc": "PTY 就绪后发送到远程 shell（可选）。"
+    "startupCommandDesc": "PTY 就绪后发送到远程 shell（可选）。",
+    "error": {
+      "connectionNameRequired": "连接名称不能为空。",
+      "hostRequired": "主机地址不能为空。",
+      "usernameRequired": "用户名不能为空。"
+    }
   },
   "settings": {
     "title": "设置与首选项",
@@ -537,6 +542,10 @@
     "disconnected": "与 {{name}} 的连接已断开",
     "notConnected": "未连接",
     "searchFiles": "搜索文件...",
+    "a11y": {
+      "directoryPath": "目录路径",
+      "renameFile": "重命名 {{name}}"
+    },
     "items": "{{count}} 项",
     "local": "本地",
     "remote": "远程",
@@ -817,7 +826,8 @@
     "badgeTotal": "共 {{size}}",
     "compareButton": "比较",
     "syncingItem": "正在同步：{{item}}",
-    "recompareButton": "重新比较"
+    "recompareButton": "重新比较",
+    "selectEntry": "选择 {{path}}"
   },
   "directoryTransfer": {
     "title": "目录传输",
@@ -916,6 +926,7 @@
       "home": "首页",
       "refresh": "刷新",
       "filter": "筛选…",
+      "filterFiles": "筛选文件",
       "newFolder": "新建文件夹"
     },
     "empty": {
@@ -1213,7 +1224,12 @@
     "filteredLines": "{{filtered}} / {{total}} 行",
     "live": "实时",
     "scrollLocked": "自动滚动已锁定到底部",
-    "scrollUnlocked": "点击以自动滚动到底部"
+    "scrollUnlocked": "点击以自动滚动到底部",
+    "a11y": {
+      "logSource": "日志源",
+      "searchLogs": "搜索日志",
+      "lineCount": "日志行数"
+    }
   },
   "logViewer": {
     "failedToLoadLogFiles": "加载日志文件失败",

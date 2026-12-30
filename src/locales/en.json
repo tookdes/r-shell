@@ -238,7 +238,12 @@
       "connectionError": "Connection Error",
       "connectionErrorDesc": "An unexpected error occurred while connecting."
     },
-    "startupCommandDesc": "Sent to the remote shell once the PTY is ready (optional)."
+    "startupCommandDesc": "Sent to the remote shell once the PTY is ready (optional).",
+    "error": {
+      "connectionNameRequired": "Connection name is required.",
+      "hostRequired": "Host is required.",
+      "usernameRequired": "Username is required."
+    }
   },
   "settings": {
     "title": "Settings & Preferences",
@@ -537,6 +542,10 @@
     "disconnected": "Connection lost to {{name}}",
     "notConnected": "Not Connected",
     "searchFiles": "Search files...",
+    "a11y": {
+      "directoryPath": "Directory path",
+      "renameFile": "Rename {{name}}"
+    },
     "items": "{{count}} item(s)",
     "local": "Local",
     "remote": "Remote",
@@ -817,7 +826,8 @@
     "badgeTotal": "{{size}} total",
     "compareButton": "Compare",
     "syncingItem": "Syncing: {{item}}",
-    "recompareButton": "Re-compare"
+    "recompareButton": "Re-compare",
+    "selectEntry": "Select {{path}}"
   },
   "directoryTransfer": {
     "title": "Directory Transfer",
@@ -916,6 +926,7 @@
       "home": "Home",
       "refresh": "Refresh",
       "filter": "Filter…",
+      "filterFiles": "Filter files",
       "newFolder": "New folder"
     },
     "empty": {
@@ -1213,7 +1224,12 @@
     "filteredLines": "{{filtered}} / {{total}} lines",
     "live": "Live",
     "scrollLocked": "Auto-scroll locked to bottom",
-    "scrollUnlocked": "Click to auto-scroll to bottom"
+    "scrollUnlocked": "Click to auto-scroll to bottom",
+    "a11y": {
+      "logSource": "Log source",
+      "searchLogs": "Search logs",
+      "lineCount": "Number of log lines"
+    }
   },
   "logViewer": {
     "failedToLoadLogFiles": "Failed to Load Log Files",

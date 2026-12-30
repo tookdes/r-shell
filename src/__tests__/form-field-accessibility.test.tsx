@@ -1,0 +1,430 @@
+import React from 'react';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { FormField, useFormField } from '@/components/ui/form-field';
+import { Input } from '@/components/ui/input';
+import { Slider } from '@/components/ui/slider';
+import { Switch } from '@/components/ui/switch';
+import { SettingsModal } from '@/components/settings-modal';
+import { ConnectionDialog } from '@/components/connection-dialog';
+import { SyncDialog } from '@/components/sync-dialog';
+import { TerminalSearchBar } from '@/components/terminal/terminal-search-bar';
+import { FilePanel } from '@/components/file-panel';
+import { LogMonitor } from '@/components/log-monitor';
+import { IntegratedFileBrowser } from '@/components/integrated-file-browser';
+
+const mocks = vi.hoisted(() => ({
+  invoke: vi.fn(),
+}));
+
+vi.mock('@tauri-apps/api/core', () => ({
+  invoke: mocks.invoke,
+}));
+
+vi.mock('@tauri-apps/plugin-dialog', () => ({
+  open: vi.fn(),
+  save: vi.fn(),
+}));
+
+vi.mock('@tauri-apps/plugin-fs', () => ({
+  readTextFile: vi.fn(),
+  writeTextFile: vi.fn(),
+}));
+
+vi.mock('sonner', () => ({
+  toast: {
+    error: vi.fn(),
+    info: vi.fn(),
+    success: vi.fn(),
+    warning: vi.fn(),
+  },
+}));
+
+vi.mock('@/lib/connection-profiles', () => ({
+  ConnectionProfileManager: {
+    getProfiles: vi.fn(() => []),
+  },
+}));
+
+vi.mock('@/lib/connection-storage', () => ({
+  ConnectionStorageManager: {
+    getValidFolders: vi.fn(() => [{ path: 'All Connections' }, { path: 'Work' }]),
+    getConnections: vi.fn(() => []),
+  },
+}));
+
+beforeAll(() => {
+  // jsdom polyfills required by Radix UI primitives (Slider, Select, ResizeObserver)
+  if (!globalThis.ResizeObserver) {
+    globalThis.ResizeObserver = class ResizeObserver {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    };
+  }
+  Element.prototype.scrollIntoView = () => {};
+  if (!HTMLElement.prototype.hasPointerCapture) {
+    HTMLElement.prototype.hasPointerCapture = () => false;
+  }
+  if (!HTMLElement.prototype.releasePointerCapture) {
+    HTMLElement.prototype.releasePointerCapture = () => {};
+  }
+});
+
+beforeEach(() => {
+  localStorage.clear();
+  vi.clearAllMocks();
+});
+
+afterEach(() => {
+  cleanup();
+});
+
+/** Radix Tabs triggers activate on mousedown in jsdom. */
+function activateTab(name: string) {
+  fireEvent.mouseDown(screen.getByRole('tab', { name }));
+}
+
+describe('FormField primitive', () => {
+  it('binds htmlFor, description, and error with unique IDs across instances', () => {
+    render(
+      <div>
+        <FormField label="Username" description="Your login name" error="Username is required.">
+          {(controlProps) => <Input {...controlProps} />}
+        </FormField>
+        <FormField label="Hostname" description="Server address">
+          {(controlProps) => <Input {...controlProps} />}
+        </FormField>
+      </div>,
+    );
+
+    const usernameInput = screen.getByLabelText('Username');
+    const hostnameInput = screen.getByLabelText('Hostname');
+
+    expect(usernameInput.id).toBeTruthy();
+    expect(hostnameInput.id).toBeTruthy();
+    expect(usernameInput.id).not.toBe(hostnameInput.id);
+
+    expect(usernameInput.getAttribute('aria-invalid')).toBe('true');
+    const describedBy = usernameInput.getAttribute('aria-describedby') ?? '';
+    const descEl = screen.getByText('Your login name');
+    const errEl = screen.getByRole('alert');
+    expect(errEl.textContent).toBe('Username is required.');
+    expect(describedBy).toContain(descEl.id);
+    expect(describedBy).toContain(errEl.id);
+
+    expect(hostnameInput.getAttribute('aria-invalid')).toBeNull();
+    expect(hostnameInput.getAttribute('aria-describedby')).toBe(screen.getByText('Server address').id);
+  });
+
+  it('supports aria-labelledby for non-labelable controls like Slider', () => {
+    render(
+      <FormField
+        label="Font Size: 14px"
+        description="Adjust terminal font size"
+        labeling="aria-labelledby"
+      >
+        {(controlProps) => <Slider {...controlProps} value={[14]} min={8} max={32} step={1} />}
+      </FormField>,
+    );
+
+    const label = screen.getByText('Font Size: 14px');
+    expect(label.getAttribute('for')).toBeNull();
+
+    const slider = screen.getByRole('slider', { name: 'Font Size: 14px' });
+    expect(slider.getAttribute('aria-labelledby')).toBe(label.id);
+    expect(slider.getAttribute('aria-describedby')).toBe(screen.getByText('Adjust terminal font size').id);
+  });
+
+  it('supports horizontal orientation and useFormField context', () => {
+    function ContextSwitch() {
+      const { controlProps } = useFormField();
+      return <Switch {...controlProps} checked={false} onCheckedChange={() => {}} />;
+    }
+
+    render(
+      <FormField orientation="horizontal" label="Auto Reconnect" description="Reconnect automatically">
+        <ContextSwitch />
+      </FormField>,
+    );
+
+    const toggle = screen.getByRole('switch', { name: 'Auto Reconnect' });
+    expect(toggle.getAttribute('aria-describedby')).toBe(screen.getByText('Reconnect automatically').id);
+  });
+});
+
+describe('Slider ARIA forwarding', () => {
+  it('forwards aria-label and aria-describedby to SliderPrimitive.Thumb and not Root', () => {
+    const { container } = render(
+      <div>
+        <p id="slider-desc">Volume percentage</p>
+        <Slider aria-label="Volume" aria-describedby="slider-desc" value={[50]} min={0} max={100} />
+      </div>,
+    );
+
+    const root = container.querySelector('[data-slot="slider"]');
+    expect(root?.getAttribute('aria-label')).toBeNull();
+    expect(root?.getAttribute('aria-describedby')).toBeNull();
+
+    const thumb = screen.getByRole('slider', { name: 'Volume' });
+    expect(thumb.getAttribute('aria-describedby')).toBe('slider-desc');
+  });
+});
+
+describe('SettingsModal accessibility', () => {
+  it('exposes localized accessible names across all 7 tabs', () => {
+    render(<SettingsModal open={true} onOpenChange={() => {}} />);
+
+    // Terminal tab (default)
+    expect(screen.getByRole('combobox', { name: 'Font Family' })).toBeTruthy();
+    expect(screen.getByRole('slider', { name: /Font Size:/ })).toBeTruthy();
+    expect(screen.getByRole('slider', { name: /Line Height:/ })).toBeTruthy();
+    expect(screen.getByRole('slider', { name: /Letter Spacing:/ })).toBeTruthy();
+    expect(screen.getByRole('combobox', { name: 'Color Theme' })).toBeTruthy();
+    expect(screen.getByRole('combobox', { name: 'Cursor Style' })).toBeTruthy();
+    expect(screen.getByRole('slider', { name: /Scrollback Lines:/ })).toBeTruthy();
+    expect(screen.getByRole('switch', { name: 'Cursor Blink' })).toBeTruthy();
+    expect(screen.getByRole('switch', { name: 'Allow Transparency' })).toBeTruthy();
+
+    // Editor tab
+    activateTab('Editor');
+    expect(screen.getByRole('combobox', { name: 'Theme' })).toBeTruthy();
+    expect(screen.getByRole('combobox', { name: 'Font Family' })).toBeTruthy();
+    expect(screen.getByRole('slider', { name: /Font Size:/ })).toBeTruthy();
+    expect(screen.getByRole('combobox', { name: /Tab Size:/ })).toBeTruthy();
+    expect(screen.getByRole('switch', { name: 'Line Numbers' })).toBeTruthy();
+    expect(screen.getByRole('switch', { name: 'Word Wrap' })).toBeTruthy();
+    expect(screen.getByRole('switch', { name: 'Highlight Active Line' })).toBeTruthy();
+    expect(screen.getByRole('switch', { name: 'Code Folding' })).toBeTruthy();
+    expect(screen.getByRole('switch', { name: 'Bracket Matching' })).toBeTruthy();
+
+    // Connection tab
+    activateTab('Connection');
+    expect(screen.getByRole('combobox', { name: 'Default Protocol' })).toBeTruthy();
+    expect(screen.getByRole('slider', { name: /Connection Timeout:/ })).toBeTruthy();
+    expect(screen.getByRole('slider', { name: /Keep Alive Interval:/ })).toBeTruthy();
+    expect(screen.getByRole('switch', { name: 'Auto Reconnect' })).toBeTruthy();
+
+    // Security tab
+    activateTab('Security');
+    expect(screen.getByRole('switch', { name: 'Host Key Verification' })).toBeTruthy();
+    expect(screen.getByRole('switch', { name: 'Save Passwords' })).toBeTruthy();
+    const autoLockSlider = screen.getByRole('slider', { name: /Auto Lock Timeout:/ });
+    expect(autoLockSlider.getAttribute('aria-describedby')).toBeTruthy();
+
+    // Interface tab
+    activateTab('Interface');
+    expect(screen.getByRole('combobox', { name: 'Application Theme' })).toBeTruthy();
+    expect(screen.getByRole('combobox', { name: 'Language' })).toBeTruthy();
+    expect(screen.getByRole('switch', { name: 'Connection Manager' })).toBeTruthy();
+    expect(screen.getByRole('switch', { name: 'System Monitor' })).toBeTruthy();
+    expect(screen.getByRole('switch', { name: 'Status Bar' })).toBeTruthy();
+    expect(screen.getByRole('switch', { name: 'Enable Notifications' })).toBeTruthy();
+    // Panel visibility switches use real <label> elements instead of plain <span>
+    expect(screen.getByText('Connection Manager').tagName).toBe('LABEL');
+
+    // Keyboard tab
+    activateTab('Keyboard');
+    expect(screen.getByLabelText('New Session')).toBeTruthy();
+    expect(screen.getByLabelText('Close Session')).toBeTruthy();
+    expect(screen.getByLabelText('Next Tab')).toBeTruthy();
+    expect(screen.getByLabelText('Previous Tab')).toBeTruthy();
+
+    // Advanced tab
+    activateTab('Advanced');
+    expect(screen.getByRole('combobox', { name: 'Log Level' })).toBeTruthy();
+    expect(screen.getByRole('slider', { name: /Max Log Size:/ })).toBeTruthy();
+    expect(screen.getByRole('switch', { name: 'Check for Updates' })).toBeTruthy();
+    expect(screen.getByLabelText('Update Proxy')).toBeTruthy();
+    expect(screen.getByRole('switch', { name: 'Enable Telemetry' })).toBeTruthy();
+  });
+});
+
+describe('ConnectionDialog accessibility and validation', () => {
+  it('labels all controls across tabs and exposes aria-invalid on missing required fields', () => {
+    render(
+      <ConnectionDialog
+        open={true}
+        onOpenChange={() => {}}
+        onConnect={() => {}}
+        editingConnection={null}
+      />,
+    );
+
+    // Basic tab controls (fixes dangling htmlFor="protocol" and footer folder select)
+    const nameInput = screen.getByLabelText('Connection Name');
+    const hostInput = screen.getByLabelText('Host');
+    const usernameInput = screen.getByLabelText('Username');
+    expect(screen.getByRole('combobox', { name: 'Protocol' })).toBeTruthy();
+    expect(screen.getByLabelText('Port')).toBeTruthy();
+    expect(screen.getByRole('combobox', { name: 'Select folder' })).toBeTruthy();
+
+    // Trigger validation with empty required fields
+    fireEvent.click(screen.getByRole('button', { name: 'Connect' }));
+
+    expect(nameInput.getAttribute('aria-invalid')).toBe('true');
+    expect(hostInput.getAttribute('aria-invalid')).toBe('true');
+    expect(usernameInput.getAttribute('aria-invalid')).toBe('true');
+    expect(screen.getByText('Connection name is required.')).toBeTruthy();
+    expect(screen.getByText('Host is required.')).toBeTruthy();
+    expect(screen.getByText('Username is required.')).toBeTruthy();
+
+    // Typing into a field clears its invalid state
+    fireEvent.change(nameInput, { target: { value: 'Prod' } });
+    expect(nameInput.getAttribute('aria-invalid')).toBeNull();
+
+    // Auth tab
+    activateTab('Auth');
+    expect(screen.getByRole('combobox', { name: 'Authentication Method' })).toBeTruthy();
+    expect(screen.getByLabelText('Password')).toBeTruthy();
+    expect(screen.getByLabelText('Startup command')).toBeTruthy();
+
+    // Proxy tab
+    activateTab('Proxy');
+    expect(screen.getByRole('combobox', { name: 'Proxy Type' })).toBeTruthy();
+
+    // Advanced tab
+    activateTab('Advanced');
+    expect(screen.getByRole('switch', { name: 'Enable Compression' })).toBeTruthy();
+    expect(screen.getByRole('switch', { name: 'Keep Alive' })).toBeTruthy();
+    expect(screen.getByLabelText('Interval (seconds)')).toBeTruthy();
+    expect(screen.getByLabelText('Max Count')).toBeTruthy();
+  });
+});
+
+describe('SyncDialog accessibility', () => {
+  it('labels configuration controls and per-row checkboxes with entry paths', async () => {
+    mocks.invoke.mockImplementation(async (command: string) => {
+      if (command === 'list_local_files_recursive') {
+        return [
+          {
+            relative_path: 'nested/report.txt',
+            name: 'report.txt',
+            size: 120,
+            modified: null,
+            file_type: 'File',
+          },
+        ];
+      }
+      if (command === 'list_remote_files_recursive') {
+        return [];
+      }
+      return undefined;
+    });
+
+    render(
+      <SyncDialog
+        open={true}
+        onOpenChange={() => {}}
+        connectionId="conn-1"
+        localPath="/local/dir"
+        remotePath="/remote/dir"
+        onLoadLocalDir={async () => []}
+        onLoadRemoteDir={async () => []}
+        onCreateRemoteDir={async () => {}}
+        onDeleteRemoteItem={async () => {}}
+        onSyncComplete={() => {}}
+      />,
+    );
+
+    expect(screen.getByRole('combobox', { name: 'Direction' })).toBeTruthy();
+    expect(screen.getByRole('combobox', { name: 'Compare by' })).toBeTruthy();
+    expect(screen.getByLabelText('Exclude')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Compare' }));
+
+    const rowCheckbox = await screen.findByRole('checkbox', {
+      name: 'Select nested/report.txt',
+    });
+    expect(rowCheckbox).toBeTruthy();
+  });
+});
+
+describe('Compact toolbar and inline controls accessibility', () => {
+  it('TerminalSearchBar search input has a localized accessible name', () => {
+    const fakeAddon = { findNext: vi.fn(), findPrevious: vi.fn() } as never;
+    render(
+      <TerminalSearchBar
+        searchAddon={fakeAddon}
+        visible={true}
+        focusTrigger={1}
+        onClose={() => {}}
+      />,
+    );
+
+    expect(screen.getByRole('textbox', { name: 'Find in terminal...' })).toBeTruthy();
+  });
+
+  it('FilePanel filter input has a localized accessible name', async () => {
+    render(
+      <FilePanel
+        side="local"
+        initialPath="/tmp"
+        onLoadDirectory={async () => []}
+        onCreateDirectory={async () => {}}
+        onDelete={async () => {}}
+        onRename={async () => {}}
+        onTransfer={() => {}}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByRole('textbox', { name: 'Filter files' })).toBeTruthy();
+    });
+  });
+
+  it('LogMonitor selector and search controls all have localized accessible names', async () => {
+    mocks.invoke.mockResolvedValue([]);
+
+    render(<LogMonitor connectionId="conn-1" />);
+
+    expect(screen.getByRole('combobox', { name: 'Log source' })).toBeTruthy();
+    expect(screen.getByRole('textbox', { name: 'Search logs' })).toBeTruthy();
+    expect(screen.getByRole('combobox', { name: 'Number of log lines' })).toBeTruthy();
+
+    // Open custom path input via the '+' button
+    const buttons = screen.getAllByRole('button');
+    // Click the second icon button (Add custom path)
+    fireEvent.click(buttons[1]);
+    expect(await screen.findByRole('textbox', { name: 'Add custom log path' })).toBeTruthy();
+  });
+
+  it('IntegratedFileBrowser search and inline path inputs have localized accessible names', async () => {
+    mocks.invoke.mockImplementation(async (command: string) => {
+      if (command === 'sftp_list_files') {
+        return {
+          success: true,
+          files: [
+            {
+              name: 'readme.md',
+              path: '/home/user/readme.md',
+              is_dir: false,
+              size: 42,
+              modified: '2026-01-01T00:00:00Z',
+              permissions: '-rw-r--r--',
+              owner: 'user',
+              group: 'user',
+            },
+          ],
+        };
+      }
+      return { success: true };
+    });
+
+    const { container } = render(
+      <IntegratedFileBrowser
+        connectionId="conn-1"
+        isConnected={true}
+        connectionName="Test Server"
+      />,
+    );
+
+    expect(screen.getByRole('textbox', { name: 'Search files...' })).toBeTruthy();
+
+    // Click the editable breadcrumb container to enter inline path edit mode
+    const pathContainer = container.querySelector('.cursor-text');
+    expect(pathContainer).toBeTruthy();
+    fireEvent.click(pathContainer!);
+    expect(await screen.findByRole('textbox', { name: 'Directory path' })).toBeTruthy();
+  });
+});
