@@ -3,7 +3,7 @@
 import * as React from "react";
 import * as TabsPrimitive from "@radix-ui/react-tabs";
 
-import { cn } from "./utils";
+import { cn, FOCUS_VISIBLE_RING_CLASS } from "./utils";
 
 function Tabs({
   className,
@@ -57,7 +57,7 @@ function TabsContent({
   return (
     <TabsPrimitive.Content
       data-slot="tabs-content"
-      className={cn("flex-1 outline-none", className)}
+      className={cn("flex-1 outline-none", FOCUS_VISIBLE_RING_CLASS, "focus-visible:ring-inset", className)}
       {...props}
     />
   );
