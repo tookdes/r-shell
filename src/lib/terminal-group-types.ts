@@ -31,6 +31,8 @@ export interface TerminalGroup {
   id: string;
   tabs: TerminalTab[];
   activeTabId: string | null;
+  /** Source SSH tab for the side panels of a newly opened empty split. */
+  panelSourceTabId?: string;
 }
 
 /** 完整布局状态 */

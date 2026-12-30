@@ -5,6 +5,85 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.4.3] - 2026-11-30
+
+### Fixed
+
+- fix macOS password persistence for upgrades that retained the old default `savePasswords: false`
+- mark password-saving opt-outs explicitly so only a real user choice disables credential storage
+- keep new macOS credential saves out of Keychain to avoid signature-dependent authorization prompts
+- write new encrypted secrets as `v3:` payloads while retaining compatibility with older `v2:` and legacy ciphertext
+
+**Full Changelog**: https://github.com/tookdes/r-shell/compare/v3.4.2...v3.4.3
+
+## [3.4.2] - 2026-11-30
+
+### R-Shell 3.4.2 — Selected Upstream Stability Merge
+
+This release aligns the fork version with the selected GOODBOY008/r-shell v3.4.2 baseline while intentionally keeping the fork's stability-first scope. It absorbs targeted correctness and security fixes without taking the upstream 3.1–3.4 feature expansion.
+
+### Fixed
+
+- protect unreadable connection and folder storage from accidental overwrite
+- preserve exact remote filenames, including repeated spaces and tabs
+- accept setuid, setgid, and sticky permission bits in remote listings
+- run remote file and log commands through POSIX `sh` with exact argument transport
+- ignore Enter while IME composition is active
+- validate authenticated WebSocket bridge endpoint data strictly
+
+### Security
+
+- declare Tauri application command ACLs and keep them synchronized with `invoke_handler!`
+- remove unrestricted filesystem scope from the main capability
+- restrict file-viewer command access
+- enable a restrictive webview Content Security Policy
+
+### Validation
+
+- add storage-corruption regression coverage
+- add Tauri ACL consistency coverage
+- pass the full frontend/Rust/i18n matrix on Ubuntu, Windows, and macOS
+- pass Windows package and macOS app-bundle validation
+
+**Full Changelog**: https://github.com/tookdes/r-shell/compare/v2.8.0...v3.4.2
+
+## [2.8.0] - 2026-11-28
+
+### 🔖 R-Shell 2.8 — Stability, ZMODEM & macOS Credentials
+
+This release consolidates the post-2.7 work around terminal reliability, ZMODEM transfers, authenticated local bridge access, safer connection handling, and stable encrypted credential persistence on macOS.
+
+### New Features 🎉
+
+- feat(terminal): add ZMODEM sz and rz transfers by tooktang
+- feat(terminal): add Close All Tabs + unify dark-mode borders and search input icons by @sunxiaobin89 in #84
+- feat(i18n): localize hardcoded strings across components by @sunxiaobin89 in #83
+- feat: absorb upstream 2.9.2 reliability improvements by @tookdes
+
+### Bug Fixes 🐛
+
+- fix: persist saved passwords reliably on macOS by @tookdes in #15
+- fix(macos): harden connection opening and packaged app identity by @tookdes
+- fix: stabilize large ZMODEM uploads by @tookdes
+- fix: allow repeated ZMODEM sz transfers by @tookdes
+- fix: allow confirmed changed host keys by @tookdes in #6
+- fix(security): authenticate local WebSocket bridge by @tookdes
+- fix(installer): never wipe app data on upgrade and auto-backup connections by tooktang
+- fix(ssh): disable time-based rekey that drops idle LAN sessions by tooktang
+- fix(connections): duplicate keeps advanced and protocol-specific fields by @sunxiaobin89 in #92
+- fix(terminal): reconnect existing SSH tab via RECONNECT_TAB by @sunxiaobin89 in #90
+
+### Other Changes
+
+- ci(release): build Linux artifacts on Ubuntu 22.04 by @tookdes
+- chore(linux): bump Tauri CLI to 2.12.0 by @tookdes
+
+### Contributors
+
+Thanks to @tookdes, tooktang, @sunxiaobin89, and @GOODBOY008 for contributions included since the 2.7.0 version bump.
+
+**Full Changelog**: https://github.com/tookdes/r-shell/compare/8f59e7a1942874a40c7a07b8384dee1a4fc15433...v2.8.0
+
 ## [2.7.0] - 2026-08-08
 
 ### 🖥️ R-Shell 2.7 — Terminal-Integrated File Browser & Connections

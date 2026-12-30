@@ -1029,6 +1029,7 @@ export function ConnectionManager({
               value={newFolderName}
               onChange={(e) => setNewFolderName(e.target.value)}
               onKeyDown={(e) => {
+                if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                 if (e.key === 'Enter') {
                   handleCreateFolder();
                 }
@@ -1081,6 +1082,7 @@ export function ConnectionManager({
               value={renameFolderNewName}
               onChange={(e) => setRenameFolderNewName(e.target.value)}
               onKeyDown={(e) => {
+                if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                 if (e.key === 'Enter') {
                   handleRenameFolder();
                 }

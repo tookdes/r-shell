@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { ChevronRight, Folder, Loader2 } from "lucide-react";
 import { Button } from "./ui/button";
+import { cn, FOCUS_VISIBLE_RING_CLASS } from "./ui/utils";
 import { parentPath } from "@/lib/file-entry-types";
 
 interface DirectoryTreeProps {
@@ -338,7 +339,11 @@ export function DirectoryTree({
       </div>
       <div
         ref={scrollContainerRef}
-        className="flex-1 min-h-0 overflow-auto p-1.5 outline-none [scrollbar-gutter:stable]"
+        className={cn(
+          "flex-1 min-h-0 overflow-auto p-1.5 outline-none [scrollbar-gutter:stable]",
+          FOCUS_VISIBLE_RING_CLASS,
+          "focus-visible:ring-inset",
+        )}
         role="tree"
         tabIndex={0}
         onKeyDown={handleKeyDown}
@@ -354,7 +359,7 @@ export function DirectoryTree({
           const canExpand = row.path === "/" || !hasLoadedChildren || childCount > 0;
 
           return (
-            <div key={row.path} role="treeitem" aria-expanded={canExpand ? isExpanded : undefined}>
+            <div key={row.path} role="treeitem" aria-selected={isSelected} aria-expanded={canExpand ? isExpanded : undefined}>
               <div
                 className={`group flex items-center rounded-sm ${
                   isSelected

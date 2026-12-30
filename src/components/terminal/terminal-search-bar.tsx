@@ -84,6 +84,7 @@ export function TerminalSearchBar({ searchAddon, visible, focusTrigger, onClose,
   }, [performSearch]);
 
   const handleKeyDown = useCallback((e: React.KeyboardEvent) => {
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
     if (e.key === 'Escape') {
       onClose();
     } else if (e.key === 'Enter') {

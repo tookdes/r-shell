@@ -6,12 +6,40 @@ describe('createZmodemTransferController output routing', () => {
   let onDetectCapture: ((detection: unknown) => void) | undefined;
   let writeTerminal: ReturnType<typeof vi.fn>;
   let sendRaw: ReturnType<typeof vi.fn>;
+  let waitForSendDrain: ReturnType<typeof vi.fn>;
+  let mockClose: ReturnType<typeof vi.fn>;
+  let mockFileOffset = 0;
+  const mockFileSize = 3 * 64 * 1024;
 
   beforeEach(async () => {
     vi.resetModules();
     onDetectCapture = undefined;
     writeTerminal = vi.fn();
     sendRaw = vi.fn().mockReturnValue(true);
+    waitForSendDrain = vi.fn().mockResolvedValue(undefined);
+    mockFileOffset = 0;
+    mockClose = vi.fn().mockResolvedValue(undefined);
+
+    vi.doMock('@tauri-apps/plugin-dialog', () => ({
+      open: vi.fn().mockResolvedValue('/tmp/large.bin'),
+      save: vi.fn(),
+    }));
+    vi.doMock('@tauri-apps/plugin-fs', () => ({
+      SeekMode: { Start: 0 },
+      stat: vi.fn().mockResolvedValue({ size: mockFileSize, mtime: null }),
+      open: vi.fn().mockImplementation(async () => ({
+        async read(buffer: Uint8Array) {
+          if (mockFileOffset >= mockFileSize) return null;
+          const bytesRead = Math.min(buffer.length, mockFileSize - mockFileOffset);
+          buffer.fill(0x5a, 0, bytesRead);
+          mockFileOffset += bytesRead;
+          return bytesRead;
+        },
+        seek: vi.fn().mockResolvedValue(0),
+        write: vi.fn().mockResolvedValue(0),
+        close: mockClose,
+      })),
+    }));
 
     vi.doMock('zmodem.js', () => {
       class MockSentry {
@@ -43,6 +71,7 @@ describe('createZmodemTransferController output routing', () => {
     const { createZmodemTransferController } = await import('../lib/zmodem-transfer');
     controller = await createZmodemTransferController({
       send: sendRaw,
+      waitForSendDrain,
       writeTerminal,
       setActive: vi.fn(),
       notifySuccess: vi.fn(),
@@ -82,6 +111,17 @@ describe('createZmodemTransferController output routing', () => {
     return deny;
   }
 
+  function detectSend(session: object) {
+    const deny = vi.fn();
+    onDetectCapture?.({
+      get_session_role: () => 'send',
+      confirm: () => session,
+      deny,
+      is_valid: () => true,
+    });
+    return deny;
+  }
+
   it('does not echo terminal output while no ZMODEM session is active', () => {
     controller.consume(new Uint8Array([0x1b, 0x5b, 0x48, 0x61]));
     expect(writeTerminal).not.toHaveBeenCalled();
@@ -107,6 +147,63 @@ describe('createZmodemTransferController output routing', () => {
     controller.consume(new Uint8Array([0x1b, 0x5b, 0x48, 0x62]));
     expect(writeTerminal).toHaveBeenCalled();
     expect(Array.from(writeTerminal.mock.calls[0][0] as Uint8Array)).toEqual([0x1b, 0x5b, 0x48, 0x62]);
+  });
+
+  function newUploadSession() {
+    let sessionEnd: (() => void) | undefined;
+    const transfer = {
+      get_offset: vi.fn().mockReturnValue(0),
+      send: vi.fn(),
+      end: vi.fn().mockResolvedValue(undefined),
+    };
+    const session = {
+      on: vi.fn((event: string, handler: () => void) => {
+        if (event === 'session_end') sessionEnd = handler;
+      }),
+      send_offer: vi.fn().mockResolvedValue(transfer),
+      close: vi.fn().mockImplementation(async () => sessionEnd?.()),
+      has_ended: vi.fn().mockReturnValue(false),
+      aborted: vi.fn().mockReturnValue(false),
+      abort: vi.fn(),
+    };
+    return { transfer, session };
+  }
+
+  it('paces every file chunk, including the final ZEOF, by the writer acknowledgment', async () => {
+    const pending: (() => void)[] = [];
+    waitForSendDrain.mockImplementation(() => new Promise<void>(r => pending.push(r)));
+    const { transfer, session } = newUploadSession();
+    expect(detectSend(session)).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(pending).toHaveLength(1));
+    expect(transfer.send).toHaveBeenCalledTimes(1);
+    expect(transfer.end).not.toHaveBeenCalled();
+    expect(mockFileOffset).toBe(64 * 1024);
+
+    pending[0]();
+    await vi.waitFor(() => expect(pending).toHaveLength(2));
+    expect(transfer.send).toHaveBeenCalledTimes(2);
+    expect(mockFileOffset).toBe(2 * 64 * 1024);
+
+    pending[1]();
+    await vi.waitFor(() => expect(pending).toHaveLength(3));
+    expect(transfer.end).toHaveBeenCalledOnce();
+    expect(session.close).not.toHaveBeenCalled();
+    pending[2]();
+    await vi.waitFor(() => expect(session.close).toHaveBeenCalledOnce());
+    expect(mockClose).toHaveBeenCalledOnce();
+  });
+
+  it('closes the local file and stops reading when aborted during a stalled writer barrier', async () => {
+    waitForSendDrain.mockReturnValue(new Promise<void>(() => {}));
+    const { transfer, session } = newUploadSession();
+    detectSend(session);
+    await vi.waitFor(() => expect(waitForSendDrain).toHaveBeenCalledOnce());
+    controller.abort(false);
+    await vi.waitFor(() => expect(mockClose).toHaveBeenCalledOnce());
+    expect(transfer.send).toHaveBeenCalledOnce();
+    expect(transfer.end).not.toHaveBeenCalled();
+    expect(session.abort).toHaveBeenCalledOnce();
+    expect(controller.isActive()).toBe(false);
   });
 
   it('can start another ZMODEM session after a silent abort', () => {

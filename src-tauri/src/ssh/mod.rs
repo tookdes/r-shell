@@ -1,3 +1,5 @@
+pub(crate) mod remote_shell;
+
 use anyhow::Result;
 use russh::*;
 use russh_keys::*;
@@ -6,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
 /// Preferred host-key algorithms advertised to the server, ordered from most to
@@ -31,6 +33,11 @@ const BASH_SHELL_INTEGRATION_SUFFIX: &str = "printf '\\r\\033[2K'\n";
 
 const PTY_LOOP_STATS_INTERVAL: Duration = Duration::from_secs(10);
 const PTY_NON_DATA_WAKEUP_WARN_THRESHOLD: u64 = 1_000;
+pub(crate) const MIN_AUTH_TIMEOUT_SECS: u64 = 10;
+
+pub(crate) fn auth_timeout_for(connect_timeout_secs: u64) -> Duration {
+    Duration::from_secs(connect_timeout_secs.max(MIN_AUTH_TIMEOUT_SECS))
+}
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 struct PtyLoopStats {
@@ -316,15 +323,71 @@ pub struct SshClient {
     startup_command: Option<String>,
 }
 
+/// Ordered work for the SSH PTY input writer. A barrier is acknowledged
+/// only after all preceding data has been written and flushed.
+pub enum PtyInput {
+    Data(Vec<u8>),
+    Barrier(oneshot::Sender<Result<(), String>>),
+}
+
 // PTY session handle for interactive shell
 pub struct PtySession {
-    pub input_tx: mpsc::Sender<Vec<u8>>,
+    pub(crate) generation: u64,
+    pub(crate) receive_window: Option<client::ReceiveWindowReleaser>,
+    pub input_tx: mpsc::Sender<PtyInput>,
     pub output_rx: Arc<tokio::sync::Mutex<mpsc::Receiver<Vec<u8>>>>,
     /// Sender for resize requests (cols, rows) — forwarded to the SSH channel
     pub resize_tx: mpsc::Sender<(u32, u32)>,
     /// Cancellation token — cancelled when this session is torn down.
     /// The WebSocket reader task should select on this to stop promptly.
     pub cancel: CancellationToken,
+}
+
+/// One ordered writer for binary and ordinary keyboard input. Cancelling an
+/// active session must interrupt a blocked SSH write, not wait for remote flow
+/// control; the failed/cancelled writer wakes every queued barrier.
+pub(crate) async fn run_pty_input_writer<W: tokio::io::AsyncWrite + Unpin>(
+    mut writer: W,
+    mut input_rx: mpsc::Receiver<PtyInput>,
+    cancel: CancellationToken,
+) {
+    let failure = loop {
+        let input = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => break "PTY input cancelled".to_string(),
+            input = input_rx.recv() => match input {
+                Some(input) => input,
+                None => break "PTY input queue closed".to_string(),
+            },
+        };
+        match input {
+            PtyInput::Data(data) => {
+                let result = tokio::select! {
+                    biased;
+                    _ = cancel.cancelled() => break "PTY input cancelled".to_string(),
+                    result = async {
+                        writer.write_all(&data).await?;
+                        writer.flush().await
+                    } => result,
+                };
+                if let Err(error) = result {
+                    let failure = format!("PTY SSH input write failed: {error}");
+                    tracing::warn!("[PTY] {}", failure);
+                    break failure;
+                }
+            }
+            PtyInput::Barrier(ack) => {
+                let _ = ack.send(Ok(()));
+            }
+        }
+    };
+    input_rx.close();
+    while let Ok(input) = input_rx.try_recv() {
+        if let PtyInput::Barrier(ack) = input {
+            let _ = ack.send(Err(failure.clone()));
+        }
+    }
+    cancel.cancel();
 }
 
 /// russh client handler. Carries host identity so check_server_key can
@@ -500,16 +563,58 @@ impl SshClient {
 
         // Load key material before opening the network session so bad local
         // credentials fail immediately instead of surfacing as a host timeout.
-        let preloaded_key = match &config.auth_method {
+        // With no explicit path/data, offer every conventional ~/.ssh key in
+        // OpenSSH order instead of failing on the first existing but rejected key.
+        let mut preloaded_keys = match &config.auth_method {
             AuthMethod::PublicKey {
                 key_path,
                 key_data,
                 passphrase,
-            } => Some(load_private_key(
-                key_path.as_deref(),
-                key_data.as_deref(),
-                passphrase.as_deref(),
-            )?),
+            } => {
+                let has_explicit_path = key_path
+                    .as_deref()
+                    .map(str::trim)
+                    .is_some_and(|value| !value.is_empty());
+                let has_inline_data = key_data
+                    .as_deref()
+                    .map(str::trim)
+                    .is_some_and(|value| !value.is_empty());
+
+                if has_explicit_path || has_inline_data {
+                    Some(vec![(
+                        "configured key".to_string(),
+                        load_private_key(
+                            key_path.as_deref(),
+                            key_data.as_deref(),
+                            passphrase.as_deref(),
+                        )?,
+                    )])
+                } else {
+                    let candidates = crate::os_keypath::default_key_candidates();
+                    if candidates.is_empty() {
+                        return Err(anyhow::anyhow!(
+                            "No default SSH private key found in ~/.ssh. Checked {}.",
+                            crate::os_keypath::DEFAULT_KEY_FILES.join(", ")
+                        ));
+                    }
+
+                    let mut loaded = Vec::new();
+                    let mut skipped = Vec::new();
+                    for path in candidates {
+                        match load_private_key(Some(&path), None, passphrase.as_deref()) {
+                            Ok(key) => loaded.push((path, key)),
+                            Err(error) => skipped.push(format!("{} ({})", path, error)),
+                        }
+                    }
+                    if loaded.is_empty() {
+                        return Err(anyhow::anyhow!(
+                            "Failed to load any default SSH private key. Tried: {}",
+                            skipped.join("; ")
+                        ));
+                    }
+                    Some(loaded)
+                }
+            }
             AuthMethod::Password { .. } => None,
         };
         let handler = Client::new(config.host.clone(), config.port, config.verify_host_key);
@@ -541,34 +646,58 @@ impl SshClient {
                 }
             })?;
 
-        let authenticated = match &config.auth_method {
-            AuthMethod::Password { password } => {
-                let mut authenticated = ssh_session
-                    .authenticate_password(&config.username, password)
-                    .await
-                    .map_err(|e| anyhow::anyhow!("Password authentication failed: {}", e))?;
-                if !authenticated && password.is_empty() {
-                    authenticated = ssh_session
-                        .authenticate_none(&config.username)
+        let auth_timeout = auth_timeout_for(timeout_secs);
+        let authenticated = tokio::time::timeout(auth_timeout, async {
+            let authenticated = match &config.auth_method {
+                AuthMethod::Password { password } => {
+                    let mut authenticated = ssh_session
+                        .authenticate_password(&config.username, password)
                         .await
-                        .map_err(|e| {
-                            anyhow::anyhow!("Passwordless authentication failed: {}", e)
-                        })?;
+                        .map_err(|e| anyhow::anyhow!("Password authentication failed: {}", e))?;
+                    if !authenticated && password.is_empty() {
+                        authenticated = ssh_session
+                            .authenticate_none(&config.username)
+                            .await
+                            .map_err(|e| {
+                                anyhow::anyhow!("Passwordless authentication failed: {}", e)
+                            })?;
+                    }
+                    authenticated
                 }
-                authenticated
-            }
-            AuthMethod::PublicKey {
-                key_path: _key_path,
-                key_data: _key_data,
-                passphrase: _passphrase,
-            } => {
-                let key = preloaded_key.expect("public-key material is loaded before connecting");
-                ssh_session
-                    .authenticate_publickey(&config.username, Arc::new(key))
-                    .await
-                    .map_err(|e| anyhow::anyhow!("Public key authentication failed: {}. The key may not be authorized on the server.", e))?
-            }
-        };
+                AuthMethod::PublicKey { .. } => {
+                    let keys = preloaded_keys
+                        .take()
+                        .expect("public-key material is loaded before connecting");
+                    let mut authenticated = false;
+                    for (label, key) in keys {
+                        let accepted = ssh_session
+                            .authenticate_publickey(&config.username, Arc::new(key))
+                            .await
+                            .map_err(|e| anyhow::anyhow!(
+                                "Public key authentication failed while trying {}: {}.",
+                                label,
+                                e
+                            ))?;
+                        if accepted {
+                            authenticated = true;
+                            break;
+                        }
+                        tracing::debug!(
+                            "[SSH] Public key was not accepted for {}: {}",
+                            config.username,
+                            label
+                        );
+                    }
+                    authenticated
+                }
+            };
+            Ok::<bool, anyhow::Error>(authenticated)
+        })
+        .await
+        .map_err(|_| anyhow::anyhow!(
+            "Authentication timed out after {} seconds. The server accepted the SSH connection but did not answer the login request.",
+            auth_timeout.as_secs()
+        ))??;
 
         if !authenticated {
             return Err(anyhow::anyhow!(
@@ -668,6 +797,8 @@ impl SshClient {
         rows: u32,
     ) -> Result<PtySession> {
         if let Some(session) = &self.session {
+            // Install the interactive cwd hook only in Bash. Zsh's ZLE can
+            // redraw injected startup commands even with PTY ECHO disabled.
             // Run the probes on separate exec channels: `BASH_VERSION` is an
             // unexported shell variable, while the POSIX login-shell probe must
             // also work when the account's remote shell is fish/csh/etc.
@@ -694,7 +825,9 @@ impl SshClient {
                 .and_then(bash_version_from_probe);
 
             // Open a new SSH channel
-            let mut channel = session.channel_open_session().await?;
+            let mut channel = session
+                .channel_open_session_manual_window(512 * 1024)
+                .await?;
             let bash_terminal_modes = [(Pty::ECHO, 0), (Pty::ECHONL, 0)];
             let terminal_modes = if bash_version.is_some() {
                 bash_terminal_modes.as_slice()
@@ -731,7 +864,9 @@ impl SshClient {
                         "[PTY] TrueColor login-shell exec wrapper rejected; reopening a fresh channel for request_shell"
                     );
                     let _ = channel.close().await;
-                    channel = session.channel_open_session().await?;
+                    channel = session
+                        .channel_open_session_manual_window(512 * 1024)
+                        .await?;
                     channel
                         .request_pty(true, "xterm-256color", cols, rows, 0, 0, terminal_modes)
                         .await?;
@@ -747,9 +882,14 @@ impl SshClient {
                 channel.request_shell(true).await?;
             }
 
+            // Bound the bytes pending in every receive queue, including russh's
+            // internal channel queue. Only frontend consumption replenishes
+            // this independent PTY receive window.
+            let receive_window = Some(channel.receive_window_releaser());
+
             // Create channels for bidirectional communication (like ttyd's pty_buf)
             // Increased capacity for better buffering during fast input
-            let (input_tx, mut input_rx) = mpsc::channel::<Vec<u8>>(1000); // Increased from 100
+            let (input_tx, input_rx) = mpsc::channel::<PtyInput>(1000); // Keyboard paste + bounded upload batches
             let (output_tx, output_rx) = mpsc::channel::<Vec<u8>>(128); // Bounded: back-pressure to SSH window
 
             // Clone channel for input task
@@ -763,25 +903,17 @@ impl SshClient {
             // Create a channel for resize requests
             let (resize_tx, mut resize_rx) = mpsc::channel::<(u32, u32)>(16);
 
+            // One cancellation token owns the lifetime of both PTY worker
+            // tasks. Closing a tab must stop the SSH reader/writer even when
+            // the remote shell is completely idle.
+            let cancel = CancellationToken::new();
+
             // Spawn task to handle input (frontend → SSH)
-            // This is similar to ttyd's pty_write and INPUT command handling
-            // Key: immediate write + flush for responsiveness
-            tokio::spawn(async move {
-                let mut writer = input_channel;
-                while let Some(data) = input_rx.recv().await {
-                    // Write data immediately
-                    if let Err(e) = writer.write_all(&data).await {
-                        tracing::warn!("[PTY] Failed to send data to SSH: {}", e);
-                        break;
-                    }
-                    // Critical: flush immediately after write (like ttyd)
-                    // This ensures data is sent to PTY without buffering delay
-                    if let Err(e) = writer.flush().await {
-                        tracing::warn!("[PTY] Failed to flush data to SSH: {}", e);
-                        break;
-                    }
-                }
-            });
+            tokio::spawn(run_pty_input_writer(
+                input_channel,
+                input_rx,
+                cancel.clone(),
+            ));
 
             // Optional startup command. Injected the first time the shell produces
             // output (a much more reliable "shell ready" signal than a fixed sleep:
@@ -805,6 +937,7 @@ impl SshClient {
             // low-overhead PTY wakeup diagnostics. Counters stay local to this
             // task, so the hot path only performs integer increments.
             let diagnostic_connection_id = connection_id.to_string();
+            let output_cancel = cancel.clone();
             tokio::spawn(async move {
                 let mut pending_startup = startup_bytes;
                 let mut stats = PtyLoopStats::default();
@@ -824,13 +957,22 @@ impl SshClient {
 
                 loop {
                     tokio::select! {
+                        _ = output_cancel.cancelled() => {
+                            tracing::debug!(
+                                "[PTY] Worker cancellation received id={} gen={}",
+                                diagnostic_connection_id,
+                                generation,
+                            );
+                            break;
+                        }
                         msg = channel.wait() => {
                             match msg {
                                 Some(ChannelMsg::Data { data }) => {
+                                    if data.is_empty() { continue; }
                                     stats.record_data(data.len());
                                     // First shell output: inject the startup command now.
                                     if let Some(bytes) = pending_startup.take() {
-                                        if startup_input_tx.send(bytes).await.is_err() {
+                                        if startup_input_tx.send(PtyInput::Data(bytes)).await.is_err() {
                                             break;
                                         }
                                     }
@@ -839,6 +981,7 @@ impl SshClient {
                                     }
                                 }
                                 Some(ChannelMsg::ExtendedData { data, .. }) => {
+                                    if data.is_empty() { continue; }
                                     stats.record_extended_data(data.len());
                                     if output_tx.send(data.to_vec()).await.is_err() {
                                         break;
@@ -909,6 +1052,18 @@ impl SshClient {
                     }
                 }
 
+                // Best-effort bounded close so the remote shell is not left
+                // running after the local tab/session is torn down.
+                if tokio::time::timeout(Duration::from_secs(5), channel.close())
+                    .await
+                    .is_err()
+                {
+                    tracing::debug!(
+                        "[PTY] Channel close timed out id={} gen={}",
+                        diagnostic_connection_id,
+                        generation,
+                    );
+                }
                 log_pty_loop_stats(&diagnostic_connection_id, generation, &stats, true);
                 tracing::info!(
                     "[PTY-STATS] task exited id={} gen={}",
@@ -918,10 +1073,12 @@ impl SshClient {
             });
 
             Ok(PtySession {
+                generation,
+                receive_window,
                 input_tx,
                 output_rx: Arc::new(tokio::sync::Mutex::new(output_rx)),
                 resize_tx,
-                cancel: CancellationToken::new(),
+                cancel,
             })
         } else {
             Err(anyhow::anyhow!("Not connected"))

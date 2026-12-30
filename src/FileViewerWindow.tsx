@@ -13,13 +13,13 @@ export function FileViewerWindow() {
   const fileName = decodeURIComponent(params.get("fileName") ?? "Untitled");
 
   return (
-    <div className="h-screen flex flex-col bg-background text-foreground overflow-hidden">
+    <main className="h-screen flex flex-col bg-background text-foreground overflow-hidden">
       <FileEditorView
         connectionId={connectionId}
         filePath={filePath}
         fileName={fileName}
         isConnected={true}
       />
-    </div>
+    </main>
   );
 }

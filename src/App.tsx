@@ -1,9 +1,11 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { applyLanguageFromPreference } from './lib/i18n';
+import { folderPathFromArg } from './lib/connection-folder';
 import { useLazyTabs } from './lib/use-lazy-tabs';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
+import * as RestoreDialog from '@radix-ui/react-dialog';
 import { HostKeyDialog } from './components/host-key-dialog';
 import { MenuBar } from './components/menu-bar';
 import { ConnectionManager } from './components/connection-manager';
@@ -16,6 +18,7 @@ import { IntegratedFileBrowser } from './components/integrated-file-browser';
 import { WelcomeScreen } from './components/welcome-screen';
 import { UpdateChecker } from './components/update-checker';
 import { toConnectionConfig } from './lib/connection-config';
+import { beginConnect, endConnect, nextDuplicateId } from './lib/connect-guard';
 import { ActiveConnectionsManager, ConnectionStorageManager } from './lib/connection-storage';
 import { isDesktopProtocol, isProtocolImplemented, isRdpProtocol } from './lib/protocol-config';
 import { registerRestoration, clearAllRestorations } from './lib/restoration-manager';
@@ -50,6 +53,7 @@ import { backupConnectionsNow, restoreConnectionsIfEmpty } from './lib/connectio
 
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from './components/ui/resizable';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from './components/ui/tabs';
+import { cn, FOCUS_VISIBLE_RING_CLASS } from './components/ui/utils';
 import { History, ShieldCheck, PlugZap, Activity, Loader2 } from 'lucide-react';
 
 interface ConnectionNode {
@@ -113,7 +117,7 @@ function AppContent() {
 
   // Right sidebar tab & log monitor integration
   const rightSidebar = useLazyTabs("monitor");
-  const [externalLogPath, setExternalLogPath] = useState<string | undefined>();
+  const [externalLog, setExternalLog] = useState<{ connectionId: string; path: string }>();
   const [externalLogPathKey, setExternalLogPathKey] = useState(0);
 
   // Restoration state
@@ -121,6 +125,9 @@ function AppContent() {
   const [restoringProgress, setRestoringProgress] = useState({ current: 0, total: 0 });
   const [currentRestoreTarget, setCurrentRestoreTarget] = useState<{ name: string; host?: string; username?: string } | null>(null);
   const restoreCancelRef = useRef(false);
+  const restoreCancelButtonRef = useRef<HTMLButtonElement | null>(null);
+  const mainContentRef = useRef<HTMLElement | null>(null);
+
 
   // Layout management
   const {
@@ -141,6 +148,13 @@ function AppContent() {
   const allTabs = useMemo(() => {
     return Object.values(state.groups).flatMap(g => g.tabs);
   }, [state.groups]);
+
+  // Async SSH connects can settle after their tab is closed. Keep a live view
+  // of tab ids so stale completions stay silent instead of reopening dialogs.
+  const liveTabIdsRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    liveTabIdsRef.current = new Set(allTabs.map(tab => tab.id));
+  }, [allTabs]);
 
   // Memoized set of active connection IDs — stable reference prevents
   // ConnectionManager from rebuilding its tree on every parent render.
@@ -247,6 +261,10 @@ function AppContent() {
   }, [setLeftSidebarVisible, setRightSidebarVisible]);
 
   const handleTabClose = useCallback(async (tabId: string) => {
+    // Mark it gone synchronously so any in-flight connect completion is stale
+    // even before React commits the reducer update.
+    liveTabIdsRef.current.delete(tabId);
+
     // Find which group contains this tab, tear down backend resources, then remove it.
     for (const group of Object.values(state.groups)) {
       const tab = group.tabs.find(t => t.id === tabId);
@@ -715,16 +733,38 @@ function AppContent() {
     setSelectedConnection(connection);
   };
 
-  const handleConnectionConnect = useCallback(async (connection: ConnectionNode): Promise<boolean> => {
+  const runConnectionConnect = useCallback(async (connection: ConnectionNode): Promise<boolean> => {
     if (connection.type === 'connection') {
       setSelectedConnection(connection);
 
       const connectionDataRaw = ConnectionStorageManager.getConnection(connection.id);
       if (!connectionDataRaw) return false;
-      const connectionData = mergeWithSessionCredentials(
-        connection.id,
-        await decryptConnectionSecrets(connectionDataRaw),
-      );
+
+      let connectionData = connectionDataRaw;
+      try {
+        connectionData = mergeWithSessionCredentials(
+          connection.id,
+          await decryptConnectionSecrets(connectionDataRaw),
+        );
+      } catch (error) {
+        // Keychain access can fail (for example after a macOS bundle/signing
+        // identity change). Never let that turn a double-click into a silent
+        // rejected Promise: surface the failure and reopen the connection form
+        // with secret fields cleared.
+        console.error('[Connection] Failed to decrypt saved credentials:', error);
+        const recoveryConfig = toConnectionConfig(connectionDataRaw);
+        recoveryConfig.password = '';
+        recoveryConfig.privateKeyData = '';
+        recoveryConfig.passphrase = '';
+        recoveryConfig.proxyPassword = '';
+        setEditingConnection(recoveryConfig);
+        setPendingConnectionId(connection.id);
+        setConnectionDialogOpen(true);
+        toast.error(t('app.decryptCredentialsFailed'), {
+          description: error instanceof Error ? error.message : String(error),
+        });
+        return false;
+      }
       rememberSessionCredentials(connection.id, connectionData);
 
       if (!isProtocolImplemented(connectionData.protocol)) {
@@ -759,7 +799,7 @@ function AppContent() {
       // Always use a unique session ID — the backend may still hold a stale
       // session from a previously closed tab that was never disconnected.
       // A fresh session ID guarantees a new TCP connection with the latest config.
-      const sessionId = `${connection.id}-dup-${Date.now()}`;
+      const sessionId = nextDuplicateId(connection.id);
 
       if (isFileBrowser) {
         // SFTP/FTP connect flow
@@ -839,6 +879,7 @@ function AppContent() {
           reconnectCount: 0,
         };
         dispatch({ type: 'ADD_TAB', groupId: state.activeGroupId, tab: newTab });
+        liveTabIdsRef.current.add(sessionId);
 
         console.debug('[SSH] Connecting:', { id: connectionData.id, host: connectionData.host, port: connectionData.port, authMethod: connectionData.authMethod });
 
@@ -868,6 +909,10 @@ function AppContent() {
           );
 
           if (result.success) {
+            if (!liveTabIdsRef.current.has(sessionId)) {
+              void invoke('ssh_disconnect', { connection_id: sessionId }).catch(() => {});
+              return false;
+            }
             ConnectionStorageManager.updateLastConnected(connection.id);
             // Switch to 'connecting' — this mounts PtyTerminal which opens WebSocket
             // and sends StartPty. The backend SSH session is ready by now.
@@ -876,6 +921,9 @@ function AppContent() {
           } else {
             console.error('SSH connection failed:', result.error);
             dispatch({ type: 'UPDATE_TAB_STATUS', tabId: sessionId, status: 'disconnected' });
+            if (!liveTabIdsRef.current.has(sessionId)) {
+              return false;
+            }
             toast.error(t('app.connectionFailed'), {
               description: result.error || t('connectionDialog.toast.connectionFailedDesc'),
             });
@@ -887,6 +935,9 @@ function AppContent() {
         } catch (error) {
           console.error('Error connecting to SSH:', error);
           dispatch({ type: 'UPDATE_TAB_STATUS', tabId: sessionId, status: 'disconnected' });
+          if (!liveTabIdsRef.current.has(sessionId)) {
+            return false;
+          }
           toast.error(t('app.connectionError'), {
             description: error instanceof Error ? error.message : t('app.connectionErrorDesc'),
           });
@@ -899,6 +950,18 @@ function AppContent() {
     }
     return false;
   }, [dispatch, showUnsupportedProtocolToast, state.activeGroupId, t]);
+
+  const handleConnectionConnect = useCallback(async (connection: ConnectionNode): Promise<boolean> => {
+    if (connection.type !== 'connection') return false;
+    if (!beginConnect(connection.id)) {
+      return false;
+    }
+    try {
+      return await runConnectionConnect(connection);
+    } finally {
+      endConnect(connection.id);
+    }
+  }, [runConnectionConnect]);
 
   const handleTabSelect = useCallback((tabId: string) => {
     // Find which group contains this tab and activate it
@@ -924,24 +987,31 @@ function AppContent() {
     const group = state.groups[groupId];
     if (!group) return;
     for (const tab of group.tabs) {
-      // Disconnect SFTP/FTP sessions when closing file-browser tabs
-      if (tab.tabType === 'file-browser') {
-        try {
+      liveTabIdsRef.current.delete(tab.id);
+      try {
+        if (tab.tabType === 'file-browser') {
           if (tab.protocol === 'SFTP') {
+            try { await invoke('abort_connection_transfers', { connectionId: tab.id }); } catch { /* ignore */ }
             await invoke('sftp_standalone_disconnect', { connection_id: tab.id });
           } else if (tab.protocol === 'FTP') {
             await invoke('ftp_disconnect', { connection_id: tab.id });
           }
-        } catch {
-          // Ignore disconnect errors on tab close
+        } else if (tab.tabType === 'desktop') {
+          await invoke('desktop_disconnect', { connection_id: tab.id });
+        } else {
+          // Backend close_connection also cancels pending SSH attempts, so one
+          // call safely covers pending, connected, and PTY-backed terminals.
+          await invoke('ssh_disconnect', { connection_id: tab.id });
         }
+      } catch {
+        // UI close is authoritative; backend cleanup is best-effort.
       }
     }
     dispatch({ type: 'CLOSE_ALL_TABS', groupId });
   }, [state.groups, dispatch]);
 
-  const handleNewTab = useCallback((folderPath?: string) => {
-    setConnectionInitialFolder(folderPath);
+  const handleNewTab = useCallback((folderPath?: unknown) => {
+    setConnectionInitialFolder(folderPathFromArg(folderPath));
     setConnectionDialogOpen(true);
     setEditingConnection(null);
     setPendingConnectionId(null);
@@ -1000,7 +1070,7 @@ function AppContent() {
     rememberSessionCredentials(originalConnectionId, connectionData);
 
     try {
-      const duplicateId = `${originalConnectionId}-dup-${Date.now()}`;
+      const duplicateId = nextDuplicateId(originalConnectionId);
 
       if (isFileBrowser) {
         // SFTP/FTP duplicate flow
@@ -1085,7 +1155,7 @@ function AppContent() {
     }
   }, [allTabs, state.activeGroupId, dispatch, showUnsupportedProtocolToast, t]);
 
-  const handleReconnect = useCallback(async (tabId: string) => {
+  const runReconnect = useCallback(async (tabId: string) => {
     const tabToReconnect = allTabs.find(tab => tab.id === tabId);
     if (!tabToReconnect) return;
 
@@ -1246,9 +1316,19 @@ function AppContent() {
     }
   }, [allTabs, dispatch, showUnsupportedProtocolToast, t]);
 
+  const handleReconnect = useCallback(async (tabId: string) => {
+    if (!beginConnect(tabId)) return;
+    try {
+      await runReconnect(tabId);
+    } finally {
+      endConnect(tabId);
+    }
+  }, [runReconnect]);
+
   // Handler: open a remote file in the Log Monitor panel
   const handleOpenInLogMonitor = useCallback((filePath: string) => {
-    setExternalLogPath(filePath);
+    if (!activeConnection) return;
+    setExternalLog({ connectionId: activeConnection.connectionId, path: filePath });
     setExternalLogPathKey((k) => k + 1);
     rightSidebar.select("logs");
     // Ensure right sidebar is visible
@@ -1256,7 +1336,7 @@ function AppContent() {
       toggleRightSidebar();
     }
     toast.success(t('app.openingInLogMonitor', { filename: filePath.split("/").pop() }));
-  }, [rightSidebar.select, layout.rightSidebarVisible, toggleRightSidebar, t]);
+  }, [activeConnection, rightSidebar.select, layout.rightSidebarVisible, toggleRightSidebar, t]);
 
   // Handler: open a remote file in a new Tauri window.
   // The window is centered on whichever monitor the parent window currently
@@ -1686,7 +1766,7 @@ function AppContent() {
         tab.originalConnectionId === config.id &&
         (tab.connectionStatus === 'disconnected' || tab.connectionStatus === 'pending')
       );
-      const sessionId = pendingTab ? pendingTab.id : `${config.id}-dup-${Date.now()}`;
+      const sessionId = pendingTab ? pendingTab.id : nextDuplicateId(config.id);
 
       if (!isProtocolImplemented(config.protocol)) {
         if (isRdpProtocol(config.protocol)) {
@@ -1862,7 +1942,7 @@ function AppContent() {
   }));
 
   // Quick connect handler
-  const handleQuickConnect = useCallback(async (connectionId: string) => {
+  const runQuickConnect = useCallback(async (connectionId: string) => {
     const existingTab = allTabs.find(tab => tab.id === connectionId || tab.originalConnectionId === connectionId);
     if (existingTab) {
       handleTabSelect(existingTab.id);
@@ -1887,7 +1967,7 @@ function AppContent() {
       );
       rememberSessionCredentials(connectionId, connectionData);
 
-      const success = await handleConnectionConnect({
+      const success = await runConnectionConnect({
         id: connectionId,
         name: connectionData.name,
         type: 'connection',
@@ -1904,7 +1984,16 @@ function AppContent() {
         description: error instanceof Error ? error.message : t('app.connectionErrorDesc'),
       });
     }
-  }, [allTabs, handleTabSelect, handleConnectionConnect, t]);
+  }, [allTabs, handleTabSelect, runConnectionConnect, t]);
+
+  const handleQuickConnect = useCallback(async (connectionId: string) => {
+    if (!beginConnect(connectionId)) return;
+    try {
+      await runQuickConnect(connectionId);
+    } finally {
+      endConnect(connectionId);
+    }
+  }, [runQuickConnect]);
 
   // Derive active connection info for StatusBar (compatible format)
   const statusBarConnection = activeConnection ? {
@@ -1940,11 +2029,44 @@ function AppContent() {
 
   return (
     <div className="h-screen flex flex-col bg-background">
+      <a
+        href="#main-workspace"
+        onClick={(e) => {
+          e.preventDefault();
+          mainContentRef.current?.focus();
+        }}
+        className={cn(
+          'sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-[100] focus:rounded-md focus:bg-primary focus:px-3 focus:py-1.5 focus:text-sm focus:font-medium focus:text-primary-foreground focus:shadow-lg',
+          FOCUS_VISIBLE_RING_CLASS,
+        )}
+      >
+        {t('app.skipToMainContent')}
+      </a>
       <HostKeyDialog />
       <UpdateChecker checkSignal={updateCheckSignal} />
       {/* Connection Restoration Loading Overlay */}
       {isRestoring && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-background/80 backdrop-blur-sm">
+        <RestoreDialog.Root open>
+          <RestoreDialog.Portal>
+            <RestoreDialog.Content
+          aria-modal="true"
+          aria-describedby={undefined}
+          onOpenAutoFocus={(event) => {
+            event.preventDefault();
+            restoreCancelButtonRef.current?.focus();
+          }}
+          onCloseAutoFocus={(event) => {
+            event.preventDefault();
+            // A host-key prompt may still own focus; never steal it.
+            if (document.activeElement === document.body) mainContentRef.current?.focus();
+          }}
+          onEscapeKeyDown={(event) => {
+            event.preventDefault();
+            restoreCancelButtonRef.current?.click();
+          }}
+          onInteractOutside={(event) => event.preventDefault()}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-background/80 backdrop-blur-sm"
+        >
           <div className="mx-4 w-full max-w-xl rounded-2xl border bg-card p-8 shadow-2xl">
             <div className="flex items-center gap-4">
               <div className="flex h-12 w-12 items-center justify-center rounded-full bg-primary/10 text-primary">
@@ -1952,7 +2074,9 @@ function AppContent() {
               </div>
               <div>
                 <p className="text-xs uppercase tracking-[0.25em] text-muted-foreground">{t('app.workspaceRestore')}</p>
-                <h3 className="mt-1 text-2xl font-semibold text-foreground">{t('app.bringingConnectionsOnline')}</h3>
+                <RestoreDialog.Title asChild>
+                  <h3 className="mt-1 text-2xl font-semibold text-foreground">{t('app.bringingConnectionsOnline')}</h3>
+                </RestoreDialog.Title>
               </div>
             </div>
 
@@ -1968,7 +2092,14 @@ function AppContent() {
                 </span>
               </div>
 
-              <div className="h-2 overflow-hidden rounded-full bg-muted">
+              <div
+                role="progressbar"
+                aria-label={t('app.bringingConnectionsOnline')}
+                aria-valuenow={restoringPercent}
+                aria-valuemin={0}
+                aria-valuemax={100}
+                className="h-2 overflow-hidden rounded-full bg-muted"
+              >
                 <div
                   className="h-full bg-gradient-to-r from-primary to-primary/70 transition-[width] duration-500 ease-out"
                   style={{ width: `${restoringPercent}%` }}
@@ -2006,8 +2137,12 @@ function AppContent() {
 
               <div className="flex justify-end pt-2">
                 <button
+                  ref={restoreCancelButtonRef}
                   type="button"
-                  className="rounded-md border px-3 py-1.5 text-sm text-muted-foreground hover:bg-muted hover:text-foreground"
+                  className={cn(
+                    'rounded-md border px-3 py-1.5 text-sm text-muted-foreground hover:bg-muted hover:text-foreground',
+                    FOCUS_VISIBLE_RING_CLASS,
+                  )}
                   onClick={() => {
                     restoreCancelRef.current = true;
                     setIsRestoring(false);
@@ -2022,64 +2157,68 @@ function AppContent() {
               </div>
             </div>
           </div>
-        </div>
+            </RestoreDialog.Content>
+          </RestoreDialog.Portal>
+        </RestoreDialog.Root>
       )}
 
       {/* Web menu bar – on macOS shows only layout controls (native system menu handles File/Edit); on Windows/Linux shows full menus */}
-      <MenuBar
-        onNewConnection={handleNewTab}
-        onNewTab={handleNewTab}
-        onCloseConnection={() => {
-          if (activeGroup && activeGroup.activeTabId) {
-            void handleTabClose(activeGroup.activeTabId);
-          }
-        }}
-        onNextTab={() => {
-          if (activeGroup && activeGroup.tabs.length > 1 && activeGroup.activeTabId) {
-            const currentIndex = activeGroup.tabs.findIndex(t => t.id === activeGroup.activeTabId);
-            if (currentIndex < activeGroup.tabs.length - 1) {
-              dispatch({ type: 'ACTIVATE_TAB', groupId: activeGroup.id, tabId: activeGroup.tabs[currentIndex + 1].id });
+      <header>
+        <MenuBar
+          onNewConnection={handleNewTab}
+          onNewTab={handleNewTab}
+          onCloseConnection={() => {
+            if (activeGroup && activeGroup.activeTabId) {
+              void handleTabClose(activeGroup.activeTabId);
             }
-          }
-        }}
-        onPreviousTab={() => {
-          if (activeGroup && activeGroup.tabs.length > 1 && activeGroup.activeTabId) {
-            const currentIndex = activeGroup.tabs.findIndex(t => t.id === activeGroup.activeTabId);
-            if (currentIndex > 0) {
-              dispatch({ type: 'ACTIVATE_TAB', groupId: activeGroup.id, tabId: activeGroup.tabs[currentIndex - 1].id });
+          }}
+          onNextTab={() => {
+            if (activeGroup && activeGroup.tabs.length > 1 && activeGroup.activeTabId) {
+              const currentIndex = activeGroup.tabs.findIndex(t => t.id === activeGroup.activeTabId);
+              if (currentIndex < activeGroup.tabs.length - 1) {
+                dispatch({ type: 'ACTIVATE_TAB', groupId: activeGroup.id, tabId: activeGroup.tabs[currentIndex + 1].id });
+              }
             }
-          }
-        }}
-        onCloneTab={() => {
-          if (activeTab) {
-            void handleDuplicateTab(activeTab.id);
-          }
-        }}
-        onCopy={() => runActiveTerminalCommand('copy')}
-        onPaste={() => runActiveTerminalCommand('paste')}
-        onSelectAll={() => runActiveTerminalCommand('select-all')}
-        onFind={() => runActiveTerminalCommand('find')}
-        onFindNext={() => runActiveTerminalCommand('find-next')}
-        onFindPrevious={() => runActiveTerminalCommand('find-previous')}
-        onClearScreen={() => runActiveTerminalCommand('clear-screen')}
-        onOpenSettings={handleOpenSettings}
-        onCheckForUpdates={() => setUpdateCheckSignal((current) => current + 1)}
-        closeConnectionShortcutLabel={keyboardShortcutSettings.closeTab}
-        nextTabShortcutLabel={keyboardShortcutSettings.nextTab}
-        previousTabShortcutLabel={keyboardShortcutSettings.prevTab}
-        hasActiveConnection={!!activeTab}
-        hasActiveTerminal={activeTerminalId !== null}
-        canPaste={activeTab?.connectionStatus === 'connected'}
-        onToggleLeftSidebar={toggleLeftSidebar}
-        onToggleRightSidebar={toggleRightSidebar}
-        onToggleBottomPanel={toggleBottomPanel}
-        onToggleZenMode={toggleZenMode}
-        onApplyPreset={applyPreset}
-        leftSidebarVisible={layout.leftSidebarVisible}
-        rightSidebarVisible={layout.rightSidebarVisible && hasAnyTabs && !hideExtraPanels}
-        bottomPanelVisible={layout.bottomPanelVisible && !hideExtraPanels}
-        zenMode={layout.zenMode}
-      />
+          }}
+          onPreviousTab={() => {
+            if (activeGroup && activeGroup.tabs.length > 1 && activeGroup.activeTabId) {
+              const currentIndex = activeGroup.tabs.findIndex(t => t.id === activeGroup.activeTabId);
+              if (currentIndex > 0) {
+                dispatch({ type: 'ACTIVATE_TAB', groupId: activeGroup.id, tabId: activeGroup.tabs[currentIndex - 1].id });
+              }
+            }
+          }}
+          onCloneTab={() => {
+            if (activeTab) {
+              void handleDuplicateTab(activeTab.id);
+            }
+          }}
+          onCopy={() => runActiveTerminalCommand('copy')}
+          onPaste={() => runActiveTerminalCommand('paste')}
+          onSelectAll={() => runActiveTerminalCommand('select-all')}
+          onFind={() => runActiveTerminalCommand('find')}
+          onFindNext={() => runActiveTerminalCommand('find-next')}
+          onFindPrevious={() => runActiveTerminalCommand('find-previous')}
+          onClearScreen={() => runActiveTerminalCommand('clear-screen')}
+          onOpenSettings={handleOpenSettings}
+          onCheckForUpdates={() => setUpdateCheckSignal((current) => current + 1)}
+          closeConnectionShortcutLabel={keyboardShortcutSettings.closeTab}
+          nextTabShortcutLabel={keyboardShortcutSettings.nextTab}
+          previousTabShortcutLabel={keyboardShortcutSettings.prevTab}
+          hasActiveConnection={!!activeTab}
+          hasActiveTerminal={activeTerminalId !== null}
+          canPaste={activeTab?.connectionStatus === 'connected'}
+          onToggleLeftSidebar={toggleLeftSidebar}
+          onToggleRightSidebar={toggleRightSidebar}
+          onToggleBottomPanel={toggleBottomPanel}
+          onToggleZenMode={toggleZenMode}
+          onApplyPreset={applyPreset}
+          leftSidebarVisible={layout.leftSidebarVisible}
+          rightSidebarVisible={layout.rightSidebarVisible && hasAnyTabs && !hideExtraPanels}
+          bottomPanelVisible={layout.bottomPanelVisible && !hideExtraPanels}
+          zenMode={layout.zenMode}
+        />
+      </header>
 
       <div className="flex-1 flex overflow-hidden">
         <ResizablePanelGroup direction="horizontal" autoSaveId="r-shell-main-layout">
@@ -2094,17 +2233,19 @@ function AppContent() {
                 maxSize={30}
                 onResize={(size) => setLeftSidebarSize(size)}
               >
-                <ConnectionManager
-                  onConnectionSelect={handleConnectionSelect}
-                  onConnectionConnect={handleConnectionConnect}
-                  selectedConnectionId={selectedConnection?.id || null}
-                  activeConnections={activeConnectionIds}
-                  refreshTrigger={connectionSaveTrigger}
-                  onNewConnection={handleNewTab}
-                  onEditConnection={handleEditConnection}
-                  recentConnections={recentConnections}
-                  onQuickConnect={handleQuickConnect}
-                />
+                <nav aria-label={t('app.connectionsNavigation')} className="h-full">
+                  <ConnectionManager
+                    onConnectionSelect={handleConnectionSelect}
+                    onConnectionConnect={handleConnectionConnect}
+                    selectedConnectionId={selectedConnection?.id || null}
+                    activeConnections={activeConnectionIds}
+                    refreshTrigger={connectionSaveTrigger}
+                    onNewConnection={handleNewTab}
+                    onEditConnection={handleEditConnection}
+                    recentConnections={recentConnections}
+                    onQuickConnect={handleQuickConnect}
+                  />
+                </nav>
               </ResizablePanel>
 
               <ResizableHandle />
@@ -2118,7 +2259,12 @@ function AppContent() {
             defaultSize={100 - (layout.leftSidebarVisible ? layout.leftSidebarSize : 0) - ((layout.rightSidebarVisible && hasAnyTabs && !hideExtraPanels) ? layout.rightSidebarSize : 0)}
             minSize={30}
           >
-            <div className="h-full flex flex-col">
+            <main
+              id="main-workspace"
+              ref={mainContentRef}
+              tabIndex={-1}
+              className="h-full flex flex-col outline-none"
+            >
               {showWelcomeInMainArea ? (
                 <WelcomeScreen
                   onNewConnection={handleNewTab}
@@ -2173,7 +2319,7 @@ function AppContent() {
                   )}
                 </ResizablePanelGroup>
               )}
-            </div>
+            </main>
           </ResizablePanel>
 
           {layout.rightSidebarVisible && hasAnyTabs && !hideExtraPanels && (
@@ -2189,48 +2335,54 @@ function AppContent() {
                 maxSize={30}
                 onResize={(size) => setRightSidebarSize(size)}
               >
-                <Tabs value={rightSidebar.active} onValueChange={rightSidebar.select} className="h-full flex flex-col">
-                  <TabsList className="inline-flex w-auto mx-1 mt-2">
-                    <TabsTrigger value="monitor" className="text-xs px-2">{t('app.monitor')}</TabsTrigger>
-                    <TabsTrigger value="logs" className="text-xs px-2">{t('app.logs')}</TabsTrigger>
-                  </TabsList>
+                <aside aria-label={t('app.monitorAndLogs')} className="h-full">
+                  <Tabs value={rightSidebar.active} onValueChange={rightSidebar.select} className="h-full flex flex-col">
+                    <TabsList className="inline-flex w-auto mx-1 mt-2">
+                      <TabsTrigger value="monitor" className="text-xs px-2">{t('app.monitor')}</TabsTrigger>
+                      <TabsTrigger value="logs" className="text-xs px-2">{t('app.logs')}</TabsTrigger>
+                    </TabsList>
 
-                  <div className="flex-1 mt-0 overflow-hidden relative">
-                    <TabsContent value="monitor" forceMount className="absolute inset-0 mt-0 data-[state=inactive]:hidden">
-                      <div className="h-full overflow-hidden px-1 py-2">
-                        {activeConnection && rightSidebar.mounted.has('monitor') ? (
-                          <ErrorBoundary label={t('app.systemMonitor')}>
-                            <SystemMonitor
+                    <div className="flex-1 mt-0 overflow-hidden relative">
+                      <TabsContent value="monitor" forceMount className="absolute inset-0 mt-0 data-[state=inactive]:hidden">
+                        <div className="h-full overflow-hidden px-1 py-2">
+                          {activeConnection && rightSidebar.mounted.has('monitor') ? (
+                            <ErrorBoundary label={t('app.systemMonitor')}>
+                              <SystemMonitor
+                                connectionId={activeConnection.connectionId}
+                                active={rightSidebar.active === 'monitor'}
+                              />
+                            </ErrorBoundary>
+                          ) : null}
+                        </div>
+                      </TabsContent>
+
+                      <TabsContent value="logs" forceMount className="absolute inset-0 mt-0 data-[state=inactive]:hidden">
+                        {activeConnection && rightSidebar.mounted.has('logs') ? (
+                          <ErrorBoundary label={t('app.logMonitor')}>
+                            <LogMonitor
                               connectionId={activeConnection.connectionId}
-                              active={rightSidebar.active === 'monitor'}
+                              externalLogPath={externalLog?.connectionId === activeConnection.connectionId ? externalLog.path : undefined}
+                              externalLogPathKey={externalLogPathKey}
+                              active={rightSidebar.active === 'logs'}
+                              connectionStatus={activeConnection.status}
                             />
                           </ErrorBoundary>
                         ) : null}
-                      </div>
-                    </TabsContent>
-
-                    <TabsContent value="logs" forceMount className="absolute inset-0 mt-0 data-[state=inactive]:hidden">
-                      {activeConnection && rightSidebar.mounted.has('logs') ? (
-                        <ErrorBoundary label={t('app.logMonitor')}>
-                          <LogMonitor
-                            connectionId={activeConnection.connectionId}
-                            externalLogPath={externalLogPath}
-                            externalLogPathKey={externalLogPathKey}
-                            active={rightSidebar.active === 'logs'}
-                            connectionStatus={activeConnection.status}
-                          />
-                        </ErrorBoundary>
-                      ) : null}
-                    </TabsContent>
-                  </div>
-                </Tabs>
+                      </TabsContent>
+                    </div>
+                  </Tabs>
+                </aside>
               </ResizablePanel>
             </>
           )}
         </ResizablePanelGroup>
       </div>
 
-      {showStatusBar ? <StatusBar activeConnection={statusBarConnection} /> : null}
+      {showStatusBar ? (
+        <footer>
+          <StatusBar activeConnection={statusBarConnection} />
+        </footer>
+      ) : null}
 
       {/* Modals */}
       <ConnectionDialog

@@ -64,12 +64,24 @@ export interface ConnectionFolder {
 function shouldPersistPasswords(): boolean {
   try {
     const raw = localStorage.getItem('sshClientSettings');
-    if (!raw) return false;
-    const parsed = JSON.parse(raw) as { savePasswords?: unknown };
-    // Secrets are persisted only after the user explicitly enables the setting.
-    return parsed.savePasswords === true;
+    if (!raw) return true;
+    const parsed = JSON.parse(raw) as {
+      savePasswords?: unknown;
+      savePasswordsExplicit?: unknown;
+    };
+
+    // Older builds wrote savePasswords=false as the default. That value did
+    // not represent a user opt-out, but it survives upgrades and would make
+    // every newly entered password disappear immediately after encryption.
+    // Only the new explicit marker is allowed to disable persistence.
+    if (parsed.savePasswordsExplicit !== true) {
+      return true;
+    }
+    return parsed.savePasswords !== false;
   } catch {
-    return false;
+    // A malformed settings blob must not silently discard newly entered
+    // credentials. The Security switch can still explicitly disable saving.
+    return true;
   }
 }
 
@@ -95,6 +107,63 @@ function maybeStripSecrets<T extends {
 
 const CONNECTIONS_STORAGE_KEY = 'r-shell-connections';
 const FOLDERS_STORAGE_KEY = 'r-shell-connection-folders';
+
+/**
+ * A malformed connection/folder store is still potentially recoverable.
+ * Once a read fails, keep that exact localStorage value untouched until a
+ * later successful read proves it has been repaired.
+ */
+const corruptedStorageKeys = new Set<string>();
+
+function readStoredArray<T>(key: string, label: string): T[] {
+  let stored: string | null;
+  try {
+    stored = localStorage.getItem(key);
+  } catch (error) {
+    corruptedStorageKeys.add(key);
+    console.error(`[storage] ${label} is unavailable; refusing writes:`, error);
+    return [];
+  }
+
+  if (!stored) {
+    corruptedStorageKeys.delete(key);
+    return [];
+  }
+
+  try {
+    const parsed: unknown = JSON.parse(stored);
+    if (!Array.isArray(parsed)) {
+      throw new Error(`expected an array, got ${parsed === null ? 'null' : typeof parsed}`);
+    }
+    corruptedStorageKeys.delete(key);
+    return parsed as T[];
+  } catch (error) {
+    corruptedStorageKeys.add(key);
+    console.error(
+      `[storage] ${label} is unreadable; preserving the stored value and refusing writes until repaired:`,
+      error,
+    );
+    return [];
+  }
+}
+
+function writeStoredArray<T>(key: string, value: T[]): void {
+  if (corruptedStorageKeys.has(key)) {
+    throw new Error(`Stored data '${key}' is unreadable; write refused to avoid data loss.`);
+  }
+  localStorage.setItem(key, JSON.stringify(value));
+}
+
+export function getStorageCorruption(): { connections: boolean; folders: boolean } {
+  return {
+    connections: corruptedStorageKeys.has(CONNECTIONS_STORAGE_KEY),
+    folders: corruptedStorageKeys.has(FOLDERS_STORAGE_KEY),
+  };
+}
+
+export function resetStorageCorruptionForTests(): void {
+  corruptedStorageKeys.clear();
+}
 
 // Legacy keys for migration
 const LEGACY_SESSIONS_STORAGE_KEY = 'r-shell-sessions';
@@ -146,13 +215,14 @@ export class ConnectionStorageManager {
             ...session,
             folder: session.folder?.replace(/All Sessions/g, 'All Connections')
           }));
-          localStorage.setItem(CONNECTIONS_STORAGE_KEY, JSON.stringify(connections));
+          writeStoredArray(CONNECTIONS_STORAGE_KEY, connections);
           console.log(`[Migration] Migrated ${connections.length} sessions to connections`);
         }
         
         // Migrate folders
         const legacyFolders = localStorage.getItem(LEGACY_FOLDERS_STORAGE_KEY);
         if (legacyFolders) {
+          this.getFolders();
           const folders = JSON.parse(legacyFolders);
           // Update folder names and paths
           const connectionFolders = folders.map((folder: any) => ({
@@ -161,7 +231,7 @@ export class ConnectionStorageManager {
             path: folder.path.replace(/All Sessions/g, 'All Connections'),
             parentPath: folder.parentPath?.replace(/All Sessions/g, 'All Connections')
           }));
-          localStorage.setItem(FOLDERS_STORAGE_KEY, JSON.stringify(connectionFolders));
+          writeStoredArray(FOLDERS_STORAGE_KEY, connectionFolders);
           console.log(`[Migration] Migrated ${connectionFolders.length} session folders to connection folders`);
         }
         
@@ -192,14 +262,7 @@ export class ConnectionStorageManager {
    * Get all saved connections
    */
   static getConnections(): ConnectionData[] {
-    try {
-      const stored = localStorage.getItem(CONNECTIONS_STORAGE_KEY);
-      if (!stored) return [];
-      return JSON.parse(stored) as ConnectionData[];
-    } catch (error) {
-      console.error('Failed to load connections:', error);
-      return [];
-    }
+    return readStoredArray<ConnectionData>(CONNECTIONS_STORAGE_KEY, 'Connections');
   }
 
   /**
@@ -220,7 +283,7 @@ export class ConnectionStorageManager {
       privateKeyData: undefined,
       proxyPassword: undefined,
     }));
-    localStorage.setItem(CONNECTIONS_STORAGE_KEY, JSON.stringify(connections));
+    writeStoredArray(CONNECTIONS_STORAGE_KEY, connections);
   }
 
   /**
@@ -265,7 +328,7 @@ export class ConnectionStorageManager {
     });
 
     connections.push(newConnection);
-    localStorage.setItem(CONNECTIONS_STORAGE_KEY, JSON.stringify(connections));
+    writeStoredArray(CONNECTIONS_STORAGE_KEY, connections);
 
     return newConnection;
   }
@@ -303,7 +366,7 @@ export class ConnectionStorageManager {
       connections.push(newConnection);
     }
 
-    localStorage.setItem(CONNECTIONS_STORAGE_KEY, JSON.stringify(connections));
+    writeStoredArray(CONNECTIONS_STORAGE_KEY, connections);
 
     return newConnection;
   }
@@ -322,7 +385,7 @@ export class ConnectionStorageManager {
       ...updates,
     });
 
-    localStorage.setItem(CONNECTIONS_STORAGE_KEY, JSON.stringify(connections));
+    writeStoredArray(CONNECTIONS_STORAGE_KEY, connections);
     return connections[index];
   }
 
@@ -344,7 +407,7 @@ export class ConnectionStorageManager {
 
     if (filtered.length === connections.length) return false;
 
-    localStorage.setItem(CONNECTIONS_STORAGE_KEY, JSON.stringify(filtered));
+    writeStoredArray(CONNECTIONS_STORAGE_KEY, filtered);
     return true;
   }
 
@@ -369,7 +432,7 @@ export class ConnectionStorageManager {
       sortOrder: this.getNextConnectionSortOrder(newFolderPath, connections, connectionId),
     };
 
-    localStorage.setItem(CONNECTIONS_STORAGE_KEY, JSON.stringify(connections));
+    writeStoredArray(CONNECTIONS_STORAGE_KEY, connections);
     return true;
   }
 
@@ -428,7 +491,7 @@ export class ConnectionStorageManager {
       };
     });
 
-    localStorage.setItem(CONNECTIONS_STORAGE_KEY, JSON.stringify(updatedConnections));
+    writeStoredArray(CONNECTIONS_STORAGE_KEY, updatedConnections);
     return true;
   }
 
@@ -488,8 +551,8 @@ export class ConnectionStorageManager {
       return { ...folder, sortOrder: nextSortOrder };
     });
 
-    localStorage.setItem(CONNECTIONS_STORAGE_KEY, JSON.stringify(updatedConnections));
-    localStorage.setItem(FOLDERS_STORAGE_KEY, JSON.stringify(updatedFolders));
+    writeStoredArray(CONNECTIONS_STORAGE_KEY, updatedConnections);
+    writeStoredArray(FOLDERS_STORAGE_KEY, updatedFolders);
     return true;
   }
 
@@ -571,8 +634,8 @@ export class ConnectionStorageManager {
       reindex(sourceSiblings, itemType);
     }
 
-    localStorage.setItem(FOLDERS_STORAGE_KEY, JSON.stringify(folders));
-    localStorage.setItem(CONNECTIONS_STORAGE_KEY, JSON.stringify(connections));
+    writeStoredArray(FOLDERS_STORAGE_KEY, folders);
+    writeStoredArray(CONNECTIONS_STORAGE_KEY, connections);
     return true;
   }
 
@@ -624,8 +687,8 @@ export class ConnectionStorageManager {
       }
     }
 
-    localStorage.setItem(FOLDERS_STORAGE_KEY, JSON.stringify(folders));
-    localStorage.setItem(CONNECTIONS_STORAGE_KEY, JSON.stringify(connections));
+    writeStoredArray(FOLDERS_STORAGE_KEY, folders);
+    writeStoredArray(CONNECTIONS_STORAGE_KEY, connections);
     return true;
   }
 
@@ -633,14 +696,7 @@ export class ConnectionStorageManager {
    * Get all folders
    */
   static getFolders(): ConnectionFolder[] {
-    try {
-      const stored = localStorage.getItem(FOLDERS_STORAGE_KEY);
-      if (!stored) return [];
-      return JSON.parse(stored) as ConnectionFolder[];
-    } catch (error) {
-      console.error('Failed to load folders:', error);
-      return [];
-    }
+    return readStoredArray<ConnectionFolder>(FOLDERS_STORAGE_KEY, 'Connection folders');
   }
 
   /**
@@ -665,7 +721,7 @@ export class ConnectionStorageManager {
     };
 
     folders.push(newFolder);
-    localStorage.setItem(FOLDERS_STORAGE_KEY, JSON.stringify(folders));
+    writeStoredArray(FOLDERS_STORAGE_KEY, folders);
 
     return newFolder;
   }
@@ -696,8 +752,8 @@ export class ConnectionStorageManager {
 
     if (filteredFolders.length === folders.length) return false;
 
-    localStorage.setItem(FOLDERS_STORAGE_KEY, JSON.stringify(filteredFolders));
-    localStorage.setItem(CONNECTIONS_STORAGE_KEY, JSON.stringify(filteredConnections));
+    writeStoredArray(FOLDERS_STORAGE_KEY, filteredFolders);
+    writeStoredArray(CONNECTIONS_STORAGE_KEY, filteredConnections);
 
     return true;
   }
@@ -823,6 +879,13 @@ export class ConnectionStorageManager {
    */
   static importConnections(json: string, merge: boolean = false): number {
     try {
+      const existingConnections = this.getConnections();
+      const existingFolders = this.getFolders();
+      const corruption = getStorageCorruption();
+      if (corruption.connections || corruption.folders) {
+        throw new Error('Stored connection data is unreadable; import aborted to avoid overwriting it.');
+      }
+
       const imported = JSON.parse(json) as {
         connections: ConnectionData[];
         folders?: ConnectionFolder[];
@@ -832,8 +895,8 @@ export class ConnectionStorageManager {
         throw new Error('Invalid JSON format');
       }
 
-      const connections = merge ? this.getConnections() : [];
-      const folders = merge ? this.getFolders() : [];
+      const connections = merge ? [...existingConnections] : [];
+      const folders = merge ? [...existingFolders] : [];
 
       // Import folders with new IDs
       if (imported.folders) {
@@ -857,8 +920,8 @@ export class ConnectionStorageManager {
         });
       });
 
-      localStorage.setItem(CONNECTIONS_STORAGE_KEY, JSON.stringify(connections));
-      localStorage.setItem(FOLDERS_STORAGE_KEY, JSON.stringify(folders));
+      writeStoredArray(CONNECTIONS_STORAGE_KEY, connections);
+      writeStoredArray(FOLDERS_STORAGE_KEY, folders);
 
       return imported.connections.length;
     } catch (error) {
@@ -873,6 +936,8 @@ export class ConnectionStorageManager {
   static clearAll(): void {
     localStorage.removeItem(CONNECTIONS_STORAGE_KEY);
     localStorage.removeItem(FOLDERS_STORAGE_KEY);
+    corruptedStorageKeys.delete(CONNECTIONS_STORAGE_KEY);
+    corruptedStorageKeys.delete(FOLDERS_STORAGE_KEY);
     this.initialize();
   }
 
@@ -941,8 +1006,8 @@ export class ConnectionStorageManager {
       };
     });
 
-    localStorage.setItem(FOLDERS_STORAGE_KEY, JSON.stringify(updatedFolders));
-    localStorage.setItem(CONNECTIONS_STORAGE_KEY, JSON.stringify(updatedConnections));
+    writeStoredArray(FOLDERS_STORAGE_KEY, updatedFolders);
+    writeStoredArray(CONNECTIONS_STORAGE_KEY, updatedConnections);
     return true;
   }
 

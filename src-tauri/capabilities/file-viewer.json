@@ -2,8 +2,18 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "file-viewer",
   "description": "Capability for file viewer popup windows",
-  "windows": ["file-viewer-*"],
+  "windows": [
+    "file-viewer-*"
+  ],
   "permissions": [
-    "core:default"
+    "core:default",
+    "core:window:allow-close",
+    "core:window:allow-destroy",
+    "allow-create-file",
+    "allow-download-remote-file",
+    "allow-get-home-directory",
+    "allow-open-in-os",
+    "allow-read-file-content",
+    "allow-read-remote-file-base64"
   ]
 }

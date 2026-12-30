@@ -98,7 +98,10 @@
     "protocolUnavailable": "{{protocol}} is not available",
     "protocolUnavailableDesc": "This build currently supports SSH, SFTP, and FTP. Edit the connection and choose one of those protocols.",
     "unknownProtocol": "Unknown protocol",
-    "decryptCredentialsFailed": "Unable to decrypt connection credentials"
+    "decryptCredentialsFailed": "Unable to decrypt connection credentials",
+    "skipToMainContent": "Skip to main content",
+    "connectionsNavigation": "Connections",
+    "monitorAndLogs": "Monitor and Logs"
   },
   "connectionDialog": {
     "title": {
@@ -231,6 +234,7 @@
       "loadedProfile": "Loaded profile: {{name}}",
       "profileDeleted": "Profile deleted",
       "failedToSaveProfile": "Failed to save profile",
+      "credentialSaveFailed": "Failed to save connection credentials",
       "connectionCancelled": "Connection cancelled",
       "connectionFailed": "Connection Failed",
       "connectionFailedDesc": "Unable to connect to the server. Please check your credentials and try again.",
@@ -1037,7 +1041,11 @@
     "noTransfers": "No transfers",
     "clear": "Clear",
     "openFile": "Open file",
-    "showInFolder": "Show in folder"
+    "showInFolder": "Show in folder",
+    "progressLabel": "Transfer progress for {{fileName}}",
+    "announceProgress": "{{fileName}}: {{percent}}% transferred",
+    "announceCompleted": "Transfer completed: {{fileName}}",
+    "announceFailed": "Transfer failed for {{fileName}}: {{error}}"
   },
   "transferControls": {
     "upload": "Upload",
@@ -1089,7 +1097,8 @@
   },
   "terminal": {
     "search": "Search...",
-    "unreadOutput": "Unread terminal output"
+    "unreadOutput": "Unread terminal output",
+    "closeTab": "Close {{name}}"
   },
   "terminalSearchBar": {
     "findInTerminal": "Find in terminal...",
@@ -1126,6 +1135,7 @@
       "cancelled": "ZMODEM transfer cancelled",
       "uploadComplete_one": "ZMODEM upload complete ({{count}} file)",
       "uploadComplete_other": "ZMODEM upload complete ({{count}} files)",
+      "uploadSkipped": "ZMODEM upload finished: {{sent}} sent, {{skipped}} skipped by the receiver (for example, a remote file with the same name may already exist).",
       "socketClosed": "The terminal WebSocket is closed"
     }
   },

@@ -1523,6 +1523,7 @@ export function IntegratedFileBrowser({ connectionId, host: _host, isConnected, 
                 value={editPathValue}
                 onChange={(e) => setEditPathValue(e.target.value)}
                 onKeyDown={(e) => {
+                  if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                   if (e.key === 'Enter') handlePathSubmit();
                   if (e.key === 'Escape') setIsEditingPath(false);
                 }}
@@ -1807,6 +1808,7 @@ export function IntegratedFileBrowser({ connectionId, host: _host, isConnected, 
                           value={newFileName}
                           onChange={(e) => setNewFileName(e.target.value)}
                           onKeyDown={(e) => {
+                            if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                             if (e.key === 'Enter') void handleRenameConfirm();
                             if (e.key === 'Escape') handleRenameCancel();
                           }}

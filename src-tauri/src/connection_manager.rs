@@ -3,13 +3,13 @@ use crate::ftp_client::FtpClient;
 use crate::os_detect::OsInfoCache;
 use crate::rdp_client::RdpClient;
 use crate::sftp_client::StandaloneSftpClient;
-use crate::ssh::{PtySession, SshClient, SshConfig};
+use crate::ssh::{PtyInput, PtySession, SshClient, SshConfig};
 use crate::vnc_client::VncClient;
 use anyhow::Result;
 use std::collections::HashMap;
 use std::sync::Arc;
-use tokio::sync::mpsc;
 use tokio::sync::RwLock;
+use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
 type DesktopClient = Arc<RwLock<Box<dyn DesktopProtocol>>>;
@@ -55,38 +55,65 @@ impl ConnectionManager {
 
     pub async fn create_connection(&self, connection_id: String, config: SshConfig) -> Result<()> {
         let mut client = SshClient::new();
-        let cancel_token = self.register_pending_connection(&connection_id).await;
+        let cancel_token = self
+            .register_pending_connection(&connection_id)
+            .await
+            .ok_or_else(|| {
+                anyhow::anyhow!(
+                    "A connection attempt for '{}' is already in progress",
+                    connection_id
+                )
+            })?;
 
         let connect_result = tokio::select! {
-            res = client.connect(&config) => res,
+            biased;
             _ = cancel_token.cancelled() => Err(anyhow::anyhow!("Connection cancelled by user")),
+            res = client.connect(&config) => res,
         };
 
-        self.clear_pending_connection(&connection_id).await;
+        // Final cancellation check and publication are serialized by the
+        // pending registry lock. A close racing a just-finished connect either
+        // cancels before publication or waits and then removes the published
+        // connection; it can never strand a session behind a closed tab.
+        let mut pending = self.pending_connections.write().await;
+        if cancel_token.is_cancelled() {
+            pending.remove(&connection_id);
+            return Err(anyhow::anyhow!("Connection cancelled by user"));
+        }
 
-        connect_result?;
-
-        let mut connections = self.connections.write().await;
-        connections.insert(connection_id, Arc::new(RwLock::new(client)));
-
-        Ok(())
+        match connect_result {
+            Ok(()) => {
+                let mut connections = self.connections.write().await;
+                connections.insert(connection_id.clone(), Arc::new(RwLock::new(client)));
+                pending.remove(&connection_id);
+                Ok(())
+            }
+            Err(error) => {
+                pending.remove(&connection_id);
+                Err(error)
+            }
+        }
     }
 
-    async fn register_pending_connection(&self, connection_id: &str) -> CancellationToken {
+    async fn register_pending_connection(&self, connection_id: &str) -> Option<CancellationToken> {
         let token = CancellationToken::new();
         let mut pending = self.pending_connections.write().await;
+        if pending.contains_key(connection_id) {
+            return None;
+        }
         pending.insert(connection_id.to_string(), token.clone());
-        token
+        Some(token)
     }
 
+    #[cfg(test)]
     async fn clear_pending_connection(&self, connection_id: &str) {
         let mut pending = self.pending_connections.write().await;
         pending.remove(connection_id);
     }
 
     pub async fn cancel_pending_connection(&self, connection_id: &str) -> bool {
-        let mut pending = self.pending_connections.write().await;
-        if let Some(token) = pending.remove(connection_id) {
+        let pending = self.pending_connections.read().await;
+        if let Some(token) = pending.get(connection_id) {
             token.cancel();
             true
         } else {
@@ -100,6 +127,10 @@ impl ConnectionManager {
     }
 
     pub async fn close_connection(&self, connection_id: &str) -> Result<()> {
+        // Closing a pending tab must cancel the in-flight dial as well as any
+        // already-published connection. Keeping this in the backend makes every
+        // frontend close path race-safe.
+        self.cancel_pending_connection(connection_id).await;
         self.abort_transfers(connection_id).await;
         // Tear down any interactive PTY first so reader tasks stop promptly.
         {
@@ -233,28 +264,66 @@ impl ConnectionManager {
         Ok(current_gen)
     }
 
-    /// Send data to PTY (user input).
-    /// Prefer non-blocking try_send; if the channel is full, await ordered send
-    /// so keystrokes/paste never race with later spawn tasks.
-    pub async fn write_to_pty(&self, connection_id: &str, data: Vec<u8>) -> Result<()> {
-        let input_tx = {
-            let pty_sessions = self.pty_sessions.read().await;
-            let pty = pty_sessions
-                .get(connection_id)
-                .ok_or_else(|| anyhow::anyhow!("PTY connection not found"))?;
-            pty.input_tx.clone()
-        };
-
-        match input_tx.try_send(data) {
-            Ok(_) => Ok(()),
-            Err(tokio::sync::mpsc::error::TrySendError::Full(data)) => input_tx
-                .send(data)
-                .await
-                .map_err(|_| anyhow::anyhow!("PTY channel closed")),
-            Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => {
-                Err(anyhow::anyhow!("PTY channel closed"))
-            }
+    /// Snapshot the session associated with the WebSocket's PTY generation.
+    /// A stale socket must not inject bytes/barriers into a replacement PTY.
+    async fn pty_for_input(
+        &self,
+        connection_id: &str,
+        expected_generation: Option<u64>,
+    ) -> Result<Arc<PtySession>> {
+        let sessions = self.pty_sessions.read().await;
+        let pty = sessions
+            .get(connection_id)
+            .cloned()
+            .ok_or_else(|| anyhow::anyhow!("PTY connection not found"))?;
+        if expected_generation.is_some_and(|generation| generation != pty.generation) {
+            anyhow::bail!("Stale PTY input generation");
         }
+        if pty.cancel.is_cancelled() {
+            anyhow::bail!("PTY connection closed");
+        }
+        Ok(pty)
+    }
+
+    /// Send ordinary/binary data in order. During a legacy large paste, wait
+    /// rather than silently drop it; cancellation unwinds a full-queue wait.
+    pub async fn write_to_pty(
+        &self,
+        connection_id: &str,
+        data: Vec<u8>,
+        expected_generation: Option<u64>,
+    ) -> Result<()> {
+        let pty = self
+            .pty_for_input(connection_id, expected_generation)
+            .await?;
+        match pty.input_tx.try_send(PtyInput::Data(data)) {
+            Ok(_) => Ok(()),
+            Err(mpsc::error::TrySendError::Full(data)) => tokio::select! {
+                biased;
+                _ = pty.cancel.cancelled() => Err(anyhow::anyhow!("PTY connection closed")),
+                result = pty.input_tx.send(data) => result.map_err(|_| anyhow::anyhow!("PTY channel closed")),
+            },
+            Err(mpsc::error::TrySendError::Closed(_)) => Err(anyhow::anyhow!("PTY channel closed")),
+        }
+    }
+
+    /// Admit a barrier without waiting for space in the input queue. The
+    /// uploader sends one small batch then waits for the corresponding ack.
+    /// A full queue is an explicit error, not a blocked WebSocket dispatcher.
+    pub async fn enqueue_pty_input_barrier(
+        &self,
+        connection_id: &str,
+        generation: u64,
+    ) -> Result<(oneshot::Receiver<Result<(), String>>, CancellationToken)> {
+        let pty = self.pty_for_input(connection_id, Some(generation)).await?;
+        let (ack, receiver) = oneshot::channel();
+        pty.input_tx
+            .try_send(PtyInput::Barrier(ack))
+            .map_err(|error| match error {
+                mpsc::error::TrySendError::Full(_) => anyhow::anyhow!("PTY input queue full"),
+                mpsc::error::TrySendError::Closed(_) => anyhow::anyhow!("PTY channel closed"),
+            })?;
+        Ok((receiver, pty.cancel.clone()))
     }
 
     /// Read data from PTY (output for display), event-driven with no idle polling.
@@ -296,20 +365,20 @@ impl ConnectionManager {
         connection_id: &str,
         expected_gen: Option<u64>,
     ) -> Result<()> {
+        let mut pty_sessions = self.pty_sessions.write().await;
         if let Some(gen) = expected_gen {
-            let generations = self.pty_generations.read().await;
-            let current_gen = generations.get(connection_id).copied().unwrap_or(0);
-            if current_gen != gen {
-                tracing::info!(
-                    "Ignoring stale Close for {} (gen {} != current {})",
-                    connection_id,
-                    gen,
-                    current_gen
-                );
-                return Ok(());
+            if let Some(session) = pty_sessions.get(connection_id) {
+                if session.generation != gen {
+                    tracing::info!(
+                        "Ignoring stale Close for {} (gen {} != current {})",
+                        connection_id,
+                        gen,
+                        session.generation
+                    );
+                    return Ok(());
+                }
             }
         }
-        let mut pty_sessions = self.pty_sessions.write().await;
         if let Some(session) = pty_sessions.remove(connection_id) {
             // Cancel the session so the WebSocket reader task stops immediately
             session.cancel.cancel();
@@ -318,9 +387,31 @@ impl ConnectionManager {
     }
 
     /// Get the cancellation token for a PTY session (used by WebSocket reader tasks)
-    pub async fn get_pty_cancel_token(&self, connection_id: &str) -> Option<CancellationToken> {
+    pub async fn get_pty_cancel_token(
+        &self,
+        connection_id: &str,
+        generation: u64,
+    ) -> Option<CancellationToken> {
         let sessions = self.pty_sessions.read().await;
-        sessions.get(connection_id).map(|s| s.cancel.clone())
+        sessions
+            .get(connection_id)
+            .filter(|s| s.generation == generation)
+            .map(|s| s.cancel.clone())
+    }
+
+    /// A generation-specific receive-window handle; no session-map lock is held
+    /// when the WebSocket acknowledges frontend consumption.
+    pub async fn get_pty_receive_window(
+        &self,
+        connection_id: &str,
+        generation: u64,
+    ) -> Option<russh::client::ReceiveWindowReleaser> {
+        self.pty_sessions
+            .read()
+            .await
+            .get(connection_id)
+            .filter(|s| s.generation == generation)
+            .and_then(|s| s.receive_window.clone())
     }
 
     /// Resize PTY terminal (send window-change to remote SSH channel).
@@ -529,9 +620,11 @@ mod tests {
     use super::*;
 
     fn fake_pty_session(resize_tx: mpsc::Sender<(u32, u32)>) -> PtySession {
-        let (input_tx, _input_rx) = mpsc::channel::<Vec<u8>>(1);
+        let (input_tx, _input_rx) = mpsc::channel::<PtyInput>(1);
         let (_output_tx, output_rx) = mpsc::channel::<Vec<u8>>(8);
         PtySession {
+            receive_window: None,
+            generation: 1,
             input_tx,
             output_rx: Arc::new(tokio::sync::Mutex::new(output_rx)),
             resize_tx,
@@ -549,10 +642,12 @@ mod tests {
     #[tokio::test]
     async fn test_read_from_pty_is_event_driven_and_honors_flush_deadline() {
         let mgr = ConnectionManager::new();
-        let (input_tx, _input_rx) = tokio::sync::mpsc::channel::<Vec<u8>>(1);
+        let (input_tx, _input_rx) = tokio::sync::mpsc::channel::<PtyInput>(1);
         let (output_tx, output_rx) = tokio::sync::mpsc::channel::<Vec<u8>>(8);
         let (resize_tx, _resize_rx) = tokio::sync::mpsc::channel::<(u32, u32)>(1);
         let session = PtySession {
+            receive_window: None,
+            generation: 1,
             input_tx,
             output_rx: Arc::new(tokio::sync::Mutex::new(output_rx)),
             resize_tx,
@@ -584,14 +679,19 @@ mod tests {
     #[tokio::test]
     async fn test_blocked_pty_sends_do_not_hold_session_map_lock() {
         let mgr = Arc::new(ConnectionManager::new());
-        let (input_tx, mut input_rx) = tokio::sync::mpsc::channel::<Vec<u8>>(1);
+        let (input_tx, mut input_rx) = tokio::sync::mpsc::channel::<PtyInput>(1);
         let (_output_tx, output_rx) = tokio::sync::mpsc::channel::<Vec<u8>>(1);
         let (resize_tx, mut resize_rx) = tokio::sync::mpsc::channel::<(u32, u32)>(1);
 
-        input_tx.send(b"occupied".to_vec()).await.unwrap();
+        input_tx
+            .send(PtyInput::Data(b"occupied".to_vec()))
+            .await
+            .unwrap();
         resize_tx.send((1, 1)).await.unwrap();
 
         let session = PtySession {
+            receive_window: None,
+            generation: 1,
             input_tx,
             output_rx: Arc::new(tokio::sync::Mutex::new(output_rx)),
             resize_tx,
@@ -605,7 +705,7 @@ mod tests {
         let write_mgr = mgr.clone();
         let write_task = tokio::spawn(async move {
             write_mgr
-                .write_to_pty("blocked-sends", b"next".to_vec())
+                .write_to_pty("blocked-sends", b"next".to_vec(), None)
                 .await
         });
         let resize_mgr = mgr.clone();
@@ -623,12 +723,67 @@ mod tests {
             "blocked PTY input/resize sends must not hold the pty_sessions map lock"
         );
 
-        assert_eq!(input_rx.recv().await.unwrap(), b"occupied".to_vec());
+        assert!(
+            matches!(input_rx.recv().await.unwrap(), PtyInput::Data(data) if data == b"occupied")
+        );
         assert_eq!(resize_rx.recv().await.unwrap(), (1, 1));
-        assert!(write_task.await.unwrap().is_ok());
+        assert!(
+            write_task.await.unwrap().is_err(),
+            "close cancels blocked input"
+        );
         assert!(resize_task.await.unwrap().is_ok());
-        assert_eq!(input_rx.recv().await.unwrap(), b"next".to_vec());
+        assert!(
+            input_rx.recv().await.is_none(),
+            "cancelled data must not be delivered"
+        );
         assert_eq!(resize_rx.recv().await.unwrap(), (80, 24));
+    }
+
+    #[tokio::test]
+    async fn input_barrier_preserves_order_and_rejects_stale_generations() {
+        let mgr = ConnectionManager::new();
+        let (input_tx, mut input_rx) = mpsc::channel::<PtyInput>(2);
+        let (_output_tx, output_rx) = mpsc::channel::<Vec<u8>>(1);
+        let (resize_tx, _resize_rx) = mpsc::channel::<(u32, u32)>(1);
+        let session = Arc::new(PtySession {
+            receive_window: None,
+            generation: 9,
+            input_tx,
+            output_rx: Arc::new(tokio::sync::Mutex::new(output_rx)),
+            resize_tx,
+            cancel: CancellationToken::new(),
+        });
+        mgr.pty_sessions
+            .write()
+            .await
+            .insert("upload".into(), session.clone());
+
+        assert!(mgr.write_to_pty("upload", vec![5], Some(8)).await.is_err());
+        assert!(mgr.enqueue_pty_input_barrier("upload", 8).await.is_err());
+        mgr.close_pty_connection("upload", Some(8)).await.unwrap();
+        assert!(!session.cancel.is_cancelled());
+        mgr.write_to_pty("upload", vec![1, 2, 3], Some(9))
+            .await
+            .unwrap();
+        let (ack, token) = mgr.enqueue_pty_input_barrier("upload", 9).await.unwrap();
+        // Barrier admission must never wait for a full queue.
+        let result = tokio::time::timeout(
+            std::time::Duration::from_millis(20),
+            mgr.enqueue_pty_input_barrier("upload", 9),
+        )
+        .await
+        .unwrap();
+        assert!(result.is_err());
+        assert!(
+            matches!(input_rx.recv().await.unwrap(), PtyInput::Data(data) if data == vec![1,2,3])
+        );
+        let Some(PtyInput::Barrier(done)) = input_rx.recv().await else {
+            panic!("missing barrier");
+        };
+        done.send(Ok(())).unwrap();
+        assert_eq!(ack.await.unwrap(), Ok(()));
+        mgr.close_pty_connection("upload", Some(9)).await.unwrap();
+        assert!(token.is_cancelled());
     }
 
     #[tokio::test]
@@ -674,6 +829,23 @@ mod tests {
         let elapsed = start.elapsed();
         assert!(elapsed >= std::time::Duration::from_millis(1000));
         assert!(elapsed < std::time::Duration::from_secs(5));
+    }
+
+    #[tokio::test]
+    async fn concurrent_connect_registrations_for_one_id_are_refused() {
+        let mgr = ConnectionManager::new();
+
+        assert!(mgr.register_pending_connection("conn-1").await.is_some());
+        assert!(mgr.register_pending_connection("conn-1").await.is_none());
+
+        // Cancellation marks the current attempt but deliberately keeps its
+        // registry slot until that attempt finishes, so an old cleanup cannot
+        // delete a newer retry's token.
+        assert!(mgr.cancel_pending_connection("conn-1").await);
+        assert!(mgr.register_pending_connection("conn-1").await.is_none());
+
+        mgr.clear_pending_connection("conn-1").await;
+        assert!(mgr.register_pending_connection("conn-1").await.is_some());
     }
 
     #[tokio::test]

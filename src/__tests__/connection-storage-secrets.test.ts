@@ -26,7 +26,10 @@ describe('connection secret persistence', () => {
   });
 
   it('does not persist any secret field when Save Passwords is disabled', () => {
-    localStorage.setItem(SETTINGS_KEY, JSON.stringify({ savePasswords: false }));
+    localStorage.setItem(
+      SETTINGS_KEY,
+      JSON.stringify({ savePasswords: false, savePasswordsExplicit: true }),
+    );
     const saved = saveConnection('no-secrets');
 
     expect(saved.password).toBeUndefined();
@@ -47,7 +50,10 @@ describe('connection secret persistence', () => {
     localStorage.setItem(SETTINGS_KEY, JSON.stringify({ savePasswords: true }));
     saveConnection('existing-secrets');
 
-    localStorage.setItem(SETTINGS_KEY, JSON.stringify({ savePasswords: false }));
+    localStorage.setItem(
+      SETTINGS_KEY,
+      JSON.stringify({ savePasswords: false, savePasswordsExplicit: true }),
+    );
     ConnectionStorageManager.stripStoredSecrets();
 
     const stored = ConnectionStorageManager.getConnection('existing-secrets');

@@ -1,6 +1,6 @@
 import React, { createContext, useContext, useReducer, useEffect, useRef, useMemo } from 'react';
 import type { TerminalGroupState, TerminalGroupAction, TerminalGroup, TerminalTab } from './terminal-group-types';
-import { terminalGroupReducer, createDefaultState } from './terminal-group-reducer';
+import { terminalGroupReducer, createDefaultState, getGroupPanelTab } from './terminal-group-reducer';
 import { saveState, loadState, migrateFromLegacy } from './terminal-group-serializer';
 
 interface TerminalGroupContextType {
@@ -84,14 +84,15 @@ export function TerminalGroupProvider({ children }: { children: React.ReactNode 
   const contextValue = useMemo(() => {
     const activeGroup = state.groups[state.activeGroupId] ?? null;
     const activeTab = activeGroup?.tabs.find((t) => t.id === activeGroup.activeTabId) ?? null;
-    const activeConnection = activeTab
+    const connectionTab = getGroupPanelTab(state, activeGroup);
+    const activeConnection = connectionTab
       ? {
-          connectionId: activeTab.id,
-          name: activeTab.name,
-          protocol: activeTab.protocol ?? '',
-          host: activeTab.host,
-          username: activeTab.username,
-          status: activeTab.connectionStatus,
+          connectionId: connectionTab.id,
+          name: connectionTab.name,
+          protocol: connectionTab.protocol ?? '',
+          host: connectionTab.host,
+          username: connectionTab.username,
+          status: connectionTab.connectionStatus,
         }
       : null;
 

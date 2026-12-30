@@ -73,22 +73,9 @@ interface LogMonitorProps {
   externalLogPath?: string;
   /** Increment to re-trigger loading the same externalLogPath */
   externalLogPathKey?: number;
-  /**
-   * Whether this panel's tab is the visible one. The panel stays mounted so its
-   * filters and scroll position survive a tab switch, but while it is hidden it
-   * must not run background work: switching the active connection used to
-   * re-run log discovery for a panel nobody was looking at, which raised a
-   * "no sources" toast for a tab the user had already left.
-   */
+  /** Visible sidebar tab; hidden panels retain state but stop remote work. */
   active?: boolean;
-  /**
-   * The owning session's status, used only as a retry signal: it re-triggers
-   * discovery when a connection comes up, since the tab can read `connected`
-   * before the backend has registered a session for it. Discovery is
-   * deliberately NOT gated on it — a status of `disconnected` can still have a
-   * live SSH session (the PTY dropped), and refusing to probe would strand the
-   * panel. Defaults to `'connected'` for callers that do not track status.
-   */
+  /** Retry signal for discovery while a connection is finishing setup. */
   connectionStatus?: 'connected' | 'connecting' | 'disconnected' | 'pending';
 }
 
@@ -164,8 +151,6 @@ const LEVEL_LABELS: Record<LogLevel, string> = {
 };
 
 const LINE_COUNT_OPTIONS = [50, 100, 200, 500, 1000];
-
-/** Not-ready discovery retries: enough to outlast a slow SSH handshake. */
 const MAX_DISCOVERY_ATTEMPTS = 4;
 const RETRY_BASE_MS = 1500;
 const REFRESH_INTERVALS = [
@@ -263,7 +248,13 @@ const SOURCE_TYPE_LABELS: Record<string, { icon: React.ReactNode; label: string 
 
 // ── Component ──
 
-export function LogMonitor({ connectionId, externalLogPath, externalLogPathKey, active = true, connectionStatus = 'connected' }: LogMonitorProps) {
+export function LogMonitor({
+  connectionId,
+  externalLogPath,
+  externalLogPathKey,
+  active = true,
+  connectionStatus = 'connected',
+}: LogMonitorProps) {
   const { t } = useTranslation();
   // Source state
   const [sources, setSources] = useState<LogSource[]>([]);
@@ -290,31 +281,15 @@ export function LogMonitor({ connectionId, externalLogPath, externalLogPathKey, 
   const [scrollLocked, setScrollLocked] = useState(true);
   const scrollRef = useRef<HTMLDivElement>(null);
   const lastScrollTop = useRef(0);
-  // The connection whose state the panel currently holds. Async answers that
-  // outlive it — an in-flight read or discovery while the user switched hosts —
-  // must be dropped, so loadLog and discoverSources compare against this ref.
   const currentConnectionRef = useRef(connectionId);
-  // The connection this panel has already finished discovering for. Kept in a
-  // ref so re-running the effect does not re-toast for a connection already
-  // shown, and so that a discovery deferred while hidden still happens when the
-  // tab is opened.
+  const externalSourceForRef = useRef(new Map<string, LogSource>());
+  const selectionBelongsToHost = currentConnectionRef.current === connectionId;
   const discoveredForRef = useRef<string | null>(null);
-  // Not-ready retries: how many have been spent on the current connection, and
-  // a nonce to re-trigger the discovery effect from a timer.
   const attemptRef = useRef(0);
   const [retryNonce, setRetryNonce] = useState(0);
-  // File-browser sources stay per-connection: A → B → A brings back the file
-  // the user opened from A's browser without leaking it into B's list.
-  const externalSourceForRef = useRef<Map<string, LogSource>>(new Map());
 
   // ── Source discovery ──
 
-  /**
-   * Run log-source discovery. Resolves to true only when a discovery actually
-   * completed — a session that is not ready yet must stay retryable, otherwise
-   * opening the tab later would show an empty list with nothing to trigger a
-   * retry.
-   */
   const discoverSources = useCallback(async (): Promise<boolean> => {
     if (!connectionId) return false;
     setIsDiscovering(true);
@@ -322,24 +297,13 @@ export function LogMonitor({ connectionId, externalLogPath, externalLogPathKey, 
       const result = await invoke<LogSourcesResponse>("discover_log_sources", {
         connectionId,
       });
-
-      // The user switched connections while this discovery was in flight; its
-      // answer describes a connection the panel no longer shows — same guard
-      // as in loadLog. `true` (completed) so a stale probe never schedules a
-      // retry; the effect's `cancelled` flag keeps the stale caller from
-      // marking `discoveredForRef`.
       if (currentConnectionRef.current !== connectionId) return true;
 
       if (result.success) {
-        // Keep custom sources already in state — a file-browser entry restored
-        // by the connection switch, or one added before discovery finished.
-        // The discovered list only knows discovered sources.
-        setSources((prev) => {
-          const customs = prev.filter(
-            (s) => s.category === "custom" && !result.sources.some((r) => r.id === s.id)
-          );
-          return customs.length > 0 ? [...result.sources, ...customs] : result.sources;
-        });
+        setSources((prev) => [
+          ...result.sources,
+          ...prev.filter((s) => s.category === "custom" && !result.sources.some((r) => r.id === s.id)),
+        ]);
         if (result.sources.length === 0) {
           toast.info(t('logMonitor.noSourcesDiscovered'));
         }
@@ -374,10 +338,8 @@ export function LogMonitor({ connectionId, externalLogPath, externalLogPathKey, 
     }
   }, [connectionId]);
 
-  // Discover when the panel is looked at — on first activation, and again for
-  // each new connection the user switches to *while watching*. A connection
-  // switch with the tab hidden does no work, so switching sessions never pops a
-  // "no sources" toast at a panel the user already left.
+  // Discover only while visible. If the backend session is not ready yet,
+  // retry with a short bounded backoff rather than leaving the panel empty.
   useEffect(() => {
     if (!connectionId || !active) return;
     if (discoveredForRef.current === connectionId) return;
@@ -393,11 +355,6 @@ export function LogMonitor({ connectionId, externalLogPath, externalLogPathKey, 
         attemptRef.current = 0;
         return;
       }
-      // No backend session for this connection yet. `connectionStatus` in the
-      // dependency list is the normal signal — it flips when the session comes
-      // up — but it can flip before the backend has actually registered, so a
-      // status-only retry would leave the panel permanently empty. Back off and
-      // try again a few times regardless.
       if (attemptRef.current >= MAX_DISCOVERY_ATTEMPTS) return;
       attemptRef.current += 1;
       timer = setTimeout(
@@ -412,38 +369,18 @@ export function LogMonitor({ connectionId, externalLogPath, externalLogPathKey, 
     };
   }, [connectionId, active, connectionStatus, retryNonce, discoverSources]);
 
-  // The loaded lines and the selected source belong to one specific connection.
-  // Without this, switching hosts kept showing the previous connection's log
-  // content (and its source in the dropdown) until discovery caught up — the
-  // source list refreshed but the text below it did not.
-  //
-  // Only per-connection state is dropped. Filters, line count, the custom-path
-  // box and the live-tail toggle are the user's own settings and survive the
-  // switch, which is the reason this panel stays mounted at all.
+  // Sources and loaded lines belong to the active connection. Reset them on a
+  // host switch, but keep the user's filters and refresh preferences.
   useEffect(() => {
     if (currentConnectionRef.current === connectionId) return;
     currentConnectionRef.current = connectionId;
-    // The sources this connection had are being thrown away, so the
-    // "already discovered" mark has to go with them. Leaving it set strands
-    // the panel: A → B → A would come back marked as discovered with an empty
-    // list and no toast to explain it.
     discoveredForRef.current = null;
     attemptRef.current = 0;
     setRetryNonce(0);
-    setSources([]);
-    setSelectedSourceId("");
+    const remembered = connectionId ? externalSourceForRef.current.get(connectionId) : undefined;
+    setSources(remembered ? [remembered] : []);
+    setSelectedSourceId(remembered?.id ?? "");
     setRawLines([]);
-    // A file the user opened from this connection's file browser comes back
-    // with the connection — it is user state, like the filters above.
-    const remembered = connectionId
-      ? externalSourceForRef.current.get(connectionId)
-      : undefined;
-    if (remembered) {
-      setSources((prev) =>
-        prev.some((s) => s.id === remembered.id) ? prev : [...prev, remembered]
-      );
-      setSelectedSourceId(remembered.id);
-    }
   }, [connectionId]);
 
   // ── Find selected source ──
@@ -456,7 +393,7 @@ export function LogMonitor({ connectionId, externalLogPath, externalLogPathKey, 
 
   const loadLog = useCallback(
     async (isAutoRefresh = false) => {
-      if (!connectionId || !selectedSourceId) return;
+      if (!connectionId || !selectedSourceId || !selectionBelongsToHost) return;
 
       // Determine source type and path
       let sourceType = "file";
@@ -472,9 +409,8 @@ export function LogMonitor({ connectionId, externalLogPath, externalLogPathKey, 
 
       if (!isAutoRefresh) setIsLoading(true);
 
-      const requestedFor = connectionId;
-
       try {
+        const requestedFor = connectionId;
         const result = await invoke<{
           success: boolean;
           output?: string;
@@ -486,8 +422,6 @@ export function LogMonitor({ connectionId, externalLogPath, externalLogPathKey, 
           lines: lineCount,
         });
 
-        // The user switched hosts while this read was in flight; its answer
-        // describes a connection the panel is no longer showing.
         if (currentConnectionRef.current !== requestedFor) return;
 
         if (result.success && result.output) {
@@ -524,19 +458,18 @@ export function LogMonitor({ connectionId, externalLogPath, externalLogPathKey, 
         if (!isAutoRefresh) setIsLoading(false);
       }
     },
-    [connectionId, selectedSourceId, selectedSource, lineCount, scrollLocked]
+    [connectionId, selectedSourceId, selectedSource, lineCount, scrollLocked, selectionBelongsToHost]
   );
 
   // Load when source changes
   useEffect(() => {
-    if (selectedSourceId) {
+    if (active && selectionBelongsToHost && selectedSourceId) {
       setRawLines([]);
       loadLog();
     }
-  }, [selectedSourceId]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [connectionId, active, selectionBelongsToHost, selectedSourceId]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Auto-refresh timer. Suspended while hidden so a live tail does not keep
-  // reading the remote file for a panel the user cannot see.
+  // Auto-refresh timer. Hidden panels perform no remote reads.
   useEffect(() => {
     if (!autoRefresh || !selectedSourceId || !active) return;
     const interval = setInterval(
@@ -555,37 +488,12 @@ export function LogMonitor({ connectionId, externalLogPath, externalLogPathKey, 
     const id = `custom:${path}`;
     const name = path.split("/").pop() ?? path;
 
-    // Add to sources if not already present
-    setSources((prev) => {
-      if (prev.some((s) => s.id === id)) return prev;
-      return [
-        ...prev,
-        {
-          id,
-          name,
-          source_type: "file" as const,
-          path,
-          category: "custom",
-          size_human: undefined,
-        },
-      ];
-    });
-
-    // Remember the owning connection so leaving and coming back restores it.
-    if (connectionId) {
-      externalSourceForRef.current.set(connectionId, {
-        id,
-        name,
-        source_type: "file",
-        path,
-        category: "custom",
-        size_human: undefined,
-      });
-    }
+    const source: LogSource = { id, name, source_type: "file", path, category: "custom" };
+    if (currentConnectionRef.current) externalSourceForRef.current.set(currentConnectionRef.current, source);
+    setSources((prev) => prev.some((s) => s.id === id) ? prev : [...prev, source]);
 
     // Select and load it
     setSelectedSourceId(id);
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- connectionId is deliberately not a dep: re-running on a switch would re-add the previous connection's file to the new one's list
   }, [externalLogPath, externalLogPathKey]);
 
   // ── Parse and filter lines ──
@@ -948,7 +856,10 @@ export function LogMonitor({ connectionId, externalLogPath, externalLogPathKey, 
               placeholder={t('logMonitor.customPathPlaceholder')}
               value={customPath}
               onChange={(e) => setCustomPath(e.target.value)}
-              onKeyDown={(e) => e.key === "Enter" && handleAddCustomPath()}
+              onKeyDown={(e) => {
+                if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                if (e.key === "Enter") handleAddCustomPath();
+              }}
               className="h-7 text-xs flex-1"
               autoFocus
             />

@@ -599,18 +599,11 @@ fn ensure_safe_remote_path(path: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Escape a path for use inside a POSIX single-quoted shell argument.
-/// Single quotes cannot appear inside a single-quoted string, so we end the
-/// quote, emit the escaped quote, and reopen the quote: `'` → `'\''`.
-fn shell_escape_single_quoted(value: &str) -> String {
-    value.replace('\'', "'\\''")
-}
-
-fn parse_positive_pid(pid: &str) -> Result<u32, String> {
+fn parse_positive_pid(pid: &str) -> Result<i32, String> {
     let parsed = pid
-        .parse::<u32>()
+        .parse::<i32>()
         .map_err(|_| format!("Invalid process id: {pid:?}"))?;
-    if parsed == 0 {
+    if parsed <= 0 {
         return Err("Process id must be greater than zero".to_string());
     }
     Ok(parsed)
@@ -627,6 +620,68 @@ fn parse_signal_number(signal: Option<&str>) -> Result<u8, String> {
     Ok(parsed)
 }
 
+fn exact_remote_path_command(operation: &str, path: &str) -> String {
+    crate::ssh::remote_shell::sh_with_args(&format!(r#"{operation} -- "$1""#), &[path])
+}
+
+fn exact_remote_file_command(operation: &str, source_path: &str, dest_path: &str) -> String {
+    crate::ssh::remote_shell::sh_with_args(
+        &format!(
+            r#"if [ -d "$2" ]; then printf "Destination is an existing directory: %s\\n" "$2" >&2; exit 1; fi; exec {operation} -- "$1" "$2""#
+        ),
+        &[source_path, dest_path],
+    )
+}
+
+fn remote_file_size_command(path: &str) -> String {
+    crate::ssh::remote_shell::sh_with_args(
+        r#"stat -c %s -- "$1" 2>/dev/null || stat -f %z -- "$1""#,
+        &[path],
+    )
+}
+
+fn remote_base64_command(path: &str) -> String {
+    crate::ssh::remote_shell::sh_with_args(
+        r#"base64 -w0 -- "$1" 2>/dev/null || base64 -- "$1" | tr -d "\\n""#,
+        &[path],
+    )
+}
+
+fn log_sizes_command(paths: &[&str]) -> String {
+    crate::ssh::remote_shell::sh_with_args(r#"du -h -- "$@" 2>/dev/null"#, paths)
+}
+
+fn read_log_command(source_type: &str, path: &str, lines: u32) -> String {
+    let script = match source_type {
+        "journal" => format!(r#"journalctl -u "$1" -n {lines} --no-pager 2>/dev/null"#),
+        "docker" => format!(r#"docker logs --tail {lines} "$1" 2>&1"#),
+        _ => format!(r#"tail -n {lines} -- "$1" 2>/dev/null"#),
+    };
+    crate::ssh::remote_shell::sh_with_args(&script, &[path])
+}
+
+fn search_log_command(
+    source_type: &str,
+    path: &str,
+    pattern: &str,
+    is_regex: bool,
+    limit: u32,
+) -> String {
+    let grep = if is_regex {
+        "grep -nE -i"
+    } else {
+        "grep -nF -i"
+    };
+    let script = match source_type {
+        "journal" => format!(
+            r#"journalctl -u "$1" --no-pager 2>/dev/null | {grep} -- "$2" | tail -n {limit}"#
+        ),
+        "docker" => format!(r#"docker logs "$1" 2>&1 | {grep} -- "$2" | tail -n {limit}"#),
+        _ => format!(r#"{grep} -- "$2" "$1" 2>/dev/null | tail -n {limit}"#),
+    };
+    crate::ssh::remote_shell::sh_with_args(&script, &[path, pattern])
+}
+
 #[tauri::command]
 pub async fn create_directory(
     connection_id: String,
@@ -640,7 +695,7 @@ pub async fn create_directory(
         .ok_or("Connection not found")?;
 
     let client = connection.read().await;
-    let command = format!("mkdir -p '{}'", shell_escape_single_quoted(&path));
+    let command = exact_remote_path_command("mkdir -p", &path);
 
     match client.execute_command(&command).await {
         Ok(_) => Ok(true),
@@ -663,9 +718,9 @@ pub async fn delete_file(
 
     let client = connection.read().await;
     let command = if is_directory {
-        format!("rm -rf '{}'", shell_escape_single_quoted(&path))
+        exact_remote_path_command("rm -rf", &path)
     } else {
-        format!("rm -f '{}'", shell_escape_single_quoted(&path))
+        exact_remote_path_command("rm -f", &path)
     };
 
     match client.execute_command(&command).await {
@@ -689,11 +744,7 @@ pub async fn rename_file(
         .ok_or("Connection not found")?;
 
     let client = connection.read().await;
-    let command = format!(
-        "mv '{}' '{}'",
-        shell_escape_single_quoted(&old_path),
-        shell_escape_single_quoted(&new_path)
-    );
+    let command = exact_remote_file_command("mv", &old_path, &new_path);
 
     match client.execute_command(&command).await {
         Ok(_) => Ok(true),
@@ -737,7 +788,7 @@ pub async fn read_file_content(
         .ok_or("Connection not found")?;
 
     let client = connection.read().await;
-    let command = format!("cat '{}'", shell_escape_single_quoted(&path));
+    let command = exact_remote_path_command("cat", &path);
 
     match client.execute_command(&command).await {
         Ok(output) => Ok(output),
@@ -769,11 +820,7 @@ pub async fn read_remote_file_base64(
     let client = connection.read().await;
 
     // Refuse very large files to avoid memory / performance issues
-    let escaped_path = shell_escape_single_quoted(&path);
-    let size_cmd = format!(
-        "stat -c '%s' '{}' 2>/dev/null || stat -f '%z' '{}'",
-        escaped_path, escaped_path
-    );
+    let size_cmd = remote_file_size_command(&path);
     let size_str = client
         .execute_command(&size_cmd)
         .await
@@ -791,10 +838,7 @@ pub async fn read_remote_file_base64(
     // Read raw bytes via `cat` then base64-encode on the remote side.
     // `base64 -w0` (GNU) disables line wrapping; on macOS `base64` wraps by default,
     // so we pipe through `tr -d '\n'` as a portable fallback.
-    let b64_cmd = format!(
-        "base64 -w0 '{}' 2>/dev/null || base64 '{}' | tr -d '\\n'",
-        escaped_path, escaped_path
-    );
+    let b64_cmd = remote_base64_command(&path);
     let b64_data = client
         .execute_command(&b64_cmd)
         .await
@@ -837,11 +881,7 @@ pub async fn copy_file(
         .ok_or("Connection not found")?;
 
     let client = connection.read().await;
-    let command = format!(
-        "cp -r '{}' '{}'",
-        shell_escape_single_quoted(&source_path),
-        shell_escape_single_quoted(&dest_path)
-    );
+    let command = exact_remote_file_command("cp -R", &source_path, &dest_path);
 
     match client.execute_command(&command).await {
         Ok(_) => Ok(true),
@@ -932,9 +972,6 @@ pub async fn kill_process(
 
     let client = connection.read().await;
 
-    // Keep the shell command numeric-only at this boundary. The UI currently
-    // sends SIGTERM (15), but accepting the portable POSIX/Linux numeric range
-    // preserves existing callers without allowing shell syntax through.
     let pid = parse_positive_pid(&pid)?;
     let sig = parse_signal_number(signal.as_deref())?;
     let command = format!("kill -{} {}", sig, pid);
@@ -983,11 +1020,7 @@ pub async fn tail_log(
     let client = connection.read().await;
 
     let line_count = lines.unwrap_or(50);
-    let command = format!(
-        "tail -n {} '{}'",
-        line_count,
-        shell_escape_single_quoted(&log_path)
-    );
+    let command = read_log_command("file", &log_path, line_count);
 
     match client.execute_command(&command).await {
         Ok(output) => Ok(CommandResponse {
@@ -1072,6 +1105,54 @@ fn categorize_log_file(name: &str) -> String {
     }
 }
 
+// BSD and GNU find both support -exec; test -r checks access as the SSH user.
+const LOG_DISCOVERY_COMMAND: &str = concat!(
+    "find /var/log -maxdepth 3 -type f \\( ",
+    "-name '*.log' -o -name '*.log.*' -o ",
+    "-name 'syslog' -o -name 'syslog.*' -o ",
+    "-name 'messages' -o -name 'messages.*' -o ",
+    "-name 'auth.log' -o -name 'auth.log.*' -o ",
+    "-name 'secure' -o -name 'secure.*' -o ",
+    "-name 'kern.log' -o -name 'daemon.log' -o ",
+    "-name 'dmesg' -o -name 'mail.log' -o ",
+    "-name 'cron' -o -name 'cron.log' -o ",
+    "-name 'boot.log' -o -name 'dpkg.log' -o ",
+    "-name 'yum.log' -o -name 'alternatives.log' ",
+    "\\) -exec test -r {} \\; -print 2>/dev/null | head -80"
+);
+
+#[cfg(all(test, unix))]
+mod log_discovery_command_tests {
+    use super::LOG_DISCOVERY_COMMAND;
+    use std::{fs, os::unix::fs::PermissionsExt, process::Command};
+
+    #[test]
+    fn discovers_only_matching_files_readable_by_the_current_user() {
+        let dir = tempfile::tempdir().unwrap();
+        let private = dir.path().join("private.log");
+        fs::write(&private, "").unwrap();
+        fs::set_permissions(&private, fs::Permissions::from_mode(0o000)).unwrap();
+        fs::write(dir.path().join("with spaces.log"), "").unwrap();
+        fs::write(dir.path().join("other.txt"), "").unwrap();
+
+        let output = Command::new("sh")
+            .args(["-c", &LOG_DISCOVERY_COMMAND.replacen("/var/log", ".", 1)])
+            .current_dir(dir.path())
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        let paths: Vec<_> = stdout.lines().collect();
+        assert!(paths.contains(&"./with spaces.log"));
+        assert!(!paths.contains(&"./other.txt"));
+        // A privileged account can legitimately read a mode-000 file.
+        assert_eq!(
+            paths.contains(&"./private.log"),
+            fs::File::open(private).is_ok()
+        );
+    }
+}
+
 #[tauri::command]
 pub async fn discover_log_sources(
     connection_id: String,
@@ -1085,23 +1166,7 @@ pub async fn discover_log_sources(
 
     let mut sources: Vec<LogSource> = Vec::new();
 
-    // 1. Discover log files in /var/log (broad search)
-    let file_cmd = concat!(
-        "find /var/log -maxdepth 3 -type f \\( ",
-        "-name '*.log' -o -name '*.log.*' -o ",
-        "-name 'syslog' -o -name 'syslog.*' -o ",
-        "-name 'messages' -o -name 'messages.*' -o ",
-        "-name 'auth.log' -o -name 'auth.log.*' -o ",
-        "-name 'secure' -o -name 'secure.*' -o ",
-        "-name 'kern.log' -o -name 'daemon.log' -o ",
-        "-name 'dmesg' -o -name 'mail.log' -o ",
-        "-name 'cron' -o -name 'cron.log' -o ",
-        "-name 'boot.log' -o -name 'dpkg.log' -o ",
-        "-name 'yum.log' -o -name 'alternatives.log' ",
-        "\\) -readable 2>/dev/null | head -80"
-    );
-
-    if let Ok(output) = client.execute_command(file_cmd).await {
+    if let Ok(output) = client.execute_command(LOG_DISCOVERY_COMMAND).await {
         for line in output.lines() {
             let path = line.trim().to_string();
             if path.is_empty() {
@@ -1122,14 +1187,14 @@ pub async fn discover_log_sources(
 
     // Get file sizes using du -h
     if !sources.is_empty() {
-        let file_paths: Vec<String> = sources
+        let file_paths: Vec<&str> = sources
             .iter()
             .filter(|s| s.source_type == "file")
-            .map(|s| format!("'{}'", shell_escape_single_quoted(&s.path)))
+            .map(|s| s.path.as_str())
             .collect();
 
         if !file_paths.is_empty() {
-            let size_cmd = format!("du -h {} 2>/dev/null", file_paths.join(" "));
+            let size_cmd = log_sizes_command(&file_paths);
             if let Ok(output) = client.execute_command(&size_cmd).await {
                 for line in output.lines() {
                     let parts: Vec<&str> = line.trim().split('\t').collect();
@@ -1225,23 +1290,7 @@ pub async fn read_log(
 
     let line_count = lines.unwrap_or(200);
 
-    let cmd = match source_type.as_str() {
-        "journal" => format!(
-            "journalctl -u '{}' -n {} --no-pager 2>/dev/null",
-            shell_escape_single_quoted(&path),
-            line_count
-        ),
-        "docker" => format!(
-            "docker logs --tail {} '{}' 2>&1",
-            line_count,
-            shell_escape_single_quoted(&path)
-        ),
-        _ => format!(
-            "tail -n {} '{}' 2>/dev/null",
-            line_count,
-            shell_escape_single_quoted(&path)
-        ),
-    };
+    let cmd = read_log_command(&source_type, &path, line_count);
 
     match client.execute_command(&cmd).await {
         Ok(output) => Ok(CommandResponse {
@@ -1274,28 +1323,13 @@ pub async fn search_log(
     let client = connection.read().await;
 
     let limit = max_results.unwrap_or(500);
-    let escaped_pattern = shell_escape_single_quoted(&pattern);
-    let escaped_path = shell_escape_single_quoted(&path);
-    let grep_flag = if is_regex.unwrap_or(false) {
-        "-nE"
-    } else {
-        "-nF"
-    };
-
-    let cmd = match source_type.as_str() {
-        "journal" => format!(
-            "journalctl -u '{}' --no-pager 2>/dev/null | grep {} -i '{}' | tail -n {}",
-            escaped_path, grep_flag, escaped_pattern, limit
-        ),
-        "docker" => format!(
-            "docker logs '{}' 2>&1 | grep {} -i '{}' | tail -n {}",
-            escaped_path, grep_flag, escaped_pattern, limit
-        ),
-        _ => format!(
-            "grep {} -i '{}' '{}' 2>/dev/null | tail -n {}",
-            grep_flag, escaped_pattern, escaped_path, limit
-        ),
-    };
+    let cmd = search_log_command(
+        &source_type,
+        &path,
+        &pattern,
+        is_regex.unwrap_or(false),
+        limit,
+    );
 
     match client.execute_command(&cmd).await {
         Ok(output) => Ok(CommandResponse {
@@ -3606,6 +3640,21 @@ mod local_fs_tests {
         dir
     }
 
+    #[test]
+    fn process_command_numbers_reject_shell_syntax() {
+        assert_eq!(parse_positive_pid("123").unwrap(), 123);
+        assert!(parse_positive_pid("0").is_err());
+        assert!(parse_positive_pid("-1").is_err());
+        assert!(parse_positive_pid("4294967295").is_err());
+        assert!(parse_positive_pid("123; reboot").is_err());
+
+        assert_eq!(parse_signal_number(None).unwrap(), 15);
+        assert_eq!(parse_signal_number(Some("9")).unwrap(), 9);
+        assert!(parse_signal_number(Some("15; reboot")).is_err());
+        assert!(parse_signal_number(Some("0")).is_err());
+        assert!(parse_signal_number(Some("65")).is_err());
+    }
+
     #[tokio::test]
     async fn test_list_local_files() {
         let dir = create_test_dir();
@@ -3760,27 +3809,6 @@ mod local_fs_tests {
             "nested/file.txt"
         )
         .is_err());
-    }
-
-    #[test]
-    fn shell_single_quote_escape_is_safe_for_posix_arguments() {
-        assert_eq!(
-            shell_escape_single_quoted("/var/log/app's log.txt"),
-            "/var/log/app'\\''s log.txt"
-        );
-    }
-
-    #[test]
-    fn process_command_numbers_reject_shell_syntax() {
-        assert_eq!(parse_positive_pid("123").unwrap(), 123);
-        assert!(parse_positive_pid("0").is_err());
-        assert!(parse_positive_pid("123; reboot").is_err());
-
-        assert_eq!(parse_signal_number(None).unwrap(), 15);
-        assert_eq!(parse_signal_number(Some("9")).unwrap(), 9);
-        assert!(parse_signal_number(Some("15; reboot")).is_err());
-        assert!(parse_signal_number(Some("0")).is_err());
-        assert!(parse_signal_number(Some("65")).is_err());
     }
 
     #[tokio::test]

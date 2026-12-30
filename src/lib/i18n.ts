@@ -74,7 +74,7 @@ function readPreference(): string {
  */
 const INITIAL_LANG = (() => {
   const pref = readPreference();
-  if (pref === AUTO) return resolveCode(navigator.language ?? 'en');
+  if (pref === AUTO) return resolveCode(globalThis.navigator?.language ?? 'en');
   return resolveCode(pref);
 })();
 
@@ -102,7 +102,7 @@ async function resolvePreference(pref: string): Promise<string> {
   } catch {
     // Tauri bridge unavailable (e.g. browser) — fall through to navigator.
   }
-  return resolveCode(navigator.language ?? 'en');
+  return resolveCode(globalThis.navigator?.language ?? 'en');
 }
 
 /** Apply a concrete language code to i18next without touching storage. */

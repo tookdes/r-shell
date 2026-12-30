@@ -278,6 +278,26 @@ mod shell_integration_tests {
         }
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn zsh_does_not_receive_interactive_bash_integration() {
+        // A zsh login must not be given an injected shell setup command:
+        // ZLE can visibly render it even with the tty's ECHO disabled.
+        let result = std::process::Command::new("zsh")
+            .args(["-f", "-c", crate::ssh::BASH_VERSION_PROBE])
+            .env_remove("BASH_VERSION")
+            .output();
+        let output = match result {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+            result => result.unwrap(),
+        };
+        assert!(output.status.success());
+        assert_eq!(
+            bash_version_from_probe(&String::from_utf8(output.stdout).unwrap()),
+            None
+        );
+    }
+
     #[test]
     fn uses_scalar_prompt_command_before_bash_5_1() {
         for version in [
@@ -341,7 +361,10 @@ mod shell_integration_tests {
     async fn send_and_expect_cwd(pty: &PtySession, command: &str, expected_path: &str) {
         let mut input = command.as_bytes().to_vec();
         input.push(b'\n');
-        pty.input_tx.send(input).await.expect("send shell command");
+        pty.input_tx
+            .send(crate::ssh::PtyInput::Data(input))
+            .await
+            .expect("send shell command");
 
         let output = read_until(pty, b"\x1b\\").await;
         assert!(
@@ -427,7 +450,7 @@ mod key_loading_tests {
     /// Generate a fresh Ed25519 key pair and return its PKCS#8 PEM encoding as a
     /// `String` with Unix (`\n`) line endings.
     fn generate_pem_lf() -> String {
-        let key = KeyPair::generate_ed25519().expect("Ed25519 generation must succeed");
+        let key = KeyPair::generate_ed25519();
         let mut buf = Vec::new();
         encode_pkcs8_pem(&key, &mut buf).expect("PEM encoding must succeed");
         String::from_utf8(buf).expect("PEM is valid UTF-8")
@@ -692,5 +715,103 @@ mod pty_loop_stats_tests {
         assert_eq!(stats.data_messages, 1);
         assert_eq!(stats.data_bytes, 128);
         assert!(!stats.suspicious_non_data_loop());
+    }
+}
+
+#[cfg(test)]
+mod auth_timeout_tests {
+    use super::super::{auth_timeout_for, MIN_AUTH_TIMEOUT_SECS};
+    use std::time::Duration;
+
+    #[test]
+    fn authentication_timeout_has_a_floor_and_respects_larger_settings() {
+        assert_eq!(
+            auth_timeout_for(3),
+            Duration::from_secs(MIN_AUTH_TIMEOUT_SECS)
+        );
+        assert_eq!(
+            auth_timeout_for(MIN_AUTH_TIMEOUT_SECS),
+            Duration::from_secs(MIN_AUTH_TIMEOUT_SECS)
+        );
+        assert_eq!(auth_timeout_for(45), Duration::from_secs(45));
+    }
+}
+
+#[cfg(test)]
+mod input_barrier_tests {
+    use crate::ssh::{run_pty_input_writer, PtyInput};
+    use std::time::Duration;
+    use tokio::io::AsyncReadExt;
+    use tokio::sync::{mpsc, oneshot};
+    use tokio_util::sync::CancellationToken;
+
+    #[tokio::test]
+    async fn ack_waits_for_ssh_writer_and_data_stays_ordered() {
+        let (writer, mut reader) = tokio::io::duplex(1);
+        let (tx, rx) = mpsc::channel(4);
+        let cancel = CancellationToken::new();
+        let task = tokio::spawn(run_pty_input_writer(writer, rx, cancel.clone()));
+        tx.send(PtyInput::Data(vec![1, 2, 3])).await.unwrap();
+        tx.send(PtyInput::Data(vec![4, 5])).await.unwrap();
+        let (done, mut ack) = oneshot::channel();
+        tx.send(PtyInput::Barrier(done)).await.unwrap();
+        assert!(tokio::time::timeout(Duration::from_millis(25), &mut ack)
+            .await
+            .is_err());
+        let mut buf = [0; 5];
+        reader.read_exact(&mut buf).await.unwrap();
+        assert_eq!(buf, [1, 2, 3, 4, 5]);
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(1), ack)
+                .await
+                .unwrap()
+                .unwrap(),
+            Ok(())
+        );
+        cancel.cancel();
+        task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn cancellation_interrupts_blocked_write_and_rejects_barrier() {
+        let (writer, _reader) = tokio::io::duplex(1);
+        let (tx, rx) = mpsc::channel(4);
+        let cancel = CancellationToken::new();
+        let task = tokio::spawn(run_pty_input_writer(writer, rx, cancel.clone()));
+        tx.send(PtyInput::Data(vec![1, 2, 3])).await.unwrap();
+        let (done, mut ack) = oneshot::channel();
+        tx.send(PtyInput::Barrier(done)).await.unwrap();
+        assert!(tokio::time::timeout(Duration::from_millis(25), &mut ack)
+            .await
+            .is_err());
+        cancel.cancel();
+        assert!(tokio::time::timeout(Duration::from_secs(1), ack)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap_err()
+            .contains("cancelled"));
+        tokio::time::timeout(Duration::from_secs(1), task)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn write_failure_rejects_pending_barriers() {
+        let (writer, reader) = tokio::io::duplex(1);
+        drop(reader);
+        let (tx, rx) = mpsc::channel(4);
+        tx.send(PtyInput::Data(vec![1, 2, 3])).await.unwrap();
+        let (done, ack) = oneshot::channel();
+        tx.send(PtyInput::Barrier(done)).await.unwrap();
+        let cancel = CancellationToken::new();
+        run_pty_input_writer(writer, rx, cancel.clone()).await;
+        assert!(ack
+            .await
+            .unwrap()
+            .unwrap_err()
+            .contains("input write failed"));
+        assert!(cancel.is_cancelled());
     }
 }
