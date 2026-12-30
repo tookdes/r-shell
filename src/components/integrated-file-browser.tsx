@@ -1519,6 +1519,7 @@ export function IntegratedFileBrowser({ connectionId, host: _host, isConnected, 
               <input
                 ref={pathInputRef}
                 autoFocus
+                aria-label={t('fileBrowser.a11y.directoryPath')}
                 className="h-full w-full bg-transparent font-mono text-[11px] outline-none"
                 autoComplete="off"
                 autoCorrect="off"
@@ -1590,6 +1591,7 @@ export function IntegratedFileBrowser({ connectionId, host: _host, isConnected, 
 
           <div className="w-32 min-w-[7rem] shrink-0 sm:w-40">
             <Input
+              aria-label={t('fileBrowser.searchFiles')}
               placeholder={t('fileBrowser.searchFiles')}
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
@@ -1809,6 +1811,7 @@ export function IntegratedFileBrowser({ connectionId, host: _host, isConnected, 
                       {getFileIcon(file)}
                       {renamingFile?.name === file.name ? (
                         <Input
+                          aria-label={t('fileBrowser.a11y.renameFile', { name: file.name })}
                           value={newFileName}
                           onChange={(e) => setNewFileName(e.target.value)}
                           onKeyDown={(e) => {
