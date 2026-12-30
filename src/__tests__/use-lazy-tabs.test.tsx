@@ -18,4 +18,10 @@ describe('useLazyTabs', () => {
     act(() => result.current.select('monitor'));
     expect(result.current.mounted.size).toBe(2);
   });
+  it('keeps the mounted set identity for an already-mounted tab', () => {
+    const { result } = renderHook(() => useLazyTabs('monitor'));
+    const mounted = result.current.mounted;
+    act(() => result.current.select('monitor'));
+    expect(result.current.mounted).toBe(mounted);
+  });
 });

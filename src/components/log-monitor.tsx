@@ -288,6 +288,8 @@ export function LogMonitor({
   const scrollRef = useRef<HTMLDivElement>(null);
   const lastScrollTop = useRef(0);
   const currentConnectionRef = useRef(connectionId);
+  const externalSourceForRef = useRef(new Map<string, LogSource>());
+  const selectionBelongsToHost = currentConnectionRef.current === connectionId;
   const discoveredForRef = useRef<string | null>(null);
   const attemptRef = useRef(0);
   const [retryNonce, setRetryNonce] = useState(0);
@@ -304,7 +306,10 @@ export function LogMonitor({
       if (currentConnectionRef.current !== connectionId) return true;
 
       if (result.success) {
-        setSources(result.sources);
+        setSources((prev) => [
+          ...result.sources,
+          ...prev.filter((s) => s.category === "custom" && !result.sources.some((r) => r.id === s.id)),
+        ]);
         if (result.sources.length === 0) {
           toast.info(t('logMonitor.noSourcesDiscovered'));
         }
@@ -378,8 +383,9 @@ export function LogMonitor({
     discoveredForRef.current = null;
     attemptRef.current = 0;
     setRetryNonce(0);
-    setSources([]);
-    setSelectedSourceId("");
+    const remembered = connectionId ? externalSourceForRef.current.get(connectionId) : undefined;
+    setSources(remembered ? [remembered] : []);
+    setSelectedSourceId(remembered?.id ?? "");
     setRawLines([]);
   }, [connectionId]);
 
@@ -393,7 +399,7 @@ export function LogMonitor({
 
   const loadLog = useCallback(
     async (isAutoRefresh = false) => {
-      if (!connectionId || !selectedSourceId) return;
+      if (!connectionId || !selectedSourceId || !selectionBelongsToHost) return;
 
       // Determine source type and path
       let sourceType = "file";
@@ -458,16 +464,16 @@ export function LogMonitor({
         if (!isAutoRefresh) setIsLoading(false);
       }
     },
-    [connectionId, selectedSourceId, selectedSource, lineCount, scrollLocked]
+    [connectionId, selectedSourceId, selectedSource, lineCount, scrollLocked, selectionBelongsToHost]
   );
 
   // Load when source changes
   useEffect(() => {
-    if (selectedSourceId) {
+    if (active && selectionBelongsToHost && selectedSourceId) {
       setRawLines([]);
       loadLog();
     }
-  }, [selectedSourceId]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [connectionId, active, selectionBelongsToHost, selectedSourceId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Auto-refresh timer. Hidden panels perform no remote reads.
   useEffect(() => {
@@ -488,21 +494,9 @@ export function LogMonitor({
     const id = `custom:${path}`;
     const name = path.split("/").pop() ?? path;
 
-    // Add to sources if not already present
-    setSources((prev) => {
-      if (prev.some((s) => s.id === id)) return prev;
-      return [
-        ...prev,
-        {
-          id,
-          name,
-          source_type: "file" as const,
-          path,
-          category: "custom",
-          size_human: undefined,
-        },
-      ];
-    });
+    const source: LogSource = { id, name, source_type: "file", path, category: "custom" };
+    if (currentConnectionRef.current) externalSourceForRef.current.set(currentConnectionRef.current, source);
+    setSources((prev) => prev.some((s) => s.id === id) ? prev : [...prev, source]);
 
     // Select and load it
     setSelectedSourceId(id);

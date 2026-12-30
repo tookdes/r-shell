@@ -658,6 +658,27 @@ fn ensure_safe_remote_path(path: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn parse_positive_pid(pid: &str) -> Result<i32, String> {
+    let parsed = pid
+        .parse::<i32>()
+        .map_err(|_| format!("Invalid process id: {pid:?}"))?;
+    if parsed <= 0 {
+        return Err("Process id must be greater than zero".to_string());
+    }
+    Ok(parsed)
+}
+
+fn parse_signal_number(signal: Option<&str>) -> Result<u8, String> {
+    let raw = signal.unwrap_or("15");
+    let parsed = raw
+        .parse::<u8>()
+        .map_err(|_| format!("Invalid signal number: {raw:?}"))?;
+    if !(1..=64).contains(&parsed) {
+        return Err(format!("Signal number out of range: {parsed}"));
+    }
+    Ok(parsed)
+}
+
 fn exact_remote_path_command(operation: &str, path: &str) -> String {
     crate::ssh::remote_shell::sh_with_args(&format!(r#"{operation} -- "$1""#), &[path])
 }
@@ -1010,8 +1031,8 @@ pub async fn kill_process(
 
     let client = connection.read().await;
 
-    // Default to SIGTERM (15), can also use SIGKILL (9)
-    let sig = signal.unwrap_or_else(|| "15".to_string());
+    let pid = parse_positive_pid(&pid)?;
+    let sig = parse_signal_number(signal.as_deref())?;
     let command = format!("kill -{} {}", sig, pid);
 
     match client.execute_command(&command).await {
@@ -1570,38 +1591,28 @@ pub async fn get_network_bandwidth(
 
     match client.execute_command(command).await {
         Ok(output) => {
-            let lines: Vec<&str> = output.lines().collect();
             let mut bandwidth = Vec::new();
 
-            // Split into before and after measurements
-            let mid = lines.len() / 2;
-            let before = &lines[0..mid];
-            let after = &lines[mid..];
-
-            for (before_line, after_line) in before.iter().zip(after.iter()) {
-                let before_parts: Vec<&str> = before_line.split(',').collect();
-                let after_parts: Vec<&str> = after_line.split(',').collect();
-
-                if before_parts.len() == 3
-                    && after_parts.len() == 3
-                    && before_parts[0] == after_parts[0]
-                {
-                    if let (Ok(rx1), Ok(tx1), Ok(rx2), Ok(tx2)) = (
-                        before_parts[1].parse::<f64>(),
-                        before_parts[2].parse::<f64>(),
-                        after_parts[1].parse::<f64>(),
-                        after_parts[2].parse::<f64>(),
-                    ) {
-                        // Calculate bytes per second
-                        let rx_bytes_per_sec = rx2 - rx1;
-                        let tx_bytes_per_sec = tx2 - tx1;
-
-                        bandwidth.push(NetworkBandwidth {
-                            interface: before_parts[0].to_string(),
-                            rx_bytes_per_sec,
-                            tx_bytes_per_sec,
-                        });
-                    }
+            // The command already diffs its two samples and emits a flat
+            // `interface,rx_per_sec,tx_per_sec` list, so there is nothing to
+            // pair up here. It used to emit both snapshots and match them by
+            // splitting the line count in half, which made this parser depend
+            // on the command emitting exactly two well-formed blocks in order.
+            for line in output.lines() {
+                let line = line.trim();
+                if line.is_empty() {
+                    continue;
+                }
+                let parts: Vec<&str> = line.split(',').collect();
+                if parts.len() != 3 {
+                    continue;
+                }
+                if let (Ok(rx), Ok(tx)) = (parts[1].parse::<f64>(), parts[2].parse::<f64>()) {
+                    bandwidth.push(NetworkBandwidth {
+                        interface: parts[0].to_string(),
+                        rx_bytes_per_sec: rx,
+                        tx_bytes_per_sec: tx,
+                    });
                 }
             }
 
@@ -3743,6 +3754,21 @@ mod local_fs_tests {
         fs::create_dir(dir.path().join("subdir")).unwrap();
         fs::write(dir.path().join("subdir").join("nested.txt"), "nested").unwrap();
         dir
+    }
+
+    #[test]
+    fn process_command_numbers_reject_shell_syntax() {
+        assert_eq!(parse_positive_pid("123").unwrap(), 123);
+        assert!(parse_positive_pid("0").is_err());
+        assert!(parse_positive_pid("-1").is_err());
+        assert!(parse_positive_pid("4294967295").is_err());
+        assert!(parse_positive_pid("123; reboot").is_err());
+
+        assert_eq!(parse_signal_number(None).unwrap(), 15);
+        assert_eq!(parse_signal_number(Some("9")).unwrap(), 9);
+        assert!(parse_signal_number(Some("15; reboot")).is_err());
+        assert!(parse_signal_number(Some("0")).is_err());
+        assert!(parse_signal_number(Some("65")).is_err());
     }
 
     #[tokio::test]

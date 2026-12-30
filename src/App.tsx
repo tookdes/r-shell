@@ -117,7 +117,7 @@ function AppContent() {
 
   // Right sidebar tab & log monitor integration
   const rightSidebar = useLazyTabs("monitor");
-  const [externalLogPath, setExternalLogPath] = useState<string | undefined>();
+  const [externalLog, setExternalLog] = useState<{ connectionId: string; path: string }>();
   const [externalLogPathKey, setExternalLogPathKey] = useState(0);
 
   // Restoration state
@@ -1327,7 +1327,8 @@ function AppContent() {
 
   // Handler: open a remote file in the Log Monitor panel
   const handleOpenInLogMonitor = useCallback((filePath: string) => {
-    setExternalLogPath(filePath);
+    if (!activeConnection) return;
+    setExternalLog({ connectionId: activeConnection.connectionId, path: filePath });
     setExternalLogPathKey((k) => k + 1);
     rightSidebar.select("logs");
     // Ensure right sidebar is visible
@@ -1335,7 +1336,7 @@ function AppContent() {
       toggleRightSidebar();
     }
     toast.success(t('app.openingInLogMonitor', { filename: filePath.split("/").pop() }));
-  }, [rightSidebar.select, layout.rightSidebarVisible, toggleRightSidebar, t]);
+  }, [activeConnection, rightSidebar.select, layout.rightSidebarVisible, toggleRightSidebar, t]);
 
   // Handler: open a remote file in a new Tauri window.
   // The window is centered on whichever monitor the parent window currently
@@ -2360,7 +2361,7 @@ function AppContent() {
                           <ErrorBoundary label={t('app.logMonitor')}>
                             <LogMonitor
                               connectionId={activeConnection.connectionId}
-                              externalLogPath={externalLogPath}
+                              externalLogPath={externalLog?.connectionId === activeConnection.connectionId ? externalLog.path : undefined}
                               externalLogPathKey={externalLogPathKey}
                               active={rightSidebar.active === 'logs'}
                               connectionStatus={activeConnection.status}
