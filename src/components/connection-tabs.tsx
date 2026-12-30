@@ -1,7 +1,7 @@
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import { X, Plus, XCircle, ArrowRight, ArrowLeft, Copy, RefreshCw } from 'lucide-react';
-import { Button } from './ui/button';
+import { IconButton } from './ui/icon-button';
 import {
   ContextMenu,
   ContextMenuContent,
@@ -79,17 +79,18 @@ export function ConnectionTabs({
                   <span className="text-sm truncate">{tab.name}</span>
                 </div>
 
-                <Button
+                <IconButton
                   variant="ghost"
                   size="sm"
-                  className="p-0 h-4 w-4 opacity-0 group-hover:opacity-100"
+                  className="p-0 h-6 w-6 opacity-0 group-hover:opacity-100"
+                  aria-label={t('connectionTabs.closeTab')}
                   onClick={(e) => {
                     e.stopPropagation();
                     onTabClose(tab.id);
                   }}
                 >
                   <X className="w-3 h-3" />
-                </Button>
+                </IconButton>
               </div>
             </ContextMenuTrigger>
             <ContextMenuContent>
@@ -151,14 +152,15 @@ export function ConnectionTabs({
         ))}
       </div>
 
-      <Button
+      <IconButton
         variant="ghost"
         size="sm"
         className="p-2 h-8 w-8"
+        aria-label={t('menuBar.newTab')}
         onClick={onNewTab}
       >
         <Plus className="w-4 h-4" />
-      </Button>
+      </IconButton>
     </div>
   );
 }

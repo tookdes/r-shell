@@ -5,8 +5,8 @@ import { listen } from '@tauri-apps/api/event';
 import { writeText as writeClipboardText } from '@tauri-apps/plugin-clipboard-manager';
 import { save, open as tauriOpen } from '@tauri-apps/plugin-dialog';
 import { withRetry, CancelledError } from '@/lib/async-retry';
-import { Button } from './ui/button';
-import { Toggle } from './ui/toggle';
+import { IconButton } from './ui/icon-button';
+import { IconToggle } from './ui/icon-toggle';
 import { Input } from './ui/input';
 import { ScrollArea } from './ui/scroll-area';
 import {
@@ -1461,48 +1461,52 @@ export function IntegratedFileBrowser({ connectionId, host: _host, isConnected, 
       <div className="relative z-10 pt-2 pb-1">
         <div className="flex items-center gap-0.5 overflow-x-auto whitespace-nowrap rounded-lg border border-border bg-background/90 px-1.5 py-1 text-xs shadow-sm backdrop-blur-sm scrollbar-none">
           {/* Back */}
-          <Button
+          <IconButton
             variant="ghost"
             size="icon"
             className="h-6 w-6 shrink-0 rounded-md"
+            aria-label={t('fileBrowser.toolbar.back')}
             title={t('fileBrowser.toolbar.back')}
             disabled={!canGoBack}
             onClick={goBack}
           >
             <ArrowLeft className="h-3.5 w-3.5" />
-          </Button>
+          </IconButton>
           {/* Forward */}
-          <Button
+          <IconButton
             variant="ghost"
             size="icon"
             className="h-6 w-6 shrink-0 rounded-md"
+            aria-label={t('fileBrowser.toolbar.forward')}
             title={t('fileBrowser.toolbar.forward')}
             disabled={!canGoForward}
             onClick={goForward}
           >
             <ArrowRight className="h-3.5 w-3.5" />
-          </Button>
+          </IconButton>
           {/* Go Up */}
-          <Button
+          <IconButton
             variant="ghost"
             size="icon"
             className="h-6 w-6 shrink-0 rounded-md"
+            aria-label={t('fileBrowser.toolbar.parentDir')}
             title={t('fileBrowser.toolbar.parentDir')}
             disabled={currentPath === '/'}
             onClick={goUp}
           >
             <ArrowUp className="h-3.5 w-3.5" />
-          </Button>
+          </IconButton>
           {/* Home */}
-          <Button
+          <IconButton
             variant="ghost"
             size="icon"
             className="h-6 w-6 shrink-0 rounded-md"
+            aria-label={t('fileBrowser.toolbar.home')}
             title={t('fileBrowser.toolbar.home')}
             onClick={() => navigateTo('/home')}
           >
             <Home className="h-3.5 w-3.5" />
-          </Button>
+          </IconButton>
 
           {/* Breadcrumb / Editable address bar */}
           <div
@@ -1558,34 +1562,64 @@ export function IntegratedFileBrowser({ connectionId, host: _host, isConnected, 
             )}
           </div>
 
-          <Toggle
+          <IconToggle
             pressed={followTerminalDirectory}
             onPressedChange={(pressed) => {
               setFollowTerminalDirectory(pressed);
               localStorage.setItem(FOLLOW_TERMINAL_DIRECTORY_KEY, String(pressed));
             }}
-            className="h-6 w-6 shrink-0 rounded-md"
+            className="h-6 w-6 p-0 shrink-0 rounded-md"
+            aria-label={t('fileBrowser.toolbar.followTerminalDirectory')}
             title={t('fileBrowser.toolbar.followTerminalDirectory')}
           >
             <LocateFixed className="h-3.5 w-3.5" />
-          </Toggle>
+          </IconToggle>
 
           {/* Refresh */}
-          <Button variant="ghost" size="icon" className="h-6 w-6 shrink-0 rounded-md" title={t('fileBrowser.toolbar.refresh')} onClick={() => loadFiles()} disabled={isLoading}>
+          <IconButton
+            variant="ghost"
+            size="icon"
+            className="h-6 w-6 shrink-0 rounded-md"
+            aria-label={t('fileBrowser.toolbar.refresh')}
+            title={t('fileBrowser.toolbar.refresh')}
+            onClick={() => loadFiles()}
+            disabled={isLoading}
+          >
             <RefreshCw className={`h-3.5 w-3.5 ${isLoading ? 'animate-spin' : ''}`} />
-          </Button>
+          </IconButton>
 
           <div className="mx-1 h-4 w-px shrink-0 bg-border/60" />
 
-          <Button variant="ghost" size="sm" className="h-6 shrink-0 rounded-md px-2" onClick={handleCreateFolder}>
+          <IconButton
+            variant="ghost"
+            size="sm"
+            className="h-6 shrink-0 rounded-md px-2"
+            aria-label={t('fileBrowser.toolbar.newFolder')}
+            title={t('fileBrowser.toolbar.newFolder')}
+            onClick={handleCreateFolder}
+          >
             <FolderPlus className="h-3.5 w-3.5" />
-          </Button>
-          <Button variant="ghost" size="sm" className="h-6 shrink-0 rounded-md px-2" title={t('fileBrowser.toolbar.uploadFiles')} onClick={handleUpload}>
+          </IconButton>
+          <IconButton
+            variant="ghost"
+            size="sm"
+            className="h-6 shrink-0 rounded-md px-2"
+            aria-label={t('fileBrowser.toolbar.uploadFiles')}
+            title={t('fileBrowser.toolbar.uploadFiles')}
+            onClick={handleUpload}
+          >
             <Upload className="h-3.5 w-3.5" />
-          </Button>
-          <Button variant="ghost" size="sm" className="h-6 shrink-0 rounded-md px-2" title={t('fileBrowser.toolbar.uploadFolder')} onClick={handleUploadFolder}>
+          </IconButton>
+          <IconButton
+            variant="ghost"
+            size="sm"
+            className="h-6 shrink-0 rounded-md px-2"
+            aria-label={t('fileBrowser.toolbar.uploadFolder')}
+            title={t('fileBrowser.toolbar.uploadFolder')}
+            onClick={handleUploadFolder}
+          >
             <FolderUp className="h-3.5 w-3.5" />
-          </Button>
+          </IconButton>
 
           <div className="mx-1 h-4 w-px shrink-0 bg-border/60" />
 

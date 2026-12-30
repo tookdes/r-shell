@@ -9,7 +9,7 @@ import React, {
 import { useTranslation } from 'react-i18next';
 import { toast } from "sonner";
 import { writeText as writeClipboardText } from '@tauri-apps/plugin-clipboard-manager';
-import { Button } from "./ui/button";
+import { IconButton } from "./ui/icon-button";
 import { Badge } from "./ui/badge";
 import {
   ContextMenu,
@@ -546,30 +546,33 @@ export const FilePanel = forwardRef<FilePanelRef, FilePanelProps>(
 
         {/* Toolbar */}
         <div className="flex items-center gap-0.5 px-1 py-0.5 border-b border-border bg-muted/30 shrink-0">
-          <Button
+          <IconButton
             variant="ghost"
             size="icon"
             className="h-6 w-6"
+            aria-label={t('filePanel.toolbar.goUp')}
             title={t('filePanel.toolbar.goUp')}
             disabled={disabled || currentPath === "/"}
             onClick={() => loadDirectory(getParentPath(currentPath))}
           >
             <ArrowUp className="h-3.5 w-3.5" />
-          </Button>
-          <Button
+          </IconButton>
+          <IconButton
             variant="ghost"
             size="icon"
             className="h-6 w-6"
+            aria-label={t('filePanel.toolbar.home')}
             title={t('filePanel.toolbar.home')}
             disabled={disabled}
             onClick={() => loadDirectory(initialPath ?? "/")}
           >
             <Home className="h-3.5 w-3.5" />
-          </Button>
-          <Button
+          </IconButton>
+          <IconButton
             variant="ghost"
             size="icon"
             className="h-6 w-6"
+            aria-label={t('filePanel.toolbar.refresh')}
             title={t('filePanel.toolbar.refresh')}
             disabled={disabled}
             onClick={() => loadDirectory(currentPath)}
@@ -577,7 +580,7 @@ export const FilePanel = forwardRef<FilePanelRef, FilePanelProps>(
             <RefreshCw
               className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`}
             />
-          </Button>
+          </IconButton>
 
           {/* Breadcrumbs */}
           <div className="flex items-center gap-0.5 ml-1 text-[10px] overflow-x-auto whitespace-nowrap flex-1 min-w-0">
@@ -613,16 +616,17 @@ export const FilePanel = forwardRef<FilePanelRef, FilePanelProps>(
             />
           </div>
 
-          <Button
+          <IconButton
             variant="ghost"
             size="icon"
             className="h-6 w-6"
+            aria-label={t('filePanel.toolbar.newFolder')}
             title={t('filePanel.toolbar.newFolder')}
             disabled={disabled}
             onClick={handleCreateDir}
           >
             <FolderPlus className="h-3.5 w-3.5" />
-          </Button>
+          </IconButton>
         </div>
 
         {/* File list */}
