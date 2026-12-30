@@ -527,7 +527,7 @@ impl ConnectionManager {
             let mut sftp_connections = self.sftp_connections.write().await;
             let mut types = self.connection_types.write().await;
             let client = sftp_connections.remove(connection_id);
-            if client.is_some() {
+            if client.is_some() || types.get(connection_id).is_some_and(|t| t == "SFTP") {
                 types.remove(connection_id);
             }
             client
@@ -573,7 +573,7 @@ impl ConnectionManager {
             let mut ftp_connections = self.ftp_connections.write().await;
             let mut types = self.connection_types.write().await;
             let client = ftp_connections.remove(connection_id);
-            if client.is_some() {
+            if client.is_some() || types.get(connection_id).is_some_and(|t| t == "FTP") {
                 types.remove(connection_id);
             }
             client
@@ -639,7 +639,11 @@ impl ConnectionManager {
             let mut desktop = self.desktop_connections.write().await;
             let mut types = self.connection_types.write().await;
             let client = desktop.remove(connection_id);
-            if client.is_some() {
+            if client.is_some()
+                || types
+                    .get(connection_id)
+                    .is_some_and(|t| t == "RDP" || t == "VNC")
+            {
                 types.remove(connection_id);
             }
             client
@@ -961,6 +965,40 @@ mod tests {
         let result = mgr.close_ftp_connection("ftp-close").await;
         assert!(result.is_ok());
         assert!(mgr.get_connection_type("ftp-close").await.is_none());
+    }
+
+    #[tokio::test]
+    async fn test_close_protocol_preserves_other_protocol_connection_type() {
+        let mgr = ConnectionManager::new();
+        {
+            let mut types = mgr.connection_types.write().await;
+            types.insert("conn-ftp".to_string(), "FTP".to_string());
+            types.insert("conn-sftp".to_string(), "SFTP".to_string());
+            types.insert("conn-rdp".to_string(), "RDP".to_string());
+        }
+
+        // Closing with a mismatched protocol must not remove another protocol's type entry.
+        mgr.close_sftp_connection("conn-ftp").await.unwrap();
+        assert_eq!(
+            mgr.get_connection_type("conn-ftp").await.as_deref(),
+            Some("FTP")
+        );
+
+        mgr.close_ftp_connection("conn-sftp").await.unwrap();
+        assert_eq!(
+            mgr.get_connection_type("conn-sftp").await.as_deref(),
+            Some("SFTP")
+        );
+
+        mgr.close_desktop_connection("conn-ftp").await.unwrap();
+        assert_eq!(
+            mgr.get_connection_type("conn-ftp").await.as_deref(),
+            Some("FTP")
+        );
+
+        // Closing desktop removes an orphaned desktop protocol entry.
+        mgr.close_desktop_connection("conn-rdp").await.unwrap();
+        assert!(mgr.get_connection_type("conn-rdp").await.is_none());
     }
 
     #[tokio::test]
