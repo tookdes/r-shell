@@ -98,7 +98,10 @@
     "protocolUnavailable": "{{protocol}} 不可用",
     "protocolUnavailableDesc": "此版本目前只支持 SSH、SFTP 和 FTP。请编辑连接并选择其中一种协议。",
     "unknownProtocol": "未知协议",
-    "decryptCredentialsFailed": "无法解密连接凭据"
+    "decryptCredentialsFailed": "无法解密连接凭据",
+    "skipToMainContent": "跳转到主要内容",
+    "connectionsNavigation": "连接列表",
+    "monitorAndLogs": "监视器与日志"
   },
   "connectionDialog": {
     "title": {
@@ -1038,7 +1041,11 @@
     "noTransfers": "暂无传输",
     "clear": "清除",
     "openFile": "打开文件",
-    "showInFolder": "在文件夹中显示"
+    "showInFolder": "在文件夹中显示",
+    "progressLabel": "{{fileName}} 的传输进度",
+    "announceProgress": "{{fileName}}：已传输 {{percent}}%",
+    "announceCompleted": "传输完成：{{fileName}}",
+    "announceFailed": "{{fileName}} 传输失败：{{error}}"
   },
   "transferControls": {
     "upload": "上传",
@@ -1090,7 +1097,8 @@
   },
   "terminal": {
     "search": "搜索...",
-    "unreadOutput": "终端有新输出"
+    "unreadOutput": "终端有新输出",
+    "closeTab": "关闭 {{name}}"
   },
   "terminalSearchBar": {
     "findInTerminal": "在终端中查找...",

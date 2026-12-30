@@ -52,6 +52,7 @@ import { backupConnectionsNow, restoreConnectionsIfEmpty } from './lib/connectio
 
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from './components/ui/resizable';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from './components/ui/tabs';
+import { cn, FOCUS_VISIBLE_RING_CLASS } from './components/ui/utils';
 import { History, ShieldCheck, PlugZap, Activity, Loader2 } from 'lucide-react';
 
 interface ConnectionNode {
@@ -123,6 +124,14 @@ function AppContent() {
   const [restoringProgress, setRestoringProgress] = useState({ current: 0, total: 0 });
   const [currentRestoreTarget, setCurrentRestoreTarget] = useState<{ name: string; host?: string; username?: string } | null>(null);
   const restoreCancelRef = useRef(false);
+  const restoreCancelButtonRef = useRef<HTMLButtonElement | null>(null);
+  const mainContentRef = useRef<HTMLElement | null>(null);
+
+  useEffect(() => {
+    if (isRestoring) {
+      restoreCancelButtonRef.current?.focus();
+    }
+  }, [isRestoring]);
 
   // Layout management
   const {
@@ -2023,11 +2032,29 @@ function AppContent() {
 
   return (
     <div className="h-screen flex flex-col bg-background">
+      <a
+        href="#main-workspace"
+        onClick={(e) => {
+          e.preventDefault();
+          mainContentRef.current?.focus();
+        }}
+        className={cn(
+          'sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-[100] focus:rounded-md focus:bg-primary focus:px-3 focus:py-1.5 focus:text-sm focus:font-medium focus:text-primary-foreground focus:shadow-lg',
+          FOCUS_VISIBLE_RING_CLASS,
+        )}
+      >
+        {t('app.skipToMainContent')}
+      </a>
       <HostKeyDialog />
       <UpdateChecker checkSignal={updateCheckSignal} />
       {/* Connection Restoration Loading Overlay */}
       {isRestoring && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-background/80 backdrop-blur-sm">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="restore-overlay-title"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-background/80 backdrop-blur-sm"
+        >
           <div className="mx-4 w-full max-w-xl rounded-2xl border bg-card p-8 shadow-2xl">
             <div className="flex items-center gap-4">
               <div className="flex h-12 w-12 items-center justify-center rounded-full bg-primary/10 text-primary">
@@ -2035,7 +2062,7 @@ function AppContent() {
               </div>
               <div>
                 <p className="text-xs uppercase tracking-[0.25em] text-muted-foreground">{t('app.workspaceRestore')}</p>
-                <h3 className="mt-1 text-2xl font-semibold text-foreground">{t('app.bringingConnectionsOnline')}</h3>
+                <h3 id="restore-overlay-title" className="mt-1 text-2xl font-semibold text-foreground">{t('app.bringingConnectionsOnline')}</h3>
               </div>
             </div>
 
@@ -2051,7 +2078,13 @@ function AppContent() {
                 </span>
               </div>
 
-              <div className="h-2 overflow-hidden rounded-full bg-muted">
+              <div
+                role="progressbar"
+                aria-valuenow={restoringPercent}
+                aria-valuemin={0}
+                aria-valuemax={100}
+                className="h-2 overflow-hidden rounded-full bg-muted"
+              >
                 <div
                   className="h-full bg-gradient-to-r from-primary to-primary/70 transition-[width] duration-500 ease-out"
                   style={{ width: `${restoringPercent}%` }}
@@ -2089,8 +2122,12 @@ function AppContent() {
 
               <div className="flex justify-end pt-2">
                 <button
+                  ref={restoreCancelButtonRef}
                   type="button"
-                  className="rounded-md border px-3 py-1.5 text-sm text-muted-foreground hover:bg-muted hover:text-foreground"
+                  className={cn(
+                    'rounded-md border px-3 py-1.5 text-sm text-muted-foreground hover:bg-muted hover:text-foreground',
+                    FOCUS_VISIBLE_RING_CLASS,
+                  )}
                   onClick={() => {
                     restoreCancelRef.current = true;
                     setIsRestoring(false);
@@ -2109,60 +2146,62 @@ function AppContent() {
       )}
 
       {/* Web menu bar – on macOS shows only layout controls (native system menu handles File/Edit); on Windows/Linux shows full menus */}
-      <MenuBar
-        onNewConnection={handleNewTab}
-        onNewTab={handleNewTab}
-        onCloseConnection={() => {
-          if (activeGroup && activeGroup.activeTabId) {
-            void handleTabClose(activeGroup.activeTabId);
-          }
-        }}
-        onNextTab={() => {
-          if (activeGroup && activeGroup.tabs.length > 1 && activeGroup.activeTabId) {
-            const currentIndex = activeGroup.tabs.findIndex(t => t.id === activeGroup.activeTabId);
-            if (currentIndex < activeGroup.tabs.length - 1) {
-              dispatch({ type: 'ACTIVATE_TAB', groupId: activeGroup.id, tabId: activeGroup.tabs[currentIndex + 1].id });
+      <header>
+        <MenuBar
+          onNewConnection={handleNewTab}
+          onNewTab={handleNewTab}
+          onCloseConnection={() => {
+            if (activeGroup && activeGroup.activeTabId) {
+              void handleTabClose(activeGroup.activeTabId);
             }
-          }
-        }}
-        onPreviousTab={() => {
-          if (activeGroup && activeGroup.tabs.length > 1 && activeGroup.activeTabId) {
-            const currentIndex = activeGroup.tabs.findIndex(t => t.id === activeGroup.activeTabId);
-            if (currentIndex > 0) {
-              dispatch({ type: 'ACTIVATE_TAB', groupId: activeGroup.id, tabId: activeGroup.tabs[currentIndex - 1].id });
+          }}
+          onNextTab={() => {
+            if (activeGroup && activeGroup.tabs.length > 1 && activeGroup.activeTabId) {
+              const currentIndex = activeGroup.tabs.findIndex(t => t.id === activeGroup.activeTabId);
+              if (currentIndex < activeGroup.tabs.length - 1) {
+                dispatch({ type: 'ACTIVATE_TAB', groupId: activeGroup.id, tabId: activeGroup.tabs[currentIndex + 1].id });
+              }
             }
-          }
-        }}
-        onCloneTab={() => {
-          if (activeTab) {
-            void handleDuplicateTab(activeTab.id);
-          }
-        }}
-        onCopy={() => runActiveTerminalCommand('copy')}
-        onPaste={() => runActiveTerminalCommand('paste')}
-        onSelectAll={() => runActiveTerminalCommand('select-all')}
-        onFind={() => runActiveTerminalCommand('find')}
-        onFindNext={() => runActiveTerminalCommand('find-next')}
-        onFindPrevious={() => runActiveTerminalCommand('find-previous')}
-        onClearScreen={() => runActiveTerminalCommand('clear-screen')}
-        onOpenSettings={handleOpenSettings}
-        onCheckForUpdates={() => setUpdateCheckSignal((current) => current + 1)}
-        closeConnectionShortcutLabel={keyboardShortcutSettings.closeTab}
-        nextTabShortcutLabel={keyboardShortcutSettings.nextTab}
-        previousTabShortcutLabel={keyboardShortcutSettings.prevTab}
-        hasActiveConnection={!!activeTab}
-        hasActiveTerminal={activeTerminalId !== null}
-        canPaste={activeTab?.connectionStatus === 'connected'}
-        onToggleLeftSidebar={toggleLeftSidebar}
-        onToggleRightSidebar={toggleRightSidebar}
-        onToggleBottomPanel={toggleBottomPanel}
-        onToggleZenMode={toggleZenMode}
-        onApplyPreset={applyPreset}
-        leftSidebarVisible={layout.leftSidebarVisible}
-        rightSidebarVisible={layout.rightSidebarVisible && hasAnyTabs && !hideExtraPanels}
-        bottomPanelVisible={layout.bottomPanelVisible && !hideExtraPanels}
-        zenMode={layout.zenMode}
-      />
+          }}
+          onPreviousTab={() => {
+            if (activeGroup && activeGroup.tabs.length > 1 && activeGroup.activeTabId) {
+              const currentIndex = activeGroup.tabs.findIndex(t => t.id === activeGroup.activeTabId);
+              if (currentIndex > 0) {
+                dispatch({ type: 'ACTIVATE_TAB', groupId: activeGroup.id, tabId: activeGroup.tabs[currentIndex - 1].id });
+              }
+            }
+          }}
+          onCloneTab={() => {
+            if (activeTab) {
+              void handleDuplicateTab(activeTab.id);
+            }
+          }}
+          onCopy={() => runActiveTerminalCommand('copy')}
+          onPaste={() => runActiveTerminalCommand('paste')}
+          onSelectAll={() => runActiveTerminalCommand('select-all')}
+          onFind={() => runActiveTerminalCommand('find')}
+          onFindNext={() => runActiveTerminalCommand('find-next')}
+          onFindPrevious={() => runActiveTerminalCommand('find-previous')}
+          onClearScreen={() => runActiveTerminalCommand('clear-screen')}
+          onOpenSettings={handleOpenSettings}
+          onCheckForUpdates={() => setUpdateCheckSignal((current) => current + 1)}
+          closeConnectionShortcutLabel={keyboardShortcutSettings.closeTab}
+          nextTabShortcutLabel={keyboardShortcutSettings.nextTab}
+          previousTabShortcutLabel={keyboardShortcutSettings.prevTab}
+          hasActiveConnection={!!activeTab}
+          hasActiveTerminal={activeTerminalId !== null}
+          canPaste={activeTab?.connectionStatus === 'connected'}
+          onToggleLeftSidebar={toggleLeftSidebar}
+          onToggleRightSidebar={toggleRightSidebar}
+          onToggleBottomPanel={toggleBottomPanel}
+          onToggleZenMode={toggleZenMode}
+          onApplyPreset={applyPreset}
+          leftSidebarVisible={layout.leftSidebarVisible}
+          rightSidebarVisible={layout.rightSidebarVisible && hasAnyTabs && !hideExtraPanels}
+          bottomPanelVisible={layout.bottomPanelVisible && !hideExtraPanels}
+          zenMode={layout.zenMode}
+        />
+      </header>
 
       <div className="flex-1 flex overflow-hidden">
         <ResizablePanelGroup direction="horizontal" autoSaveId="r-shell-main-layout">
@@ -2177,17 +2216,19 @@ function AppContent() {
                 maxSize={30}
                 onResize={(size) => setLeftSidebarSize(size)}
               >
-                <ConnectionManager
-                  onConnectionSelect={handleConnectionSelect}
-                  onConnectionConnect={handleConnectionConnect}
-                  selectedConnectionId={selectedConnection?.id || null}
-                  activeConnections={activeConnectionIds}
-                  refreshTrigger={connectionSaveTrigger}
-                  onNewConnection={handleNewTab}
-                  onEditConnection={handleEditConnection}
-                  recentConnections={recentConnections}
-                  onQuickConnect={handleQuickConnect}
-                />
+                <nav aria-label={t('app.connectionsNavigation')} className="h-full">
+                  <ConnectionManager
+                    onConnectionSelect={handleConnectionSelect}
+                    onConnectionConnect={handleConnectionConnect}
+                    selectedConnectionId={selectedConnection?.id || null}
+                    activeConnections={activeConnectionIds}
+                    refreshTrigger={connectionSaveTrigger}
+                    onNewConnection={handleNewTab}
+                    onEditConnection={handleEditConnection}
+                    recentConnections={recentConnections}
+                    onQuickConnect={handleQuickConnect}
+                  />
+                </nav>
               </ResizablePanel>
 
               <ResizableHandle />
@@ -2201,7 +2242,12 @@ function AppContent() {
             defaultSize={100 - (layout.leftSidebarVisible ? layout.leftSidebarSize : 0) - ((layout.rightSidebarVisible && hasAnyTabs && !hideExtraPanels) ? layout.rightSidebarSize : 0)}
             minSize={30}
           >
-            <div className="h-full flex flex-col">
+            <main
+              id="main-workspace"
+              ref={mainContentRef}
+              tabIndex={-1}
+              className="h-full flex flex-col outline-none"
+            >
               {showWelcomeInMainArea ? (
                 <WelcomeScreen
                   onNewConnection={handleNewTab}
@@ -2256,7 +2302,7 @@ function AppContent() {
                   )}
                 </ResizablePanelGroup>
               )}
-            </div>
+            </main>
           </ResizablePanel>
 
           {layout.rightSidebarVisible && hasAnyTabs && !hideExtraPanels && (
@@ -2272,48 +2318,54 @@ function AppContent() {
                 maxSize={30}
                 onResize={(size) => setRightSidebarSize(size)}
               >
-                <Tabs value={rightSidebar.active} onValueChange={rightSidebar.select} className="h-full flex flex-col">
-                  <TabsList className="inline-flex w-auto mx-1 mt-2">
-                    <TabsTrigger value="monitor" className="text-xs px-2">{t('app.monitor')}</TabsTrigger>
-                    <TabsTrigger value="logs" className="text-xs px-2">{t('app.logs')}</TabsTrigger>
-                  </TabsList>
+                <aside aria-label={t('app.monitorAndLogs')} className="h-full">
+                  <Tabs value={rightSidebar.active} onValueChange={rightSidebar.select} className="h-full flex flex-col">
+                    <TabsList className="inline-flex w-auto mx-1 mt-2">
+                      <TabsTrigger value="monitor" className="text-xs px-2">{t('app.monitor')}</TabsTrigger>
+                      <TabsTrigger value="logs" className="text-xs px-2">{t('app.logs')}</TabsTrigger>
+                    </TabsList>
 
-                  <div className="flex-1 mt-0 overflow-hidden relative">
-                    <TabsContent value="monitor" forceMount className="absolute inset-0 mt-0 data-[state=inactive]:hidden">
-                      <div className="h-full overflow-hidden px-1 py-2">
-                        {activeConnection && rightSidebar.mounted.has('monitor') ? (
-                          <ErrorBoundary label={t('app.systemMonitor')}>
-                            <SystemMonitor
+                    <div className="flex-1 mt-0 overflow-hidden relative">
+                      <TabsContent value="monitor" forceMount className="absolute inset-0 mt-0 data-[state=inactive]:hidden">
+                        <div className="h-full overflow-hidden px-1 py-2">
+                          {activeConnection && rightSidebar.mounted.has('monitor') ? (
+                            <ErrorBoundary label={t('app.systemMonitor')}>
+                              <SystemMonitor
+                                connectionId={activeConnection.connectionId}
+                                active={rightSidebar.active === 'monitor'}
+                              />
+                            </ErrorBoundary>
+                          ) : null}
+                        </div>
+                      </TabsContent>
+
+                      <TabsContent value="logs" forceMount className="absolute inset-0 mt-0 data-[state=inactive]:hidden">
+                        {activeConnection && rightSidebar.mounted.has('logs') ? (
+                          <ErrorBoundary label={t('app.logMonitor')}>
+                            <LogMonitor
                               connectionId={activeConnection.connectionId}
-                              active={rightSidebar.active === 'monitor'}
+                              externalLogPath={externalLogPath}
+                              externalLogPathKey={externalLogPathKey}
+                              active={rightSidebar.active === 'logs'}
+                              connectionStatus={activeConnection.status}
                             />
                           </ErrorBoundary>
                         ) : null}
-                      </div>
-                    </TabsContent>
-
-                    <TabsContent value="logs" forceMount className="absolute inset-0 mt-0 data-[state=inactive]:hidden">
-                      {activeConnection && rightSidebar.mounted.has('logs') ? (
-                        <ErrorBoundary label={t('app.logMonitor')}>
-                          <LogMonitor
-                            connectionId={activeConnection.connectionId}
-                            externalLogPath={externalLogPath}
-                            externalLogPathKey={externalLogPathKey}
-                            active={rightSidebar.active === 'logs'}
-                            connectionStatus={activeConnection.status}
-                          />
-                        </ErrorBoundary>
-                      ) : null}
-                    </TabsContent>
-                  </div>
-                </Tabs>
+                      </TabsContent>
+                    </div>
+                  </Tabs>
+                </aside>
               </ResizablePanel>
             </>
           )}
         </ResizablePanelGroup>
       </div>
 
-      {showStatusBar ? <StatusBar activeConnection={statusBarConnection} /> : null}
+      {showStatusBar ? (
+        <footer>
+          <StatusBar activeConnection={statusBarConnection} />
+        </footer>
+      ) : null}
 
       {/* Modals */}
       <ConnectionDialog
