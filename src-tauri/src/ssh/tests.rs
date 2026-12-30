@@ -842,6 +842,8 @@ mod sftp_session_reuse_tests {
         dirs: Arc<RwLock<HashMap<String, DirEntryList>>>,
         /// Map from file path -> bytes
         files: Arc<RwLock<HashMap<String, Vec<u8>>>>,
+        reject_close: Arc<std::sync::atomic::AtomicBool>,
+        creates: Arc<AtomicUsize>,
     }
 
     impl InMemoryFs {
@@ -933,6 +935,7 @@ mod sftp_session_reuse_tests {
         ) -> Result<Handle, Self::Error> {
             let is_write = pflags.contains(OpenFlags::WRITE) || pflags.contains(OpenFlags::CREATE);
             if is_write {
+                self.fs.creates.fetch_add(1, Ordering::SeqCst);
                 if pflags.contains(OpenFlags::TRUNCATE)
                     || !self.fs.files.read().unwrap().contains_key(&filename)
                 {
@@ -949,7 +952,12 @@ mod sftp_session_reuse_tests {
 
         async fn close(&mut self, id: u32, handle: String) -> Result<Status, Self::Error> {
             self.dir_handles.remove(&handle);
-            self.file_handles.remove(&handle);
+            let file = self.file_handles.remove(&handle);
+            if file.is_some_and(|(_, writable)| writable)
+                && self.fs.reject_close.load(Ordering::SeqCst)
+            {
+                return Err(StatusCode::Failure);
+            }
             Ok(Status {
                 id,
                 status_code: StatusCode::Ok,
@@ -1387,7 +1395,37 @@ mod sftp_session_reuse_tests {
     }
 
     #[tokio::test]
-    async fn walk_sftp_matches_serial_output_and_beats_serial_latency() {
+    async fn failed_remote_close_is_not_reported_as_success_or_replayed() {
+        let fs = InMemoryFs::default();
+        fs.insert_dir("/work");
+        fs.reject_close.store(true, Ordering::SeqCst);
+        let (port, _) = spawn_test_ssh_server(fs.clone(), Duration::ZERO).await;
+        let mut client = connect_test_client(port).await;
+        assert!(client
+            .upload_file_from_bytes(b"one", "/work/one")
+            .await
+            .is_err());
+        assert_eq!(fs.creates.load(Ordering::SeqCst), 1);
+        assert!(client.sftp_session.lock().await.is_none());
+        let tmp = tempfile::tempdir().unwrap();
+        let local_path = tmp.path().join("two");
+        std::fs::write(&local_path, b"two").unwrap();
+        assert!(client
+            .upload_file(local_path.to_str().unwrap(), "/work/two")
+            .await
+            .is_err());
+        assert_eq!(fs.creates.load(Ordering::SeqCst), 2);
+        fs.reject_close.store(false, Ordering::SeqCst);
+        client
+            .upload_file_from_bytes(b"three", "/work/three")
+            .await
+            .unwrap();
+        assert_eq!(fs.creates.load(Ordering::SeqCst), 3);
+        client.disconnect().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn walk_sftp_matches_serial_output() {
         let fs = InMemoryFs::default();
         fs.insert_dir("/tree");
         for d in 0..16 {
@@ -1399,22 +1437,18 @@ mod sftp_session_reuse_tests {
         fs.insert_dir("/tree/node_modules");
         fs.insert_file("/tree/node_modules/pkg.js", b"js".to_vec());
 
-        // 12 ms RTT keeps unit tests fast while clearly separating serial vs 8-way concurrent walks
+        // Correctness is deterministic; elapsed time is measured only by the ignored benchmark.
         let (port, state) = spawn_test_ssh_server(fs, Duration::from_millis(12)).await;
         let mut client = connect_test_client(port).await;
         let sftp = client.get_or_open_sftp_session().await.unwrap();
         let excludes = vec!["node_modules".to_string(), "*.log".to_string()];
 
-        let serial_start = Instant::now();
         let mut serial_entries = walk_sftp_with_concurrency(&sftp, "/tree", &excludes, 1)
             .await
             .unwrap();
-        let serial_elapsed = serial_start.elapsed();
         sort_sync_file_entries(&mut serial_entries);
 
-        let concurrent_start = Instant::now();
         let mut concurrent_entries = walk_sftp(&sftp, "/tree", &excludes).await.unwrap();
-        let concurrent_elapsed = concurrent_start.elapsed();
         sort_sync_file_entries(&mut concurrent_entries);
 
         assert_eq!(
@@ -1435,14 +1469,6 @@ mod sftp_session_reuse_tests {
             "exclude patterns must filter both directories and extension patterns"
         );
 
-        let speedup = serial_elapsed.as_secs_f64() / concurrent_elapsed.as_secs_f64().max(1e-6);
-        assert!(
-            speedup >= 2.5,
-            "expected concurrent walk_sftp to be >=2.5x faster than serial (serial={:?}, concurrent={:?}, speedup={:.2}x)",
-            serial_elapsed,
-            concurrent_elapsed,
-            speedup
-        );
         assert_eq!(state.sftp_subsystems.load(Ordering::SeqCst), 1);
 
         client.disconnect().await.unwrap();

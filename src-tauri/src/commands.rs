@@ -3307,18 +3307,12 @@ pub async fn list_local_files_recursive(
 
 pub(crate) const SFTP_WALK_CONCURRENCY: usize = 8;
 
-#[derive(Debug)]
-pub(crate) struct WalkSftpError {
-    pub(crate) message: String,
-    pub(crate) is_transport: bool,
-}
-
 pub(crate) async fn walk_sftp_with_concurrency(
     sftp: &russh_sftp::client::SftpSession,
     base: &str,
     exclude: &[String],
     max_concurrency: usize,
-) -> Result<Vec<SyncFileEntry>, WalkSftpError> {
+) -> Result<Vec<SyncFileEntry>, String> {
     use futures::stream::{FuturesUnordered, StreamExt};
     use std::collections::VecDeque;
 
@@ -3333,7 +3327,7 @@ pub(crate) async fn walk_sftp_with_concurrency(
                 break;
             };
             in_flight.push(async move {
-                let list_result = crate::sftp_client::list_sftp_dir_result(sftp, &dir).await;
+                let list_result = crate::sftp_client::list_sftp_dir(sftp, &dir).await;
                 (dir, list_result)
             });
         }
@@ -3342,10 +3336,15 @@ pub(crate) async fn walk_sftp_with_concurrency(
             break;
         };
 
-        let entries = list_result.map_err(|(message, err)| WalkSftpError {
-            message,
-            is_transport: crate::ssh::is_sftp_transport_error(&err),
-        })?;
+        let entries = match list_result {
+            Ok(entries) => entries,
+            Err(err) => {
+                // read_dir owns a remote handle while awaiting READDIR/CLOSE. Don't
+                // cancel sibling reads in the middle of that lifecycle on first error.
+                while in_flight.next().await.is_some() {}
+                return Err(err.to_string());
+            }
+        };
 
         for entry in entries {
             if matches_exclude(&entry.name, exclude) {
@@ -3384,7 +3383,7 @@ pub(crate) async fn walk_sftp(
     sftp: &russh_sftp::client::SftpSession,
     base: &str,
     exclude: &[String],
-) -> Result<Vec<SyncFileEntry>, WalkSftpError> {
+) -> Result<Vec<SyncFileEntry>, String> {
     walk_sftp_with_concurrency(sftp, base, exclude, SFTP_WALK_CONCURRENCY).await
 }
 
@@ -3420,9 +3419,7 @@ pub async fn list_remote_files_recursive(
                 .get(&connection_id)
                 .ok_or("SFTP connection not found")?;
             let sftp = client.sftp_session().map_err(|e| e.to_string())?;
-            results = walk_sftp(sftp, &path, &exclude_patterns)
-                .await
-                .map_err(|e| e.message)?;
+            results = walk_sftp(sftp, &path, &exclude_patterns).await?;
         }
         Some("FTP") => {
             let ftp_map = state.get_ftp_connection().await;
@@ -3471,30 +3468,20 @@ pub async fn list_remote_files_recursive(
                 .get_connection(&connection_id)
                 .await
                 .ok_or("SSH connection not found")?;
-            let client = connection.read().await;
-            let sftp = client
-                .get_or_open_sftp_session()
-                .await
-                .map_err(|e| e.to_string())?;
-            results = match walk_sftp(&sftp, &path, &exclude_patterns).await {
-                Ok(entries) => entries,
-                Err(err) if err.is_transport => {
-                    tracing::warn!(
-                        "[SFTP] Stale SFTP session during list_remote_files_recursive('{}'): {}; reopening once",
-                        path,
-                        err.message
-                    );
-                    client.invalidate_sftp_session(&sftp).await;
-                    let fresh = client
-                        .get_or_open_sftp_session()
-                        .await
-                        .map_err(|e| e.to_string())?;
-                    walk_sftp(&fresh, &path, &exclude_patterns)
-                        .await
-                        .map_err(|e| e.message)?
-                }
-                Err(err) => return Err(err.message),
+            // A recursive scan may allocate remote directory handles. Use a
+            // dedicated channel, release the connection lock before the walk,
+            // and close the channel even if the server fails partway through.
+            let sftp = {
+                let client = connection.read().await;
+                client
+                    .open_sftp_session()
+                    .await
+                    .map_err(|e| e.to_string())?
             };
+            let scan = walk_sftp(&sftp, &path, &exclude_patterns).await;
+            let close = sftp.close().await;
+            results = scan?;
+            close.map_err(|e| e.to_string())?;
         }
         Some(other) => return Err(format!("Unsupported protocol: {}", other)),
     }

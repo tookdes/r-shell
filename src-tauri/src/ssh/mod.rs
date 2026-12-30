@@ -708,7 +708,9 @@ impl SshClient {
             ));
         }
 
-        self.sftp_session.get_mut().take();
+        if let Some(previous) = self.sftp_session.get_mut().take() {
+            let _ = previous.close().await;
+        }
         self.startup_command = config.startup_command.clone();
         self.session = Some(Arc::new(ssh_session));
         Ok(())
@@ -775,7 +777,9 @@ impl SshClient {
 
     pub async fn disconnect(&mut self) -> Result<()> {
         // Clear any cached SFTP session before closing the underlying SSH session.
-        self.sftp_session.get_mut().take();
+        if let Some(previous) = self.sftp_session.get_mut().take() {
+            let _ = previous.close().await;
+        }
         if let Some(session) = self.session.take() {
             // Try to unwrap Arc, if we're the only owner
             match Arc::try_unwrap(session) {
@@ -1143,34 +1147,35 @@ impl SshClient {
                 );
                 self.invalidate_sftp_session(&sftp).await;
                 let fresh = self.get_or_open_sftp_session().await?;
-                let file = fresh.open(remote_path).await?;
-                Ok((fresh, file))
+                match fresh.open(remote_path).await {
+                    Ok(file) => Ok((fresh, file)),
+                    Err(err) => {
+                        if is_sftp_transport_error(&err) {
+                            self.invalidate_sftp_session(&fresh).await;
+                        }
+                        Err(err.into())
+                    }
+                }
             }
             Err(err) => Err(err.into()),
         }
     }
 
-    /// Creates a remote file for writing over the cached SFTP session, invalidating
-    /// and reopening the cached session once if a stale channel returns a transport error.
-    async fn create_remote_file_with_retry(
+    /// CREATE truncates the destination. A missing response does not tell us
+    /// whether it took effect, so evict a failed channel but never replay it.
+    async fn create_remote_file_once(
         &self,
         remote_path: &str,
     ) -> Result<(Arc<SftpSession>, russh_sftp::client::fs::File)> {
         let sftp = self.get_or_open_sftp_session().await?;
         match sftp.create(remote_path).await {
             Ok(file) => Ok((sftp, file)),
-            Err(err) if is_sftp_transport_error(&err) => {
-                tracing::warn!(
-                    "[SFTP] Stale SFTP session on create('{}'): {}; reopening once",
-                    remote_path,
-                    err
-                );
-                self.invalidate_sftp_session(&sftp).await;
-                let fresh = self.get_or_open_sftp_session().await?;
-                let file = fresh.create(remote_path).await?;
-                Ok((fresh, file))
+            Err(err) => {
+                if is_sftp_transport_error(&err) {
+                    self.invalidate_sftp_session(&sftp).await;
+                }
+                Err(err.into())
             }
-            Err(err) => Err(err.into()),
         }
     }
 
@@ -1208,9 +1213,7 @@ impl SshClient {
                     let n = match result {
                         Ok(n) => n,
                         Err(err) => {
-                            if is_io_transport_error(&err) {
-                                self.invalidate_sftp_session(&sftp).await;
-                            }
+                            self.invalidate_sftp_session(&sftp).await;
                             return Err(err.into());
                         }
                     };
@@ -1241,40 +1244,15 @@ impl SshClient {
     }
 
     pub async fn download_file_to_memory(&self, remote_path: &str) -> Result<Vec<u8>> {
-        let mut retried = false;
-        loop {
-            let (sftp, mut remote_file) = self.open_remote_file_with_retry(remote_path).await?;
-
-            // Read file content
-            let mut buffer = Vec::new();
-            let mut temp_buf = vec![0u8; 8192];
-            let mut read_err = None;
-
-            loop {
-                match remote_file.read(&mut temp_buf).await {
-                    Ok(0) => break,
-                    Ok(n) => buffer.extend_from_slice(&temp_buf[..n]),
-                    Err(err) => {
-                        read_err = Some(err);
-                        break;
-                    }
-                }
-            }
-
-            match read_err {
-                None => return Ok(buffer),
-                Some(err) if is_io_transport_error(&err) && !retried => {
-                    self.invalidate_sftp_session(&sftp).await;
-                    retried = true;
-                }
-                Some(err) => {
-                    if is_io_transport_error(&err) {
-                        self.invalidate_sftp_session(&sftp).await;
-                    }
-                    return Err(err.into());
-                }
-            }
+        let (sftp, mut remote_file) = self.open_remote_file_with_retry(remote_path).await?;
+        let mut buffer = Vec::new();
+        if let Err(err) = remote_file.read_to_end(&mut buffer).await {
+            // The pinned SFTP library erases stream error types into io::Error::other.
+            // Remove only this cache entry; other holders keep their in-flight session.
+            self.invalidate_sftp_session(&sftp).await;
+            return Err(err.into());
         }
+        Ok(buffer)
     }
 
     /// Upload a local file to a remote path, streaming chunk-by-chunk so
@@ -1295,7 +1273,7 @@ impl SshClient {
             return Err(anyhow::anyhow!("Transfer cancelled"));
         }
         let mut local_file = tokio::fs::File::open(local_path).await?;
-        let (sftp, mut remote_file) = self.create_remote_file_with_retry(remote_path).await?;
+        let (sftp, mut remote_file) = self.create_remote_file_once(remote_path).await?;
 
         // Write data in chunks
         let mut buf = vec![0u8; 32768];
@@ -1313,9 +1291,7 @@ impl SshClient {
                         break;
                     }
                     if let Err(err) = remote_file.write_all(&buf[..n]).await {
-                        if is_io_transport_error(&err) {
-                            self.invalidate_sftp_session(&sftp).await;
-                        }
+                        self.invalidate_sftp_session(&sftp).await;
                         return Err(err.into());
                     }
                     sent += n as u64;
@@ -1325,10 +1301,13 @@ impl SshClient {
                 }
             }
         }
-        if let Err(err) = remote_file.flush().await {
-            if is_io_transport_error(&err) {
-                self.invalidate_sftp_session(&sftp).await;
-            }
+        let finish = async {
+            remote_file.flush().await?;
+            remote_file.shutdown().await
+        }
+        .await;
+        if let Err(err) = finish {
+            self.invalidate_sftp_session(&sftp).await;
             return Err(err.into());
         }
         Ok(sent)
@@ -1344,46 +1323,20 @@ impl SshClient {
     }
 
     pub async fn upload_file_from_bytes(&self, data: &[u8], remote_path: &str) -> Result<u64> {
-        let total_bytes = data.len() as u64;
-        let mut retried = false;
-
-        loop {
-            let (sftp, mut remote_file) = self.create_remote_file_with_retry(remote_path).await?;
-
-            // Write data in chunks
-            let mut offset = 0;
-            let chunk_size = 8192;
-            let mut write_err = None;
-
-            while offset < data.len() {
-                let end = std::cmp::min(offset + chunk_size, data.len());
-                if let Err(err) = remote_file.write_all(&data[offset..end]).await {
-                    write_err = Some(err);
-                    break;
-                }
-                offset = end;
+        let (sftp, mut remote_file) = self.create_remote_file_once(remote_path).await?;
+        let result = async {
+            for chunk in data.chunks(8192) {
+                remote_file.write_all(chunk).await?;
             }
-
-            if write_err.is_none() {
-                if let Err(err) = remote_file.flush().await {
-                    write_err = Some(err);
-                }
-            }
-
-            match write_err {
-                None => return Ok(total_bytes),
-                Some(err) if is_io_transport_error(&err) && !retried => {
-                    self.invalidate_sftp_session(&sftp).await;
-                    retried = true;
-                }
-                Some(err) => {
-                    if is_io_transport_error(&err) {
-                        self.invalidate_sftp_session(&sftp).await;
-                    }
-                    return Err(err.into());
-                }
-            }
+            remote_file.flush().await?;
+            remote_file.shutdown().await
         }
+        .await;
+        if let Err(err) = result {
+            self.invalidate_sftp_session(&sftp).await;
+            return Err(err.into());
+        }
+        Ok(data.len() as u64)
     }
 }
 
@@ -1396,24 +1349,6 @@ pub(crate) fn is_sftp_transport_error(err: &russh_sftp::client::error::Error) ->
             | russh_sftp::client::error::Error::Timeout
             | russh_sftp::client::error::Error::UnexpectedPacket
             | russh_sftp::client::error::Error::UnexpectedBehavior(_)
-    )
-}
-
-fn is_io_transport_error(err: &std::io::Error) -> bool {
-    if let Some(sftp_err) = err
-        .get_ref()
-        .and_then(|inner| inner.downcast_ref::<russh_sftp::client::error::Error>())
-    {
-        return is_sftp_transport_error(sftp_err);
-    }
-    matches!(
-        err.kind(),
-        std::io::ErrorKind::BrokenPipe
-            | std::io::ErrorKind::ConnectionReset
-            | std::io::ErrorKind::ConnectionAborted
-            | std::io::ErrorKind::UnexpectedEof
-            | std::io::ErrorKind::TimedOut
-            | std::io::ErrorKind::NotConnected
     )
 }
 

@@ -35,11 +35,6 @@ import {
   Loader2,
 } from "lucide-react";
 import { formatSize } from "@/lib/file-entry-types";
-import {
-  DEFAULT_TRANSFER_CONCURRENCY,
-  groupByPathDepth,
-  runWithConcurrency,
-} from "@/lib/transfer-concurrency";
 
 // ── Types ──
 
@@ -170,8 +165,11 @@ export function DirectoryTransferDialog({
       const destinationRelativePath = (relativePath: string) =>
         `${destinationPrefix}${relativePath}`;
 
-      // Phase 2: Create directory structure level-by-level so parents finish before children
-      const dirWaves = groupByPathDepth(dirs, (d) => d.relative_path, "asc");
+      // Phase 2: Create directory structure
+      // Sort dirs by path depth so parents come first
+      const sortedDirs = [...dirs].sort(
+        (a, b) => a.relative_path.split("/").length - b.relative_path.split("/").length,
+      );
 
       // Create the root destination directory first
       if (direction === "upload") {
@@ -201,154 +199,115 @@ export function DirectoryTransferDialog({
       }
 
       let processedDirs = 0;
-      let processedFiles = 0;
-      let bytesTransferred = 0;
-      let errorCount = 0;
-
-      for (const wave of dirWaves) {
-        const { cancelled } = await runWithConcurrency(wave, {
-          concurrency: DEFAULT_TRANSFER_CONCURRENCY,
-          isCancelled: () => cancelRef.current,
-          worker: async (dir) => {
-            setProgress((p) => ({
-              ...p,
-              currentItem: dir.relative_path,
-            }));
-
-            try {
-              if (direction === "upload") {
-                const dirDestPath =
-                  destPath === "/"
-                    ? `/${dir.relative_path}`
-                    : `${destPath}/${dir.relative_path}`;
-                await invoke<{ success: boolean; error?: string }>(
-                  "create_remote_directory",
-                  { connectionId, path: dirDestPath },
-                );
-              } else {
-                await invoke<void>("create_local_directory_confined", {
-                  destinationRoot: destPath,
-                  relativePath: destinationRelativePath(dir.relative_path),
-                });
-              }
-            } catch (err) {
-              // Directory may already exist — log but continue
-              const msg = err instanceof Error ? err.message : String(err);
-              if (!cancelRef.current && !msg.includes("already exist")) {
-                errorCount++;
-                setProgress((p) => ({
-                  ...p,
-                  errors: [...p.errors, `mkdir ${dir.relative_path}: ${msg}`],
-                }));
-              }
-            }
-
-            processedDirs++;
-            const nextDirs = processedDirs;
-            setProgress((p) => ({
-              ...p,
-              processedDirs: Math.max(p.processedDirs, nextDirs),
-            }));
-          },
-        });
-
-        if (cancelled || cancelRef.current) {
-          setProgress((p) => ({
-            ...p,
-            phase: "cancelled",
-            processedDirs,
-            processedFiles,
-            bytesTransferred,
-          }));
+      for (const dir of sortedDirs) {
+        if (cancelRef.current) {
+          setProgress((p) => ({ ...p, phase: "cancelled" }));
           return;
         }
+
+        setProgress((p) => ({
+          ...p,
+          currentItem: dir.relative_path,
+          processedDirs,
+        }));
+
+        try {
+          if (direction === "upload") {
+            const dirDestPath =
+              destPath === "/"
+                ? `/${dir.relative_path}`
+                : `${destPath}/${dir.relative_path}`;
+            await invoke<{ success: boolean; error?: string }>(
+              "create_remote_directory",
+              { connectionId, path: dirDestPath },
+            );
+          } else {
+            await invoke<void>("create_local_directory_confined", {
+              destinationRoot: destPath,
+              relativePath: destinationRelativePath(dir.relative_path),
+            });
+          }
+        } catch (err) {
+          // Directory may already exist — log but continue
+          const msg = err instanceof Error ? err.message : String(err);
+          if (!msg.includes("already exist")) {
+            setProgress((p) => ({
+              ...p,
+              errors: [...p.errors, `mkdir ${dir.relative_path}: ${msg}`],
+            }));
+          }
+        }
+        processedDirs++;
       }
 
       setProgress((p) => ({ ...p, processedDirs }));
 
-      // Phase 3: Transfer all files with bounded concurrency after all directories exist
-      const { cancelled } = await runWithConcurrency(files, {
-        concurrency: DEFAULT_TRANSFER_CONCURRENCY,
-        isCancelled: () => cancelRef.current,
-        worker: async (file) => {
-          const fileSrcPath =
-            sourcePath === "/"
-              ? `/${file.relative_path}`
-              : `${sourcePath}/${file.relative_path}`;
+      // Phase 3: Transfer all files
+      let processedFiles = 0;
+      let bytesTransferred = 0;
 
-          setProgress((p) => ({
-            ...p,
-            currentItem: file.relative_path,
-          }));
+      for (const file of files) {
+        if (cancelRef.current) {
+          setProgress((p) => ({ ...p, phase: "cancelled" }));
+          return;
+        }
 
-          try {
-            if (direction === "upload") {
-              const fileDestPath =
-                destPath === "/"
-                  ? `/${file.relative_path}`
-                  : `${destPath}/${file.relative_path}`;
-              const result = await invoke<{
-                success: boolean;
-                error?: string;
-              }>("upload_remote_file", {
-                connectionId,
-                localPath: fileSrcPath,
-                remotePath: fileDestPath,
-              });
-              if (!result.success) {
-                throw new Error(result.error ?? "Upload failed");
-              }
-            } else {
-              const result = await invoke<{
-                success: boolean;
-                error?: string;
-              }>("download_remote_file_confined", {
-                connectionId,
-                remoteRoot: sourcePath,
-                destinationRoot: destPath,
-                remoteRelativePath: file.relative_path,
-                destinationRelativePath: destinationRelativePath(
-                  file.relative_path,
-                ),
-              });
-              if (!result.success) {
-                throw new Error(result.error ?? "Download failed");
-              }
-            }
-            bytesTransferred += file.size;
-          } catch (err) {
-            if (!cancelRef.current) {
-              errorCount++;
-              setProgress((p) => ({
-                ...p,
-                errors: [
-                  ...p.errors,
-                  `${file.relative_path}: ${err instanceof Error ? err.message : String(err)}`,
-                ],
-              }));
-            }
-          }
+        const fileSrcPath =
+          sourcePath === "/"
+            ? `/${file.relative_path}`
+            : `${sourcePath}/${file.relative_path}`;
 
-          processedFiles++;
-          const nextFiles = processedFiles;
-          const nextBytes = bytesTransferred;
-          setProgress((p) => ({
-            ...p,
-            processedFiles: Math.max(p.processedFiles, nextFiles),
-            bytesTransferred: Math.max(p.bytesTransferred, nextBytes),
-          }));
-        },
-      });
-
-      if (cancelled || cancelRef.current) {
         setProgress((p) => ({
           ...p,
-          phase: "cancelled",
-          processedDirs,
+          currentItem: file.relative_path,
           processedFiles,
           bytesTransferred,
         }));
-        return;
+
+        try {
+          if (direction === "upload") {
+            const fileDestPath =
+              destPath === "/"
+                ? `/${file.relative_path}`
+                : `${destPath}/${file.relative_path}`;
+            const result = await invoke<{
+              success: boolean;
+              error?: string;
+            }>("upload_remote_file", {
+              connectionId,
+              localPath: fileSrcPath,
+              remotePath: fileDestPath,
+            });
+            if (!result.success) {
+              throw new Error(result.error ?? "Upload failed");
+            }
+          } else {
+            const result = await invoke<{
+              success: boolean;
+              error?: string;
+            }>("download_remote_file_confined", {
+              connectionId,
+              remoteRoot: sourcePath,
+              destinationRoot: destPath,
+              remoteRelativePath: file.relative_path,
+              destinationRelativePath: destinationRelativePath(file.relative_path),
+            });
+            if (!result.success) {
+              throw new Error(result.error ?? "Download failed");
+            }
+          }
+          bytesTransferred += file.size;
+        } catch (err) {
+          setProgress((p) => ({
+            ...p,
+            errors: [
+              ...p.errors,
+              `${file.relative_path}: ${err instanceof Error ? err.message : String(err)}`,
+            ],
+          }));
+        }
+
+        processedFiles++;
       }
 
       // Done
@@ -359,6 +318,15 @@ export function DirectoryTransferDialog({
         processedDirs,
         bytesTransferred,
       }));
+
+      const errorCount = (
+        await new Promise<TransferProgress>((resolve) =>
+          setProgress((p) => {
+            resolve(p);
+            return p;
+          }),
+        )
+      ).errors.length;
 
       if (errorCount === 0) {
         toast.success(

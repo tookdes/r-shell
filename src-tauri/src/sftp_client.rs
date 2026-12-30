@@ -68,14 +68,11 @@ pub enum FileEntryType {
     Symlink,
 }
 
-pub(crate) async fn list_sftp_dir_result(
-    sftp: &SftpSession,
-    path: &str,
-) -> std::result::Result<Vec<RemoteFileEntry>, (String, russh_sftp::client::error::Error)> {
+pub(crate) async fn list_sftp_dir(sftp: &SftpSession, path: &str) -> Result<Vec<RemoteFileEntry>> {
     let entries = sftp
         .read_dir(path)
         .await
-        .map_err(|e| (format!("Failed to list directory '{}': {}", path, e), e))?;
+        .map_err(|e| anyhow::anyhow!("Failed to list directory '{}': {}", path, e))?;
     let mut result = Vec::new();
     for entry in entries {
         let name = entry.file_name();
@@ -108,13 +105,6 @@ pub(crate) async fn list_sftp_dir_result(
             .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
     });
     Ok(result)
-}
-
-#[allow(dead_code)] // Used by SSH integration tests and callers needing anyhow::Result.
-pub(crate) async fn list_sftp_dir(sftp: &SftpSession, path: &str) -> Result<Vec<RemoteFileEntry>> {
-    list_sftp_dir_result(sftp, path)
-        .await
-        .map_err(|(msg, _)| anyhow::anyhow!(msg))
 }
 
 /// Standalone SFTP client — opens an SSH connection and SFTP subsystem

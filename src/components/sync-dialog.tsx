@@ -61,11 +61,6 @@ import {
   computeSyncSummary,
   compareDirectories,
 } from "@/lib/sync-types";
-import {
-  DEFAULT_TRANSFER_CONCURRENCY,
-  groupByPathDepth,
-  runWithConcurrency,
-} from "@/lib/transfer-concurrency";
 
 // ── Props ──
 
@@ -265,30 +260,24 @@ export function SyncDialog({
 
     cancelRef.current = false;
 
-    const createDirEntries = checkedEntries.filter(
-      (e) => e.action === "create-dir",
-    );
-    const fileTransferEntries = checkedEntries
-      .filter((e) => e.action === "upload" || e.action === "download")
-      .sort((a, b) => a.relativePath.localeCompare(b.relativePath));
-    const deleteEntries = checkedEntries.filter(
-      (e) => e.action === "delete-remote",
-    );
-    const otherEntries = checkedEntries.filter(
-      (e) =>
-        e.action !== "create-dir" &&
-        e.action !== "upload" &&
-        e.action !== "download" &&
-        e.action !== "delete-remote",
-    );
+    // Sort: directories first (so we create dirs before uploading into them)
+    const sorted = [...checkedEntries].sort((a, b) => {
+      if (a.action === "create-dir" && b.action !== "create-dir") return -1;
+      if (a.action !== "create-dir" && b.action === "create-dir") return 1;
+      // Delete in reverse order (deepest first)
+      if (a.action === "delete-remote" && b.action === "delete-remote") {
+        return b.relativePath.length - a.relativePath.length;
+      }
+      return a.relativePath.localeCompare(b.relativePath);
+    });
 
-    const totalBytes = checkedEntries.reduce(
+    const totalBytes = sorted.reduce(
       (s, e) => s + (e.action === "upload" ? (e.localSize ?? 0) : 0),
       0,
     );
     setProgress({
       phase: "syncing",
-      totalItems: checkedEntries.length,
+      totalItems: sorted.length,
       processedItems: 0,
       bytesTransferred: 0,
       totalBytes,
@@ -298,20 +287,18 @@ export function SyncDialog({
     let bytesTransferred = 0;
     let errorCount = 0;
 
-    const handleCancelled = () => {
-      setProgress((p) => ({
-        ...p,
-        phase: "cancelled",
-        processedItems,
-        bytesTransferred,
-      }));
-      toast.info(t('syncDialog.syncCancelled'));
-    };
+    for (const entry of sorted) {
+      if (cancelRef.current) {
+        setProgress((p) => ({ ...p, phase: "cancelled" }));
+        toast.info(t('syncDialog.syncCancelled'));
+        return;
+      }
 
-    const runEntry = async (entry: SyncEntry) => {
       setProgress((p) => ({
         ...p,
+        processedItems,
         currentItem: entry.relativePath,
+        bytesTransferred,
       }));
 
       try {
@@ -362,79 +349,13 @@ export function SyncDialog({
           }
         }
       } catch (err) {
-        if (!cancelRef.current) {
-          errorCount++;
-          toast.error(t('syncDialog.toastFailed', { path: entry.relativePath }), {
-            description: err instanceof Error ? err.message : String(err),
-          });
-        }
+        errorCount++;
+        toast.error(t('syncDialog.toastFailed', { path: entry.relativePath }), {
+          description: err instanceof Error ? err.message : String(err),
+        });
       }
 
       processedItems++;
-      const nextProcessed = processedItems;
-      const nextBytes = bytesTransferred;
-      setProgress((p) => ({
-        ...p,
-        processedItems: Math.max(p.processedItems, nextProcessed),
-        bytesTransferred: Math.max(p.bytesTransferred, nextBytes),
-      }));
-    };
-
-    // Phase 1: Create remote directories level-by-level (parents before children)
-    for (const wave of groupByPathDepth(
-      createDirEntries,
-      (e) => e.relativePath,
-      "asc",
-    )) {
-      const { cancelled } = await runWithConcurrency(wave, {
-        concurrency: DEFAULT_TRANSFER_CONCURRENCY,
-        isCancelled: () => cancelRef.current,
-        worker: runEntry,
-      });
-      if (cancelled || cancelRef.current) {
-        handleCancelled();
-        return;
-      }
-    }
-
-    // Phase 2: Transfer files with bounded concurrency after all directories exist
-    {
-      const { cancelled } = await runWithConcurrency(fileTransferEntries, {
-        concurrency: DEFAULT_TRANSFER_CONCURRENCY,
-        isCancelled: () => cancelRef.current,
-        worker: runEntry,
-      });
-      if (cancelled || cancelRef.current) {
-        handleCancelled();
-        return;
-      }
-    }
-
-    // Phase 3: Delete remote items from deepest paths upward (children before parents)
-    for (const wave of groupByPathDepth(
-      deleteEntries,
-      (e) => e.relativePath,
-      "desc",
-    )) {
-      const { cancelled } = await runWithConcurrency(wave, {
-        concurrency: DEFAULT_TRANSFER_CONCURRENCY,
-        isCancelled: () => cancelRef.current,
-        worker: runEntry,
-      });
-      if (cancelled || cancelRef.current) {
-        handleCancelled();
-        return;
-      }
-    }
-
-    // Account for any remaining no-op checked entries
-    if (otherEntries.length > 0) {
-      processedItems += otherEntries.length;
-    }
-
-    if (cancelRef.current) {
-      handleCancelled();
-      return;
     }
 
     setProgress((p) => ({
