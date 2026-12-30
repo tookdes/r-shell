@@ -1,6 +1,6 @@
 import React from "react";
 import { useTranslation } from 'react-i18next';
-import { Button } from "./ui/button";
+import { IconButton } from "./ui/icon-button";
 import { ArrowRight, ArrowLeft } from "lucide-react";
 
 interface TransferControlsProps {
@@ -23,26 +23,28 @@ export function TransferControls({
   const { t } = useTranslation();
   return (
     <div className="flex flex-col items-center justify-center gap-2 w-10 shrink-0 bg-muted/20">
-      <Button
+      <IconButton
         variant="ghost"
         size="icon"
         className="h-8 w-8"
+        aria-label={t('transferControls.uploadSelected', { count: localSelectionCount })}
         title={t('transferControls.uploadSelected', { count: localSelectionCount })}
         disabled={disabled || localSelectionCount === 0}
         onClick={onUpload}
       >
         <ArrowRight className="h-4 w-4" />
-      </Button>
-      <Button
+      </IconButton>
+      <IconButton
         variant="ghost"
         size="icon"
         className="h-8 w-8"
+        aria-label={t('transferControls.downloadSelected', { count: remoteSelectionCount })}
         title={t('transferControls.downloadSelected', { count: remoteSelectionCount })}
         disabled={disabled || remoteSelectionCount === 0}
         onClick={onDownload}
       >
         <ArrowLeft className="h-4 w-4" />
-      </Button>
+      </IconButton>
       {children}
     </div>
   );

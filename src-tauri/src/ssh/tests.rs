@@ -815,3 +815,775 @@ mod input_barrier_tests {
         assert!(cancel.is_cancelled());
     }
 }
+
+#[cfg(test)]
+mod sftp_session_reuse_tests {
+    use crate::commands::{sort_sync_file_entries, walk_sftp, walk_sftp_with_concurrency};
+    use crate::ssh::{AuthMethod, SshClient, SshConfig};
+    use russh::server::{Auth, Msg, Server as _, Session};
+    use russh::{Channel, ChannelId};
+    use russh_keys::key::KeyPair;
+    use russh_sftp::protocol::{
+        Attrs, Data, File, FileAttributes, Handle, Name, OpenFlags, Status, StatusCode,
+    };
+    use std::collections::HashMap;
+    use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+    use std::sync::{Arc, RwLock};
+    use std::time::{Duration, Instant};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::{TcpListener, TcpStream};
+    use tokio::sync::{mpsc, Notify};
+
+    type DirEntryList = Vec<(String, bool, u64)>;
+
+    #[derive(Clone, Default)]
+    struct InMemoryFs {
+        /// Map from directory path -> list of child entries (name, is_dir, size)
+        dirs: Arc<RwLock<HashMap<String, DirEntryList>>>,
+        /// Map from file path -> bytes
+        files: Arc<RwLock<HashMap<String, Vec<u8>>>>,
+        reject_close: Arc<std::sync::atomic::AtomicBool>,
+        creates: Arc<AtomicUsize>,
+    }
+
+    impl InMemoryFs {
+        fn insert_dir(&self, path: &str) {
+            let mut dirs = self.dirs.write().unwrap();
+            dirs.entry(path.to_string()).or_default();
+            if let Some((parent, name)) = split_parent(path) {
+                let entry = dirs.entry(parent.to_string()).or_default();
+                if !entry.iter().any(|(n, _, _)| n == name) {
+                    entry.push((name.to_string(), true, 0));
+                }
+            }
+        }
+
+        fn insert_file(&self, path: &str, content: Vec<u8>) {
+            let size = content.len() as u64;
+            self.files
+                .write()
+                .unwrap()
+                .insert(path.to_string(), content);
+            if let Some((parent, name)) = split_parent(path) {
+                let mut dirs = self.dirs.write().unwrap();
+                let entry = dirs.entry(parent.to_string()).or_default();
+                if let Some(existing) = entry.iter_mut().find(|(n, _, _)| n == name) {
+                    existing.2 = size;
+                } else {
+                    entry.push((name.to_string(), false, size));
+                }
+            }
+        }
+    }
+
+    fn split_parent(path: &str) -> Option<(&str, &str)> {
+        let trimmed = path.trim_end_matches('/');
+        if trimmed.is_empty() {
+            return None;
+        }
+        match trimmed.rfind('/') {
+            Some(0) => Some(("/", &trimmed[1..])),
+            Some(idx) => Some((&trimmed[..idx], &trimmed[idx + 1..])),
+            None => None,
+        }
+    }
+
+    struct MockSftpHandler {
+        fs: InMemoryFs,
+        next_handle: AtomicU64,
+        dir_handles: HashMap<String, (String, bool)>,
+        file_handles: HashMap<String, (String, bool)>,
+    }
+
+    impl MockSftpHandler {
+        fn new(fs: InMemoryFs) -> Self {
+            Self {
+                fs,
+                next_handle: AtomicU64::new(1),
+                dir_handles: HashMap::new(),
+                file_handles: HashMap::new(),
+            }
+        }
+
+        fn alloc_handle(&self) -> String {
+            self.next_handle.fetch_add(1, Ordering::Relaxed).to_string()
+        }
+    }
+
+    fn file_attrs(is_dir: bool, size: u64) -> FileAttributes {
+        FileAttributes {
+            size: Some(size),
+            permissions: Some(if is_dir { 0o040755 } else { 0o100644 }),
+            mtime: Some(1_700_000_000),
+            ..Default::default()
+        }
+    }
+
+    impl russh_sftp::server::Handler for MockSftpHandler {
+        type Error = StatusCode;
+
+        fn unimplemented(&self) -> Self::Error {
+            StatusCode::OpUnsupported
+        }
+
+        async fn open(
+            &mut self,
+            id: u32,
+            filename: String,
+            pflags: OpenFlags,
+            _attrs: FileAttributes,
+        ) -> Result<Handle, Self::Error> {
+            let is_write = pflags.contains(OpenFlags::WRITE) || pflags.contains(OpenFlags::CREATE);
+            if is_write {
+                self.fs.creates.fetch_add(1, Ordering::SeqCst);
+                if pflags.contains(OpenFlags::TRUNCATE)
+                    || !self.fs.files.read().unwrap().contains_key(&filename)
+                {
+                    self.fs.insert_file(&filename, Vec::new());
+                }
+            } else if !self.fs.files.read().unwrap().contains_key(&filename) {
+                return Err(StatusCode::NoSuchFile);
+            }
+            let handle = self.alloc_handle();
+            self.file_handles
+                .insert(handle.clone(), (filename, is_write));
+            Ok(Handle { id, handle })
+        }
+
+        async fn close(&mut self, id: u32, handle: String) -> Result<Status, Self::Error> {
+            self.dir_handles.remove(&handle);
+            let file = self.file_handles.remove(&handle);
+            if file.is_some_and(|(_, writable)| writable)
+                && self.fs.reject_close.load(Ordering::SeqCst)
+            {
+                return Err(StatusCode::Failure);
+            }
+            Ok(Status {
+                id,
+                status_code: StatusCode::Ok,
+                error_message: "ok".to_string(),
+                language_tag: "en-US".to_string(),
+            })
+        }
+
+        async fn read(
+            &mut self,
+            id: u32,
+            handle: String,
+            offset: u64,
+            len: u32,
+        ) -> Result<Data, Self::Error> {
+            let (path, _) = self
+                .file_handles
+                .get(&handle)
+                .ok_or(StatusCode::NoSuchFile)?;
+            let files = self.fs.files.read().unwrap();
+            let bytes = files.get(path).ok_or(StatusCode::NoSuchFile)?;
+            let start = offset as usize;
+            if start >= bytes.len() {
+                return Err(StatusCode::Eof);
+            }
+            let end = (start + len as usize).min(bytes.len());
+            Ok(Data {
+                id,
+                data: bytes[start..end].to_vec(),
+            })
+        }
+
+        async fn write(
+            &mut self,
+            id: u32,
+            handle: String,
+            offset: u64,
+            data: Vec<u8>,
+        ) -> Result<Status, Self::Error> {
+            let (path, _) = self
+                .file_handles
+                .get(&handle)
+                .ok_or(StatusCode::NoSuchFile)?
+                .clone();
+            {
+                let mut files = self.fs.files.write().unwrap();
+                let entry = files.entry(path.clone()).or_default();
+                let start = offset as usize;
+                let end = start + data.len();
+                if entry.len() < end {
+                    entry.resize(end, 0);
+                }
+                entry[start..end].copy_from_slice(&data);
+                let new_size = entry.len() as u64;
+                drop(files);
+                if let Some((parent, name)) = split_parent(&path) {
+                    let mut dirs = self.fs.dirs.write().unwrap();
+                    let list = dirs.entry(parent.to_string()).or_default();
+                    if let Some(existing) = list.iter_mut().find(|(n, _, _)| n == name) {
+                        existing.2 = new_size;
+                    } else {
+                        list.push((name.to_string(), false, new_size));
+                    }
+                }
+            }
+            Ok(Status {
+                id,
+                status_code: StatusCode::Ok,
+                error_message: "ok".to_string(),
+                language_tag: "en-US".to_string(),
+            })
+        }
+
+        async fn fstat(&mut self, id: u32, handle: String) -> Result<Attrs, Self::Error> {
+            let (path, _) = self
+                .file_handles
+                .get(&handle)
+                .ok_or(StatusCode::NoSuchFile)?;
+            let size = self
+                .fs
+                .files
+                .read()
+                .unwrap()
+                .get(path)
+                .map(|b| b.len() as u64)
+                .unwrap_or(0);
+            Ok(Attrs {
+                id,
+                attrs: file_attrs(false, size),
+            })
+        }
+
+        async fn opendir(&mut self, id: u32, path: String) -> Result<Handle, Self::Error> {
+            if !self.fs.dirs.read().unwrap().contains_key(&path) {
+                return Err(StatusCode::NoSuchFile);
+            }
+            let handle = self.alloc_handle();
+            self.dir_handles.insert(handle.clone(), (path, false));
+            Ok(Handle { id, handle })
+        }
+
+        async fn readdir(&mut self, id: u32, handle: String) -> Result<Name, Self::Error> {
+            let Some((path, done)) = self.dir_handles.get_mut(&handle) else {
+                return Err(StatusCode::NoSuchFile);
+            };
+            if *done {
+                return Err(StatusCode::Eof);
+            }
+            *done = true;
+            let entries = self
+                .fs
+                .dirs
+                .read()
+                .unwrap()
+                .get(path)
+                .cloned()
+                .unwrap_or_default();
+            let files = entries
+                .into_iter()
+                .map(|(name, is_dir, size)| File::new(name, file_attrs(is_dir, size)))
+                .collect();
+            Ok(Name { id, files })
+        }
+    }
+
+    #[derive(Clone)]
+    struct TestServerState {
+        fs: InMemoryFs,
+        channel_opens: Arc<AtomicUsize>,
+        sftp_subsystems: Arc<AtomicUsize>,
+        drop_active_sftp: Arc<Notify>,
+    }
+
+    #[derive(Clone)]
+    struct TestSshServer {
+        state: TestServerState,
+    }
+
+    struct TestSshHandler {
+        state: TestServerState,
+        channels: HashMap<ChannelId, Channel<Msg>>,
+    }
+
+    impl russh::server::Server for TestSshServer {
+        type Handler = TestSshHandler;
+
+        fn new_client(&mut self, _peer_addr: Option<std::net::SocketAddr>) -> Self::Handler {
+            TestSshHandler {
+                state: self.state.clone(),
+                channels: HashMap::new(),
+            }
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl russh::server::Handler for TestSshHandler {
+        type Error = russh::Error;
+
+        async fn auth_password(
+            &mut self,
+            _user: &str,
+            _password: &str,
+        ) -> Result<Auth, Self::Error> {
+            Ok(Auth::Accept)
+        }
+
+        async fn channel_open_session(
+            &mut self,
+            channel: Channel<Msg>,
+            _session: &mut Session,
+        ) -> Result<bool, Self::Error> {
+            self.state.channel_opens.fetch_add(1, Ordering::SeqCst);
+            self.channels.insert(channel.id(), channel);
+            Ok(true)
+        }
+
+        async fn subsystem_request(
+            &mut self,
+            channel_id: ChannelId,
+            name: &str,
+            session: &mut Session,
+        ) -> Result<(), Self::Error> {
+            if name == "sftp" {
+                self.state.sftp_subsystems.fetch_add(1, Ordering::SeqCst);
+                if let Some(channel) = self.channels.remove(&channel_id) {
+                    session.channel_success(channel_id);
+                    let sftp_handler = MockSftpHandler::new(self.state.fs.clone());
+                    let drop_notify = Arc::clone(&self.state.drop_active_sftp);
+                    let handle = session.handle();
+                    tokio::spawn(async move {
+                        let stream = channel.into_stream();
+                        russh_sftp::server::run(stream, sftp_handler).await;
+                    });
+                    tokio::spawn(async move {
+                        drop_notify.notified().await;
+                        let _ = handle.close(channel_id).await;
+                    });
+                }
+            }
+            Ok(())
+        }
+    }
+
+    /// Spawns a pipelined TCP delay proxy that adds `one_way` delay to every
+    /// packet in each direction (total RTT = 2 * one_way) without serializing
+    /// concurrent in-flight packets.
+    async fn spawn_latency_proxy(target_port: u16, rtt: Duration) -> u16 {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let one_way = rtt / 2;
+
+        tokio::spawn(async move {
+            while let Ok((client_stream, _)) = listener.accept().await {
+                let Ok(server_stream) = TcpStream::connect(("127.0.0.1", target_port)).await else {
+                    continue;
+                };
+                let _ = client_stream.set_nodelay(true);
+                let _ = server_stream.set_nodelay(true);
+
+                let (mut c_read, mut c_write) = client_stream.into_split();
+                let (mut s_read, mut s_write) = server_stream.into_split();
+
+                let (c2s_tx, mut c2s_rx) = mpsc::unbounded_channel::<(Instant, Vec<u8>)>();
+                let (s2c_tx, mut s2c_rx) = mpsc::unbounded_channel::<(Instant, Vec<u8>)>();
+
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 65536];
+                    while let Ok(n) = c_read.read(&mut buf).await {
+                        if n == 0 {
+                            break;
+                        }
+                        if c2s_tx
+                            .send((Instant::now() + one_way, buf[..n].to_vec()))
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                });
+
+                tokio::spawn(async move {
+                    while let Some((deliver_at, chunk)) = c2s_rx.recv().await {
+                        tokio::time::sleep_until(deliver_at.into()).await;
+                        if s_write.write_all(&chunk).await.is_err() {
+                            break;
+                        }
+                    }
+                });
+
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 65536];
+                    while let Ok(n) = s_read.read(&mut buf).await {
+                        if n == 0 {
+                            break;
+                        }
+                        if s2c_tx
+                            .send((Instant::now() + one_way, buf[..n].to_vec()))
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                });
+
+                tokio::spawn(async move {
+                    while let Some((deliver_at, chunk)) = s2c_rx.recv().await {
+                        tokio::time::sleep_until(deliver_at.into()).await;
+                        if c_write.write_all(&chunk).await.is_err() {
+                            break;
+                        }
+                    }
+                });
+            }
+        });
+
+        port
+    }
+
+    async fn spawn_test_ssh_server(fs: InMemoryFs, rtt: Duration) -> (u16, TestServerState) {
+        let mut config = russh::server::Config::default();
+        config.keys.push(KeyPair::generate_ed25519());
+        let config = Arc::new(config);
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let ssh_port = listener.local_addr().unwrap().port();
+
+        let state = TestServerState {
+            fs,
+            channel_opens: Arc::new(AtomicUsize::new(0)),
+            sftp_subsystems: Arc::new(AtomicUsize::new(0)),
+            drop_active_sftp: Arc::new(Notify::new()),
+        };
+
+        let mut server = TestSshServer {
+            state: state.clone(),
+        };
+        tokio::spawn(async move {
+            let _ = server.run_on_socket(config, &listener).await;
+        });
+
+        let connect_port = if rtt.is_zero() {
+            ssh_port
+        } else {
+            spawn_latency_proxy(ssh_port, rtt).await
+        };
+
+        (connect_port, state)
+    }
+
+    async fn connect_test_client(port: u16) -> SshClient {
+        let mut client = SshClient::new();
+        client
+            .connect(&SshConfig {
+                host: "127.0.0.1".to_string(),
+                port,
+                username: "testuser".to_string(),
+                auth_method: AuthMethod::Password {
+                    password: "testpass".to_string(),
+                },
+                connection_timeout_secs: Some(10),
+                keepalive_interval_secs: Some(0),
+                verify_host_key: false,
+                proxy: None,
+                startup_command: None,
+                compression: false,
+                keepalive_max: Some(3),
+            })
+            .await
+            .expect("connect to local test SSH server");
+        client
+    }
+
+    #[tokio::test]
+    async fn ssh_client_reuses_single_sftp_session_across_batch_transfers_and_clears_on_disconnect()
+    {
+        let fs = InMemoryFs::default();
+        fs.insert_dir("/work");
+        let (port, state) = spawn_test_ssh_server(fs, Duration::ZERO).await;
+        let mut client = connect_test_client(port).await;
+
+        let tmp = tempfile::tempdir().unwrap();
+
+        // Upload 8 files via upload_file_from_bytes and upload_file_progress concurrently
+        let client_arc = Arc::new(client);
+        let mut tasks = Vec::new();
+        for idx in 0..8 {
+            let c = Arc::clone(&client_arc);
+            let local_path = tmp.path().join(format!("up-{idx}.txt"));
+            let payload = format!("payload-{idx}");
+            std::fs::write(&local_path, &payload).unwrap();
+            tasks.push(tokio::spawn(async move {
+                let remote_a = format!("/work/bytes-{idx}.txt");
+                c.upload_file_from_bytes(payload.as_bytes(), &remote_a)
+                    .await
+                    .unwrap();
+                let remote_b = format!("/work/file-{idx}.txt");
+                c.upload_file(local_path.to_str().unwrap(), &remote_b)
+                    .await
+                    .unwrap();
+                let got = c.download_file_to_memory(&remote_a).await.unwrap();
+                assert_eq!(got, payload.as_bytes());
+            }));
+        }
+        for task in tasks {
+            task.await.unwrap();
+        }
+
+        // Download files via download_file_progress as well
+        for idx in 0..4 {
+            let out_path = tmp.path().join(format!("down-{idx}.txt"));
+            let remote = format!("/work/file-{idx}.txt");
+            let n = client_arc
+                .download_file(&remote, out_path.to_str().unwrap())
+                .await
+                .unwrap();
+            assert_eq!(n, format!("payload-{idx}").len() as u64);
+            assert_eq!(
+                std::fs::read_to_string(&out_path).unwrap(),
+                format!("payload-{idx}")
+            );
+        }
+
+        // Regression check: must open at most ONE SSH channel / SFTP subsystem across the entire batch
+        assert_eq!(
+            state.channel_opens.load(Ordering::SeqCst),
+            1,
+            "SshClient must reuse one cached SFTP channel instead of opening one per file"
+        );
+        assert_eq!(state.sftp_subsystems.load(Ordering::SeqCst), 1);
+
+        client = Arc::try_unwrap(client_arc).ok().unwrap();
+        assert!(client.sftp_session.lock().await.is_some());
+        client.disconnect().await.unwrap();
+        assert!(
+            client.sftp_session.lock().await.is_none(),
+            "disconnect() must clear the cached SFTP session"
+        );
+    }
+
+    #[tokio::test]
+    async fn ssh_client_invalidates_and_reopens_stale_sftp_session_once() {
+        let fs = InMemoryFs::default();
+        fs.insert_dir("/work");
+        fs.insert_file("/work/hello.txt", b"hello-world".to_vec());
+        let (port, state) = spawn_test_ssh_server(fs, Duration::ZERO).await;
+        let mut client = connect_test_client(port).await;
+
+        let first = client
+            .download_file_to_memory("/work/hello.txt")
+            .await
+            .unwrap();
+        assert_eq!(first, b"hello-world");
+        assert_eq!(state.sftp_subsystems.load(Ordering::SeqCst), 1);
+
+        // Simulate a stale/dropped SFTP channel while the SSH connection stays alive
+        state.drop_active_sftp.notify_one();
+        tokio::time::sleep(Duration::from_millis(30)).await;
+
+        // Next transfer must transparently invalidate and reopen the SFTP session once
+        let second = client
+            .download_file_to_memory("/work/hello.txt")
+            .await
+            .unwrap();
+        assert_eq!(second, b"hello-world");
+        assert_eq!(state.sftp_subsystems.load(Ordering::SeqCst), 2);
+
+        // Subsequent transfer reuses the newly reopened session
+        client
+            .upload_file_from_bytes(b"updated", "/work/new.txt")
+            .await
+            .unwrap();
+        assert_eq!(state.sftp_subsystems.load(Ordering::SeqCst), 2);
+
+        client.disconnect().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn failed_remote_close_is_not_reported_as_success_or_replayed() {
+        let fs = InMemoryFs::default();
+        fs.insert_dir("/work");
+        fs.reject_close.store(true, Ordering::SeqCst);
+        let (port, _) = spawn_test_ssh_server(fs.clone(), Duration::ZERO).await;
+        let mut client = connect_test_client(port).await;
+        assert!(client
+            .upload_file_from_bytes(b"one", "/work/one")
+            .await
+            .is_err());
+        assert_eq!(fs.creates.load(Ordering::SeqCst), 1);
+        assert!(client.sftp_session.lock().await.is_none());
+        let tmp = tempfile::tempdir().unwrap();
+        let local_path = tmp.path().join("two");
+        std::fs::write(&local_path, b"two").unwrap();
+        assert!(client
+            .upload_file(local_path.to_str().unwrap(), "/work/two")
+            .await
+            .is_err());
+        assert_eq!(fs.creates.load(Ordering::SeqCst), 2);
+        fs.reject_close.store(false, Ordering::SeqCst);
+        client
+            .upload_file_from_bytes(b"three", "/work/three")
+            .await
+            .unwrap();
+        assert_eq!(fs.creates.load(Ordering::SeqCst), 3);
+        client.disconnect().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn walk_sftp_matches_serial_output() {
+        let fs = InMemoryFs::default();
+        fs.insert_dir("/tree");
+        for d in 0..16 {
+            let dir_path = format!("/tree/dir_{d:02}");
+            fs.insert_dir(&dir_path);
+            fs.insert_file(&format!("{dir_path}/keep.txt"), b"ok".to_vec());
+            fs.insert_file(&format!("{dir_path}/ignore.log"), b"log".to_vec());
+        }
+        fs.insert_dir("/tree/node_modules");
+        fs.insert_file("/tree/node_modules/pkg.js", b"js".to_vec());
+
+        // Correctness is deterministic; elapsed time is measured only by the ignored benchmark.
+        let (port, state) = spawn_test_ssh_server(fs, Duration::from_millis(12)).await;
+        let mut client = connect_test_client(port).await;
+        let sftp = client.get_or_open_sftp_session().await.unwrap();
+        let excludes = vec!["node_modules".to_string(), "*.log".to_string()];
+
+        let mut serial_entries = walk_sftp_with_concurrency(&sftp, "/tree", &excludes, 1)
+            .await
+            .unwrap();
+        sort_sync_file_entries(&mut serial_entries);
+
+        let mut concurrent_entries = walk_sftp(&sftp, "/tree", &excludes).await.unwrap();
+        sort_sync_file_entries(&mut concurrent_entries);
+
+        assert_eq!(
+            serial_entries.len(),
+            concurrent_entries.len(),
+            "concurrent walk must return the exact same number of entries"
+        );
+        for (a, b) in serial_entries.iter().zip(concurrent_entries.iter()) {
+            assert_eq!(a.relative_path, b.relative_path);
+            assert_eq!(a.name, b.name);
+            assert_eq!(a.size, b.size);
+            assert_eq!(a.file_type, b.file_type);
+        }
+        assert!(
+            !concurrent_entries
+                .iter()
+                .any(|e| e.relative_path.contains("node_modules") || e.name.ends_with(".log")),
+            "exclude patterns must filter both directories and extension patterns"
+        );
+
+        assert_eq!(state.sftp_subsystems.load(Ordering::SeqCst), 1);
+
+        client.disconnect().await.unwrap();
+    }
+
+    /// Full before-and-after benchmark on a 50-directory, 200-file fixture over a 50 ms RTT link.
+    /// Run with: `cargo test benchmark_50_dirs_200_files_over_50ms_rtt -- --ignored --nocapture`
+    #[tokio::test]
+    #[ignore]
+    async fn benchmark_50_dirs_200_files_over_50ms_rtt() {
+        let fs = InMemoryFs::default();
+        fs.insert_dir("/bench");
+        let mut file_paths = Vec::with_capacity(200);
+        for d in 0..50 {
+            let dir_path = format!("/bench/dir_{d:02}");
+            fs.insert_dir(&dir_path);
+            for f in 0..4 {
+                let path = format!("{dir_path}/file_{f}.bin");
+                fs.insert_file(&path, vec![b'x'; 512]);
+                file_paths.push(path);
+            }
+        }
+        assert_eq!(file_paths.len(), 200);
+
+        let (port, state) = spawn_test_ssh_server(fs, Duration::from_millis(50)).await;
+        let client = Arc::new(connect_test_client(port).await);
+        let sftp = client.get_or_open_sftp_session().await.unwrap();
+
+        // 1. Directory walk benchmark: serial (concurrency=1) vs bounded concurrent (concurrency=8)
+        let walk_serial_start = Instant::now();
+        let mut serial_walk = walk_sftp_with_concurrency(&sftp, "/bench", &[], 1)
+            .await
+            .unwrap();
+        let walk_serial_elapsed = walk_serial_start.elapsed();
+        sort_sync_file_entries(&mut serial_walk);
+
+        let walk_conc_start = Instant::now();
+        let mut conc_walk = walk_sftp(&sftp, "/bench", &[]).await.unwrap();
+        let walk_conc_elapsed = walk_conc_start.elapsed();
+        sort_sync_file_entries(&mut conc_walk);
+
+        assert_eq!(serial_walk.len(), 250);
+        assert_eq!(conc_walk.len(), 250);
+        let walk_speedup =
+            walk_serial_elapsed.as_secs_f64() / walk_conc_elapsed.as_secs_f64().max(1e-6);
+
+        // 2. Multi-file SSH transfer benchmark (200 files):
+        //    Baseline: serial transfers opening a fresh SFTP channel per file
+        let baseline_channels_before = state.sftp_subsystems.load(Ordering::SeqCst);
+        let transfer_baseline_start = Instant::now();
+        for path in &file_paths {
+            let per_file_sftp = client.open_sftp_session().await.unwrap();
+            let mut f = per_file_sftp.open(path).await.unwrap();
+            let mut buf = Vec::new();
+            f.read_to_end(&mut buf).await.unwrap();
+            assert_eq!(buf.len(), 512);
+        }
+        let transfer_baseline_elapsed = transfer_baseline_start.elapsed();
+        let baseline_channels_opened =
+            state.sftp_subsystems.load(Ordering::SeqCst) - baseline_channels_before;
+
+        //    Optimized: 4-way bounded concurrent transfers over the single cached SFTP session
+        let opt_channels_before = state.sftp_subsystems.load(Ordering::SeqCst);
+        let transfer_opt_start = Instant::now();
+        let sem = Arc::new(tokio::sync::Semaphore::new(4));
+        let mut handles = Vec::with_capacity(file_paths.len());
+        for path in file_paths {
+            let c = Arc::clone(&client);
+            let permit = Arc::clone(&sem);
+            handles.push(tokio::spawn(async move {
+                let _guard = permit.acquire_owned().await.unwrap();
+                let data = c.download_file_to_memory(&path).await.unwrap();
+                assert_eq!(data.len(), 512);
+            }));
+        }
+        for h in handles {
+            h.await.unwrap();
+        }
+        let transfer_opt_elapsed = transfer_opt_start.elapsed();
+        let opt_channels_opened =
+            state.sftp_subsystems.load(Ordering::SeqCst) - opt_channels_before;
+        let transfer_speedup =
+            transfer_baseline_elapsed.as_secs_f64() / transfer_opt_elapsed.as_secs_f64().max(1e-6);
+
+        println!(
+            "\n=== 50-dir / 200-file / 50ms RTT Benchmark ===\n\
+             list_remote_files_recursive:\n\
+               baseline (serial):     {:?}\n\
+               optimized (8-way):     {:?}\n\
+               speedup:               {:.2}x\n\
+             200-file SSH download batch:\n\
+               baseline (per-file):   {:?} (new SFTP channels: {})\n\
+               optimized (cached+4x): {:?} (new SFTP channels: {})\n\
+               speedup:               {:.2}x\n",
+            walk_serial_elapsed,
+            walk_conc_elapsed,
+            walk_speedup,
+            transfer_baseline_elapsed,
+            baseline_channels_opened,
+            transfer_opt_elapsed,
+            opt_channels_opened,
+            transfer_speedup,
+        );
+
+        assert_eq!(baseline_channels_opened, 200);
+        assert_eq!(opt_channels_opened, 0); // Reused the already-cached single SFTP session!
+        assert!(
+            walk_speedup >= 3.0,
+            "expected >=3x walk speedup, got {:.2}x",
+            walk_speedup
+        );
+        assert!(
+            transfer_speedup >= 3.0,
+            "expected >=3x transfer speedup, got {:.2}x",
+            transfer_speedup
+        );
+    }
+}

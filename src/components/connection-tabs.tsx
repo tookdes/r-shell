@@ -1,7 +1,7 @@
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import { X, Plus, XCircle, ArrowRight, ArrowLeft, Copy, RefreshCw } from 'lucide-react';
-import { Button } from './ui/button';
+import { IconButton } from './ui/icon-button';
 import {
   Tabs,
   TabBarList,
@@ -153,7 +153,7 @@ export function ConnectionTabs({
         </TabBarList>
       </Tabs>
 
-      <Button
+      <IconButton
         type="button"
         variant="ghost"
         size="sm"
@@ -162,7 +162,7 @@ export function ConnectionTabs({
         onClick={onNewTab}
       >
         <Plus className="w-4 h-4" />
-      </Button>
+      </IconButton>
     </div>
   );
 }

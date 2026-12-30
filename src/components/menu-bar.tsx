@@ -4,6 +4,7 @@ import { getCurrentWindow } from '@tauri-apps/api/window';
 import { exit } from '@tauri-apps/plugin-process';
 import { invoke } from '@tauri-apps/api/core';
 import { Button } from './ui/button';
+import { IconButton } from './ui/icon-button';
 import { Separator } from './ui/separator';
 import { 
   DropdownMenu, 
@@ -466,14 +467,21 @@ export function MenuBar({
 
           <Tooltip>
             <TooltipTrigger asChild>
-              <Button variant="ghost" size="sm" className="h-7 w-7 p-0" onClick={onToggleLeftSidebar}>
+              <IconButton
+                variant="ghost"
+                size="sm"
+                className="h-7 w-7 p-0"
+                aria-label={t('connectionManager.title')}
+                aria-pressed={leftSidebarVisible}
+                onClick={onToggleLeftSidebar}
+              >
                 {leftSidebarVisible
                   ? <PanelLeftClose className="w-4 h-4" />
                   : <PanelLeftOpen className="w-4 h-4" />}
-              </Button>
+              </IconButton>
             </TooltipTrigger>
             <TooltipContent className="flex items-center gap-2">
-              <span>{t(leftSidebarVisible ? 'common.hide' : 'common.show')} {t('menuBar.toggleConnectionManager')}</span>
+              <span>{t(leftSidebarVisible ? 'common.hide' : 'common.show')} {t('connectionManager.title')}</span>
               <kbd className="rounded border border-border bg-muted px-1 py-0.5 font-mono text-[10px] text-muted-foreground">
                 {formatShortcut(DEFAULT_LAYOUT_SHORTCUTS.toggleLeftSidebar)}
               </kbd>
@@ -482,14 +490,21 @@ export function MenuBar({
 
           <Tooltip>
             <TooltipTrigger asChild>
-              <Button variant="ghost" size="sm" className="h-7 w-7 p-0" onClick={onToggleBottomPanel}>
+              <IconButton
+                variant="ghost"
+                size="sm"
+                className="h-7 w-7 p-0"
+                aria-label={t('app.fileBrowser')}
+                aria-pressed={bottomPanelVisible}
+                onClick={onToggleBottomPanel}
+              >
                 {bottomPanelVisible
                   ? <PanelBottomClose className="w-4 h-4" />
                   : <PanelBottomOpen className="w-4 h-4" />}
-              </Button>
+              </IconButton>
             </TooltipTrigger>
             <TooltipContent className="flex items-center gap-2">
-              <span>{t(bottomPanelVisible ? 'common.hide' : 'common.show')} {t('menuBar.toggleFileBrowser')}</span>
+              <span>{t(bottomPanelVisible ? 'common.hide' : 'common.show')} {t('app.fileBrowser')}</span>
               <kbd className="rounded border border-border bg-muted px-1 py-0.5 font-mono text-[10px] text-muted-foreground">
                 {formatShortcut(DEFAULT_LAYOUT_SHORTCUTS.toggleBottomPanel)}
               </kbd>
@@ -498,14 +513,21 @@ export function MenuBar({
 
           <Tooltip>
             <TooltipTrigger asChild>
-              <Button variant="ghost" size="sm" className="h-7 w-7 p-0" onClick={onToggleRightSidebar}>
+              <IconButton
+                variant="ghost"
+                size="sm"
+                className="h-7 w-7 p-0"
+                aria-label={t('app.monitor')}
+                aria-pressed={rightSidebarVisible}
+                onClick={onToggleRightSidebar}
+              >
                 {rightSidebarVisible
                   ? <PanelRightClose className="w-4 h-4" />
                   : <PanelRightOpen className="w-4 h-4" />}
-              </Button>
+              </IconButton>
             </TooltipTrigger>
             <TooltipContent className="flex items-center gap-2">
-              <span>{t(rightSidebarVisible ? 'common.hide' : 'common.show')} {t('menuBar.toggleMonitorPanel')}</span>
+              <span>{t(rightSidebarVisible ? 'common.hide' : 'common.show')} {t('app.monitor')}</span>
               <kbd className="rounded border border-border bg-muted px-1 py-0.5 font-mono text-[10px] text-muted-foreground">
                 {formatShortcut(DEFAULT_LAYOUT_SHORTCUTS.toggleRightSidebar)}
               </kbd>
@@ -514,14 +536,16 @@ export function MenuBar({
 
           <Tooltip>
             <TooltipTrigger asChild>
-              <Button
+              <IconButton
                 variant="ghost"
                 size="sm"
                 className={`h-7 w-7 p-0 ${zenMode ? 'bg-accent' : ''}`}
+                aria-label={t('menuBar.toggleZenMode')}
+                aria-pressed={zenMode}
                 onClick={onToggleZenMode}
               >
                 <Maximize2 className="w-4 h-4" />
-              </Button>
+              </IconButton>
             </TooltipTrigger>
             <TooltipContent className="flex items-center gap-2">
               <span>{t('menuBar.toggleZenMode')}</span>
@@ -535,9 +559,14 @@ export function MenuBar({
             <Tooltip>
               <TooltipTrigger asChild>
                 <DropdownMenuTrigger asChild>
-                  <Button variant="ghost" size="sm" className="h-7 w-7 p-0">
+                  <IconButton
+                    variant="ghost"
+                    size="sm"
+                    className="h-7 w-7 p-0"
+                    aria-label={t('menuBar.layoutPresets')}
+                  >
                     <LayoutGrid className="w-4 h-4" />
-                  </Button>
+                  </IconButton>
                 </DropdownMenuTrigger>
               </TooltipTrigger>
               <TooltipContent>{t('menuBar.layoutPresets')}</TooltipContent>
@@ -556,9 +585,15 @@ export function MenuBar({
 
           <Tooltip>
             <TooltipTrigger asChild>
-              <Button variant="ghost" size="sm" className="h-7 w-7 p-0" onClick={onOpenSettings}>
+              <IconButton
+                variant="ghost"
+                size="sm"
+                className="h-7 w-7 p-0"
+                aria-label={t('common.options')}
+                onClick={onOpenSettings}
+              >
                 <Settings className="w-4 h-4" />
-              </Button>
+              </IconButton>
             </TooltipTrigger>
             <TooltipContent>{t('common.options')}</TooltipContent>
           </Tooltip>

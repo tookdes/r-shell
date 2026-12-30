@@ -8,6 +8,8 @@ import { computeFitScale, translateCoordinates } from '@/lib/desktop-utils';
 import { getWebSocketUrl } from '@/lib/websocket-endpoint';
 import { Monitor, RefreshCw } from 'lucide-react';
 import { Button } from './ui/button';
+import { cn, FOCUS_VISIBLE_RING_CLASS } from './ui/utils';
+import { announce } from '@/lib/live-announcer';
 
 interface DesktopViewerProps {
   connectionId: string;
@@ -37,6 +39,16 @@ export function DesktopViewer({
   const [isFullScreen, setIsFullScreen] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
   const wsRef = useRef<WebSocket | null>(null);
+  const prevConnectedRef = useRef(isConnected);
+
+  useEffect(() => {
+    if (isConnected && isLoading) {
+      announce(t('desktopViewer.connectingTo', { name: connectionName }), 'polite');
+    } else if (!isConnected && prevConnectedRef.current) {
+      announce(t('desktopViewer.desktopDisconnected'), 'polite');
+    }
+    prevConnectedRef.current = isConnected;
+  }, [isConnected, isLoading, connectionName, t]);
 
   // Calculate displayed dimensions
   const [containerSize, setContainerSize] = useState({ width: 0, height: 0 });
@@ -157,7 +169,7 @@ export function DesktopViewer({
 
   // Handle keyboard events — forward to backend
   const handleKeyDown = useCallback((e: React.KeyboardEvent) => {
-    if (!isConnected) return;
+    if (!isConnected || e.target !== e.currentTarget) return;
 
     // Intercept Ctrl+V for clipboard paste: read local clipboard and send to remote
     if ((e.ctrlKey || e.metaKey) && e.key === 'v') {
@@ -184,7 +196,7 @@ export function DesktopViewer({
   }, [connectionId, isConnected]);
 
   const handleKeyUp = useCallback((e: React.KeyboardEvent) => {
-    if (!isConnected) return;
+    if (!isConnected || e.target !== e.currentTarget) return;
     e.preventDefault();
     pressedKeysRef.current.delete(e.keyCode);
     invoke('desktop_send_key', {
@@ -341,7 +353,12 @@ export function DesktopViewer({
     <div
       ref={containerRef}
       role="application"
-      className="h-full w-full relative bg-black focus:outline-none"
+      aria-label={connectionName}
+      className={cn(
+        'h-full w-full relative bg-black outline-none',
+        FOCUS_VISIBLE_RING_CLASS,
+        'focus-visible:ring-inset',
+      )}
       // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- Remote desktop viewport requires keyboard focus
       tabIndex={0}
       onKeyDown={handleKeyDown}
@@ -360,9 +377,11 @@ export function DesktopViewer({
 
       {/* Loading overlay */}
       {isLoading && (
-        <div className="absolute inset-0 flex items-center justify-center bg-background/80 z-40">
+        <div
+          className="absolute inset-0 flex items-center justify-center bg-background/80 z-40"
+        >
           <div className="text-center space-y-3">
-            <Monitor className="h-10 w-10 mx-auto text-primary animate-pulse" />
+            <Monitor aria-hidden="true" className="h-10 w-10 mx-auto text-primary animate-pulse" />
             <div>
               <p className="text-sm font-medium">{t('desktopViewer.connectingTo', { name: connectionName })}</p>
               <p className="text-xs text-muted-foreground">{protocol} • {host}</p>

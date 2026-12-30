@@ -39,6 +39,7 @@ import {
   AlertCircle,
 } from "lucide-react";
 import { Button } from "./ui/button";
+import { IconButton } from "./ui/icon-button";
 import { Input } from "./ui/input";
 
 import {
@@ -692,7 +693,7 @@ export function LogMonitor({
         {/* ── Row 1: Source selector ── */}
         <div className="flex items-center gap-1 px-2 py-1 border-b border-border bg-muted/30 shrink-0">
           <Select value={selectedSourceId} onValueChange={handleSourceChange}>
-            <SelectTrigger className="h-7 text-xs flex-1 min-w-0">
+            <SelectTrigger aria-label={t('logMonitor.a11y.logSource')} className="h-7 text-xs flex-1 min-w-0">
               <SelectValue placeholder={t('logMonitor.selectLogSource')} />
             </SelectTrigger>
             <SelectContent className="max-h-[300px]">
@@ -752,10 +753,11 @@ export function LogMonitor({
 
           <Tooltip>
             <TooltipTrigger asChild>
-              <Button
+              <IconButton
                 size="icon"
                 variant="ghost"
                 className="h-7 w-7 shrink-0"
+                aria-label={t('logMonitor.rediscoverSources')}
                 onClick={discoverSources}
                 disabled={isDiscovering}
               >
@@ -765,21 +767,23 @@ export function LogMonitor({
                     isDiscovering && "animate-spin"
                   )}
                 />
-              </Button>
+              </IconButton>
             </TooltipTrigger>
             <TooltipContent side="bottom">{t('logMonitor.rediscoverSources')}</TooltipContent>
           </Tooltip>
 
           <Tooltip>
             <TooltipTrigger asChild>
-              <Button
+              <IconButton
                 size="icon"
                 variant={showCustomInput ? "secondary" : "ghost"}
                 className="h-7 w-7 shrink-0"
+                aria-label={t('logMonitor.addCustomPath')}
+                aria-pressed={showCustomInput}
                 onClick={() => setShowCustomInput(!showCustomInput)}
               >
                 <Plus className="h-3.5 w-3.5" />
-              </Button>
+              </IconButton>
             </TooltipTrigger>
             <TooltipContent side="bottom">{t('logMonitor.addCustomPath')}</TooltipContent>
           </Tooltip>
@@ -789,13 +793,15 @@ export function LogMonitor({
           {/* Auto-refresh toggle */}
           <Tooltip>
             <TooltipTrigger asChild>
-              <Button
+              <IconButton
                 size="icon"
                 variant={autoRefresh ? "default" : "ghost"}
                 className={cn(
                   "h-7 w-7 shrink-0",
                   autoRefresh && "bg-green-600 hover:bg-green-700 text-white"
                 )}
+                aria-label={t('logMonitor.liveTail')}
+                aria-pressed={autoRefresh}
                 onClick={() => setAutoRefresh(!autoRefresh)}
                 disabled={!selectedSourceId}
               >
@@ -804,7 +810,7 @@ export function LogMonitor({
                 ) : (
                   <Play className="h-3.5 w-3.5" />
                 )}
-              </Button>
+              </IconButton>
             </TooltipTrigger>
             <TooltipContent side="bottom">
               {autoRefresh ? t('logMonitor.stopLiveTail') : t('logMonitor.startLiveTail')}
@@ -846,15 +852,16 @@ export function LogMonitor({
 
           <Tooltip>
             <TooltipTrigger asChild>
-              <Button
+              <IconButton
                 size="icon"
                 variant="ghost"
                 className="h-7 w-7 shrink-0"
+                aria-label={t('logMonitor.downloadLogs')}
                 onClick={handleDownload}
                 disabled={rawLines.length === 0}
               >
                 <Download className="h-3.5 w-3.5" />
-              </Button>
+              </IconButton>
             </TooltipTrigger>
             <TooltipContent side="bottom">{t('logMonitor.downloadLogs')}</TooltipContent>
           </Tooltip>
@@ -864,6 +871,7 @@ export function LogMonitor({
         {showCustomInput && (
           <div className="flex items-center gap-1.5 px-2 py-1 border-b border-border bg-muted/20 shrink-0">
             <Input
+              aria-label={t('logMonitor.addCustomPath')}
               placeholder={t('logMonitor.customPathPlaceholder')}
               value={customPath}
               onChange={(e) => setCustomPath(e.target.value)}
@@ -882,14 +890,15 @@ export function LogMonitor({
             >
               {t('logMonitor.add')}
             </Button>
-            <Button
+            <IconButton
               size="icon"
               variant="ghost"
               className="h-7 w-7"
+              aria-label={t('common.close')}
               onClick={() => setShowCustomInput(false)}
             >
               <X className="h-3.5 w-3.5" />
-            </Button>
+            </IconButton>
           </div>
         )}
 
@@ -899,6 +908,7 @@ export function LogMonitor({
           <div className="relative flex-1 min-w-0">
             <Search className="absolute left-2 top-1/2 -translate-y-1/2 h-3 w-3 text-muted-foreground pointer-events-none" />
             <Input
+              aria-label={t('logMonitor.a11y.searchLogs')}
               placeholder={t('logMonitor.searchLogs')}
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
@@ -966,7 +976,7 @@ export function LogMonitor({
             value={String(lineCount)}
             onValueChange={(v) => setLineCount(Number(v))}
           >
-            <SelectTrigger className="h-7 w-[70px] text-[10px] shrink-0">
+            <SelectTrigger aria-label={t('logMonitor.a11y.lineCount')} className="h-7 w-[70px] text-[10px] shrink-0">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>

@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react'
 import { useTranslation } from 'react-i18next';
 import { ChevronRight, ChevronDown, Folder, FolderOpen, Monitor, Server, HardDrive, Plus, Pencil, Copy, Trash2, FolderPlus, FolderEdit, Zap, Clock, ArrowUp, ArrowDown, FolderInput } from 'lucide-react';
 import { Button } from './ui/button';
+import { IconButton } from './ui/icon-button';
 import { Badge } from './ui/badge';
 import { Separator } from './ui/separator';
 import { Input } from './ui/input';
@@ -876,13 +877,18 @@ export function ConnectionManager({
           <div className="absolute bottom-0 right-0 h-0.5 bg-primary rounded" style={{ left: `${level * 16 + 8}px` }} />
         )}
         {node.type === 'folder' && (
-          <Button
-            type="button"
+          <IconButton
             variant="ghost"
             size="sm"
+            className="p-0 h-6 w-6 shrink-0"
+            aria-label={t(
+              node.isExpanded
+                ? 'connectionManager.collapseFolder'
+                : 'connectionManager.expandFolder',
+              { name: node.name }
+            )}
             tabIndex={-1}
-            aria-hidden="true"
-            className="p-0 h-4 w-4"
+            aria-expanded={node.isExpanded}
             onClick={(e) => {
               e.stopPropagation();
               toggleExpanded(node.id);
@@ -892,9 +898,9 @@ export function ConnectionManager({
               <ChevronDown className="w-3 h-3" /> :
               <ChevronRight className="w-3 h-3" />
             }
-          </Button>
+          </IconButton>
         )}
-        {node.type === 'connection' && <div className="w-4" />}
+        {node.type === 'connection' && <div className="w-6 shrink-0" />}
 
         <div className="relative">
           {getIcon(node)}
@@ -1102,9 +1108,14 @@ export function ConnectionManager({
               <Tooltip>
                 <TooltipTrigger asChild>
                   <DropdownMenuTrigger asChild>
-                    <Button variant="ghost" size="sm" className="h-6 w-6 p-0">
+                    <IconButton
+                      variant="ghost"
+                      size="sm"
+                      className="h-6 w-6 p-0"
+                      aria-label={t('toolbar.quickConnect')}
+                    >
                       <Zap className="w-3.5 h-3.5" />
-                    </Button>
+                    </IconButton>
                   </DropdownMenuTrigger>
                 </TooltipTrigger>
                 <TooltipContent>{t('toolbar.quickConnect')}</TooltipContent>
@@ -1142,14 +1153,15 @@ export function ConnectionManager({
             {/* New Folder */}
             <Tooltip>
               <TooltipTrigger asChild>
-                <Button
+                <IconButton
                   variant="ghost"
                   size="sm"
                   onClick={() => openNewFolderDialog()}
                   className="h-6 w-6 p-0"
+                  aria-label={t('connectionManager.newFolder')}
                 >
                   <FolderPlus className="w-3.5 h-3.5" />
-                </Button>
+                </IconButton>
               </TooltipTrigger>
               <TooltipContent>{t('connectionManager.newFolder')}</TooltipContent>
             </Tooltip>
@@ -1157,14 +1169,15 @@ export function ConnectionManager({
             {/* New Connection */}
             <Tooltip>
               <TooltipTrigger asChild>
-                <Button
+                <IconButton
                   variant="ghost"
                   size="sm"
                   onClick={() => onNewConnection?.()}
                   className="h-6 w-6 p-0"
+                  aria-label={t('connectionManager.newConnection')}
                 >
                   <Plus className="w-3.5 h-3.5" />
-                </Button>
+                </IconButton>
               </TooltipTrigger>
               <TooltipContent className="flex items-center gap-2">
                 <span>{t('connectionManager.newConnection')}</span>

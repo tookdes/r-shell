@@ -5,7 +5,7 @@ import type { TerminalTab, SplitDirection } from '../../lib/terminal-group-types
 import { getTabDisplayName } from '../../lib/terminal-group-utils';
 import { useTerminalGroups } from '../../lib/terminal-group-context';
 import { useTerminalCallbacks } from '../../lib/terminal-callbacks-context';
-import { Button } from '../ui/button';
+import { IconButton } from "../ui/icon-button";
 import {
   Tabs,
   TabBarList,
@@ -359,6 +359,11 @@ export function GroupTabBar({
           >
             {tabs.map((tab, index) => {
               const displayName = getTabDisplayName(tab, tabs);
+              const statusLabel = tab.connectionStatus === 'connected'
+                ? t('statusBar.connected')
+                : tab.connectionStatus === 'connecting'
+                  ? t('statusBar.connecting')
+                  : t('statusBar.disconnected');
               return (
                 <React.Fragment key={tab.id}>
                   {/* Insertion indicator line */}
@@ -388,6 +393,8 @@ export function GroupTabBar({
                           )}
                           <div className="relative h-2 w-2 shrink-0">
                             <div
+                              aria-hidden="true"
+                              title={statusLabel}
                               className={`h-2 w-2 rounded-full ${
                                 tab.connectionStatus === 'connected'
                                   ? 'bg-green-500'
@@ -396,6 +403,7 @@ export function GroupTabBar({
                                     : 'bg-red-500'
                               }`}
                             />
+                            <span className="sr-only">{statusLabel}</span>
                             {tab.hasUnreadOutput && (
                               <span
                                 data-testid={`tab-unread-output-${tab.id}`}
@@ -549,7 +557,7 @@ export function GroupTabBar({
         </Tabs>
 
         {/* Add new tab button */}
-        <Button
+        <IconButton
           type="button"
           variant="ghost"
           size="sm"
@@ -558,7 +566,7 @@ export function GroupTabBar({
           onClick={onNewTab}
         >
           <Plus className="w-4 h-4" />
-        </Button>
+        </IconButton>
       </div>
 
       {/* Floating drag ghost — rendered via portal-like fixed positioning */}

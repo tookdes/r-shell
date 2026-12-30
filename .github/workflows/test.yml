@@ -103,3 +103,21 @@ jobs:
 
       - name: Check locale key parity (en.json ↔ zh-CN.json)
         run: pnpm i18n:check
+
+  contrast:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: '20'
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@v6
+
+      - name: Check theme contrast ratios (WCAG 2.2 AA)
+        run: pnpm run contrast:check

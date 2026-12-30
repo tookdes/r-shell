@@ -146,7 +146,7 @@ describe('IntegratedFileBrowser accessibility', () => {
     // Explicit focusable Edit Path button
     const editPathBtn = screen.getByRole('button', { name: 'Edit path' });
     fireEvent.click(editPathBtn);
-    const pathInput = screen.getByRole('textbox', { name: 'Current path' });
+    const pathInput = screen.getByRole('textbox', { name: 'Directory path' });
     fireEvent.change(pathInput, { target: { value: '/var/log' } });
     fireEvent.keyDown(pathInput, { key: 'Enter' });
 

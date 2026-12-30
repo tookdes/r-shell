@@ -3,8 +3,8 @@
 import * as React from "react";
 import * as TabsPrimitive from "@radix-ui/react-tabs";
 
-import { cn } from "./utils";
-import { Button } from "./button";
+import { cn, FOCUS_VISIBLE_RING_CLASS } from "./utils";
+import { IconButton, type IconButtonProps } from "./icon-button";
 
 function Tabs({
   className,
@@ -58,7 +58,7 @@ function TabsContent({
   return (
     <TabsPrimitive.Content
       data-slot="tabs-content"
-      className={cn("flex-1 outline-none", className)}
+      className={cn("flex-1 outline-none", FOCUS_VISIBLE_RING_CLASS, "focus-visible:ring-inset", className)}
       {...props}
     />
   );
@@ -101,7 +101,9 @@ function TabBarTrigger({
     <TabsPrimitive.Trigger
       data-slot="tab-bar-trigger"
       className={cn(
-        "flex items-center gap-2 pl-3 pr-1 py-2 text-sm min-w-0 cursor-pointer bg-transparent border-0 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
+        "flex items-center gap-2 pl-3 pr-1 py-2 text-sm min-w-0 cursor-pointer bg-transparent border-0 text-left",
+        FOCUS_VISIBLE_RING_CLASS,
+        "focus-visible:ring-inset",
         className,
       )}
       {...props}
@@ -109,22 +111,19 @@ function TabBarTrigger({
   );
 }
 
-interface TabBarCloseButtonProps extends Omit<React.ComponentProps<typeof Button>, "aria-label"> {
-  "aria-label": string;
-}
+type TabBarCloseButtonProps = IconButtonProps;
 
 function TabBarCloseButton({
   className,
   ...props
 }: TabBarCloseButtonProps) {
   return (
-    <Button
-      type="button"
+    <IconButton
       variant="ghost"
       size="sm"
       data-slot="tab-bar-close"
       className={cn(
-        "p-0 mr-2 h-4 w-4 shrink-0 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+        "p-0 mr-2 h-6 w-6 shrink-0 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100",
         className,
       )}
       {...props}

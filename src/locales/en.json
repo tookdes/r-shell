@@ -98,7 +98,10 @@
     "protocolUnavailable": "{{protocol}} is not available",
     "protocolUnavailableDesc": "This build currently supports SSH, SFTP, and FTP. Edit the connection and choose one of those protocols.",
     "unknownProtocol": "Unknown protocol",
-    "decryptCredentialsFailed": "Unable to decrypt connection credentials"
+    "decryptCredentialsFailed": "Unable to decrypt connection credentials",
+    "skipToMainContent": "Skip to main content",
+    "connectionsNavigation": "Connections",
+    "monitorAndLogs": "Monitor and Logs"
   },
   "connectionDialog": {
     "title": {
@@ -225,7 +228,7 @@
       "passwordRequired": "Password Required",
       "passwordRequiredDesc": "Please enter a password for password authentication.",
       "privateKeyRequired": "Private Key Required",
-      "privateKeyRequiredDesc": "Please select or enter the path to your SSH private key file.",
+      "privateKeyRequiredDesc": "Enter the path to your SSH private key file or paste its PEM contents.",
       "profileSaved": "Saved profile: {{name}}",
       "savedProfile": "Saved profile: {{name}}",
       "loadedProfile": "Loaded profile: {{name}}",
@@ -238,7 +241,12 @@
       "connectionError": "Connection Error",
       "connectionErrorDesc": "An unexpected error occurred while connecting."
     },
-    "startupCommandDesc": "Sent to the remote shell once the PTY is ready (optional)."
+    "startupCommandDesc": "Sent to the remote shell once the PTY is ready (optional).",
+    "error": {
+      "connectionNameRequired": "Connection name is required.",
+      "hostRequired": "Host is required.",
+      "usernameRequired": "Username is required."
+    }
   },
   "settings": {
     "title": "Settings & Preferences",
@@ -537,6 +545,10 @@
     "disconnected": "Connection lost to {{name}}",
     "notConnected": "Not Connected",
     "searchFiles": "Search files...",
+    "a11y": {
+      "directoryPath": "Directory path",
+      "renameFile": "Rename {{name}}"
+    },
     "items": "{{count}} item(s)",
     "local": "Local",
     "remote": "Remote",
@@ -822,7 +834,8 @@
     "badgeTotal": "{{size}} total",
     "compareButton": "Compare",
     "syncingItem": "Syncing: {{item}}",
-    "recompareButton": "Re-compare"
+    "recompareButton": "Re-compare",
+    "selectEntry": "Select {{path}}"
   },
   "directoryTransfer": {
     "title": "Directory Transfer",
@@ -845,6 +858,8 @@
     "noConnectionsDesc": "Save a connection to see it here",
     "newConnection": "New Connection",
     "newFolder": "New Folder",
+    "expandFolder": "Expand {{name}}",
+    "collapseFolder": "Collapse {{name}}",
     "edit": "Edit Connection",
     "delete": "Delete Connection",
     "duplicate": "Duplicate Connection",
@@ -927,6 +942,7 @@
       "home": "Home",
       "refresh": "Refresh",
       "filter": "Filter…",
+      "filterFiles": "Filter files",
       "newFolder": "New folder"
     },
     "empty": {
@@ -1051,7 +1067,11 @@
     "noTransfers": "No transfers",
     "clear": "Clear",
     "openFile": "Open file",
-    "showInFolder": "Show in folder"
+    "showInFolder": "Show in folder",
+    "progressLabel": "Transfer progress for {{fileName}}",
+    "announceProgress": "{{fileName}}: {{percent}}% transferred",
+    "announceCompleted": "Transfer completed: {{fileName}}",
+    "announceFailed": "Transfer failed for {{fileName}}: {{error}}"
   },
   "transferControls": {
     "upload": "Upload",
@@ -1105,7 +1125,8 @@
     "search": "Search...",
     "unreadOutput": "Unread terminal output",
     "tabList": "Terminal tabs",
-    "newTab": "New tab"
+    "newTab": "New tab",
+    "closeTab": "Close {{name}}"
   },
   "terminalSearchBar": {
     "findInTerminal": "Find in terminal...",
@@ -1209,6 +1230,7 @@
     "customPaths": "Custom Paths",
     "rediscoverSources": "Rediscover log sources",
     "addCustomPath": "Add custom log path",
+    "liveTail": "Live tail",
     "stopLiveTail": "Stop live tail",
     "startLiveTail": "Start live tail",
     "downloadLogs": "Download logs",
@@ -1228,7 +1250,12 @@
     "filteredLines": "{{filtered}} / {{total}} lines",
     "live": "Live",
     "scrollLocked": "Auto-scroll locked to bottom",
-    "scrollUnlocked": "Click to auto-scroll to bottom"
+    "scrollUnlocked": "Click to auto-scroll to bottom",
+    "a11y": {
+      "logSource": "Log source",
+      "searchLogs": "Search logs",
+      "lineCount": "Number of log lines"
+    }
   },
   "logViewer": {
     "failedToLoadLogFiles": "Failed to Load Log Files",
@@ -1244,9 +1271,11 @@
     "chooseLogFile": "Choose a log file...",
     "lines": "lines",
     "load": "Load",
+    "autoScroll": "Auto-scroll to bottom",
     "lockScroll": "Click to lock scroll (auto-scroll to bottom)",
     "unlockScroll": "Click to unlock scroll (stay at current position)",
     "searchLogs": "Search logs...",
+    "clearSearch": "Clear search",
     "download": "Download",
     "selectLogFileToView": "Select a log file to view",
     "loadingLogs": "Loading logs...",
