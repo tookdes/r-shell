@@ -22,6 +22,7 @@ import { Button } from "./ui/button";
 import { Checkbox } from "./ui/checkbox";
 import { Progress } from "./ui/progress";
 import { Label } from "./ui/label";
+import { FormField } from "./ui/form-field";
 import { Switch } from "./ui/switch";
 import { ScrollArea } from "./ui/scroll-area";
 import { Badge } from "./ui/badge";
@@ -451,57 +452,69 @@ export function SyncDialog({
         <div className="space-y-3 border border-border rounded-md p-3 shrink-0">
           <div className="flex items-center gap-4 flex-wrap">
             {/* Direction */}
-            <div className="flex items-center gap-2">
-              <Label className="text-xs whitespace-nowrap">{t('syncDialog.direction')}</Label>
-              <Select
-                value={config.direction}
-                onValueChange={(v) =>
-                  setConfig((c) => ({
-                    ...c,
-                    direction: v as SyncDirection,
-                  }))
-                }
-                disabled={isBusy}
-              >
-                <SelectTrigger className="h-7 text-xs w-[160px]">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="local-to-remote">
-                    {t('syncDialog.directionLocalToRemote')}
-                  </SelectItem>
-                  <SelectItem value="remote-to-local">
-                    {t('syncDialog.directionRemoteToLocal')}
-                  </SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
+            <FormField
+              orientation="horizontal"
+              className="justify-start"
+              label={t('syncDialog.direction')}
+              labelClassName="text-xs whitespace-nowrap"
+            >
+              {(controlProps) => (
+                <Select
+                  value={config.direction}
+                  onValueChange={(v) =>
+                    setConfig((c) => ({
+                      ...c,
+                      direction: v as SyncDirection,
+                    }))
+                  }
+                  disabled={isBusy}
+                >
+                  <SelectTrigger {...controlProps} className="h-7 text-xs w-[160px]">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="local-to-remote">
+                      {t('syncDialog.directionLocalToRemote')}
+                    </SelectItem>
+                    <SelectItem value="remote-to-local">
+                      {t('syncDialog.directionRemoteToLocal')}
+                    </SelectItem>
+                  </SelectContent>
+                </Select>
+              )}
+            </FormField>
 
             {/* Criteria */}
-            <div className="flex items-center gap-2">
-              <Label className="text-xs whitespace-nowrap">{t('syncDialog.compareBy')}</Label>
-              <Select
-                value={config.criteria}
-                onValueChange={(v) =>
-                  setConfig((c) => ({
-                    ...c,
-                    criteria: v as SyncCriteria,
-                  }))
-                }
-                disabled={isBusy}
-              >
-                <SelectTrigger className="h-7 text-xs w-[140px]">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="size">{t('syncDialog.criteriaSize')}</SelectItem>
-                  <SelectItem value="modified">{t('syncDialog.criteriaDate')}</SelectItem>
-                  <SelectItem value="size+modified">
-                    {t('syncDialog.criteriaSizeDate')}
-                  </SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
+            <FormField
+              orientation="horizontal"
+              className="justify-start"
+              label={t('syncDialog.compareBy')}
+              labelClassName="text-xs whitespace-nowrap"
+            >
+              {(controlProps) => (
+                <Select
+                  value={config.criteria}
+                  onValueChange={(v) =>
+                    setConfig((c) => ({
+                      ...c,
+                      criteria: v as SyncCriteria,
+                    }))
+                  }
+                  disabled={isBusy}
+                >
+                  <SelectTrigger {...controlProps} className="h-7 text-xs w-[140px]">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="size">{t('syncDialog.criteriaSize')}</SelectItem>
+                    <SelectItem value="modified">{t('syncDialog.criteriaDate')}</SelectItem>
+                    <SelectItem value="size+modified">
+                      {t('syncDialog.criteriaSizeDate')}
+                    </SelectItem>
+                  </SelectContent>
+                </Select>
+              )}
+            </FormField>
           </div>
 
           <div className="flex items-center gap-4 flex-wrap">
@@ -537,21 +550,32 @@ export function SyncDialog({
           </div>
 
           {/* Exclude patterns */}
-          <div className="flex items-center gap-2">
-            <Filter className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
-            <Label className="text-xs whitespace-nowrap">{t('syncDialog.exclude')}</Label>
-            <input
-              className="flex-1 h-7 text-xs bg-muted/50 rounded px-2 outline-none placeholder:text-muted-foreground/50"
-              placeholder={t('syncDialog.excludePlaceholder')}
-              autoComplete="off"
-              autoCorrect="off"
-              autoCapitalize="off"
-              spellCheck={false}
-              value={excludeInput}
-              onChange={(e) => setExcludeInput(e.target.value)}
-              disabled={isBusy}
-            />
-          </div>
+          <FormField
+            orientation="horizontal"
+            className="justify-start"
+            label={
+              <>
+                <Filter className="h-3.5 w-3.5 text-muted-foreground shrink-0" aria-hidden="true" />
+                {t('syncDialog.exclude')}
+              </>
+            }
+            labelClassName="text-xs whitespace-nowrap"
+          >
+            {(controlProps) => (
+              <input
+                {...controlProps}
+                className="flex-1 h-7 text-xs bg-muted/50 rounded px-2 outline-none placeholder:text-muted-foreground/50"
+                placeholder={t('syncDialog.excludePlaceholder')}
+                autoComplete="off"
+                autoCorrect="off"
+                autoCapitalize="off"
+                spellCheck={false}
+                value={excludeInput}
+                onChange={(e) => setExcludeInput(e.target.value)}
+                disabled={isBusy}
+              />
+            )}
+          </FormField>
         </div>
 
         {/* ── Comparison Results ── */}
@@ -702,6 +726,7 @@ export function SyncDialog({
                             <Checkbox
                               checked={entry.checked}
                               onCheckedChange={() => toggleEntry(realIdx)}
+                              aria-label={t('syncDialog.selectEntry', { path: entry.relativePath })}
                               className="h-3.5 w-3.5"
                               disabled={isBusy}
                             />
