@@ -2,6 +2,7 @@ import js from '@eslint/js';
 import tseslint from 'typescript-eslint';
 import reactHooks from 'eslint-plugin-react-hooks';
 import reactRefresh from 'eslint-plugin-react-refresh';
+import jsxA11y from 'eslint-plugin-jsx-a11y';
 import globals from 'globals';
 
 export default tseslint.config(
@@ -10,6 +11,9 @@ export default tseslint.config(
 
   // ── Base JS rules ────────────────────────────────────────
   js.configs.recommended,
+
+  // ── Accessibility (jsx-a11y) ─────────────────────────────
+  jsxA11y.flatConfigs.recommended,
 
   // ── TypeScript (type-aware) ──────────────────────────────
   ...tseslint.configs.recommendedTypeChecked,

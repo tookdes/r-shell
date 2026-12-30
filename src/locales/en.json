@@ -636,7 +636,9 @@
       "uploadFolder": "Upload folder",
       "download": "Download",
       "delete": "Delete",
-      "syncDirectories": "Sync directories (Ctrl+Shift+S)"
+      "syncDirectories": "Sync directories (Ctrl+Shift+S)",
+      "editPath": "Edit path",
+      "pathInput": "Current path"
     },
     "selected": "{{count}} selected",
     "loading": "Loading…",
@@ -674,7 +676,9 @@
       "download": "Download"
     },
     "dropOverlay": "Drop files or folders to upload",
-    "dropUploadTo": "Upload to {{path}}"
+    "dropUploadTo": "Upload to {{path}}",
+    "gridLabel": "Remote files",
+    "resizeColumn": "Resize {{column}} column"
   },
   "contextMenu": {
     "copy": "Copy",
@@ -702,7 +706,8 @@
     "closeTabsToLeft": "Close Tabs to Left",
     "closeAllTabs": "Close All Tabs",
     "moveTabLeft": "Move Tab Left",
-    "moveTabRight": "Move Tab Right"
+    "moveTabRight": "Move Tab Right",
+    "closeTabNamed": "Close {{name}}"
   },
   "updateChecker": {
     "checkForUpdates": "Check for Updates",
@@ -897,7 +902,13 @@
     "sortByName": "Sort by name",
     "sortedFolderByName": "Sorted \"{{name}}\" by name",
     "failedToSortFolder": "Failed to sort folder",
-    "dragToMove": "Drag to move or reorder"
+    "dragToMove": "Drag to move or reorder",
+    "treeLabel": "Saved connections",
+    "moveUp": "Move Up",
+    "moveDown": "Move Down",
+    "moveToFolder": "Move to Folder",
+    "announceMovedPosition": "{{name}} moved to position {{position}} of {{total}}",
+    "announceMovedToFolder": "{{name}} moved to {{folder}}"
   },
   "filePanel": {
     "selectDirectory": "Select a directory to view its contents",
@@ -965,7 +976,9 @@
     "prompt": {
       "rename": "New name:",
       "directoryName": "Directory name:"
-    }
+    },
+    "gridLabel": "{{mode}} files",
+    "resizeColumn": "Resize {{column}} column"
   },
   "directoryTransferDialog": {
     "title": {
@@ -1090,7 +1103,9 @@
   },
   "terminal": {
     "search": "Search...",
-    "unreadOutput": "Unread terminal output"
+    "unreadOutput": "Unread terminal output",
+    "tabList": "Terminal tabs",
+    "newTab": "New tab"
   },
   "terminalSearchBar": {
     "findInTerminal": "Find in terminal...",
@@ -1280,7 +1295,10 @@
     "closeOtherTabs": "Close Other Tabs",
     "closeTabsToLeft": "Close Tabs to the Left",
     "closeTabsToRight": "Close Tabs to the Right",
-    "closeAllTabs": "Close All Tabs"
+    "closeAllTabs": "Close All Tabs",
+    "tabList": "Connection tabs",
+    "closeTabNamed": "Close {{name}}",
+    "newTab": "New tab"
   },
   "networkMonitor": {
     "title": "Network Statistics",

@@ -337,9 +337,12 @@ export function DesktopViewer({
   }
 
   return (
+    // eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- Remote desktop viewport forwards keyboard input to the guest session
     <div
       ref={containerRef}
+      role="application"
       className="h-full w-full relative bg-black focus:outline-none"
+      // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- Remote desktop viewport requires keyboard focus
       tabIndex={0}
       onKeyDown={handleKeyDown}
       onKeyUp={handleKeyUp}

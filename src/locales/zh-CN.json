@@ -636,7 +636,9 @@
       "uploadFolder": "上传文件夹",
       "download": "下载",
       "delete": "删除",
-      "syncDirectories": "同步目录（Ctrl+Shift+S）"
+      "syncDirectories": "同步目录（Ctrl+Shift+S）",
+      "editPath": "编辑路径",
+      "pathInput": "当前路径"
     },
     "selected": "已选择 {{count}} 项",
     "loading": "加载中…",
@@ -674,7 +676,9 @@
       "download": "下载"
     },
     "dropOverlay": "拖放文件或文件夹以上传",
-    "dropUploadTo": "上传到 {{path}}"
+    "dropUploadTo": "上传到 {{path}}",
+    "gridLabel": "远程文件",
+    "resizeColumn": "调整 {{column}} 列宽"
   },
   "contextMenu": {
     "copy": "复制",
@@ -702,7 +706,8 @@
     "closeTabsToLeft": "关闭左侧标签页",
     "closeAllTabs": "关闭全部标签页",
     "moveTabLeft": "左移标签页",
-    "moveTabRight": "右移标签页"
+    "moveTabRight": "右移标签页",
+    "closeTabNamed": "关闭 {{name}}"
   },
   "updateChecker": {
     "checkForUpdates": "检查更新",
@@ -897,7 +902,13 @@
     "sortByName": "按名称排序",
     "sortedFolderByName": "已将「{{name}}」按名称排序",
     "failedToSortFolder": "排序失败",
-    "dragToMove": "拖动以移动或排序"
+    "dragToMove": "拖动以移动或排序",
+    "treeLabel": "已保存的连接",
+    "moveUp": "上移",
+    "moveDown": "下移",
+    "moveToFolder": "移动到文件夹",
+    "announceMovedPosition": "{{name}} 已移动到第 {{position}} / {{total}} 位",
+    "announceMovedToFolder": "{{name}} 已移动到 {{folder}}"
   },
   "filePanel": {
     "selectDirectory": "选择目录以查看其内容",
@@ -965,7 +976,9 @@
     "prompt": {
       "rename": "新名称：",
       "directoryName": "目录名称："
-    }
+    },
+    "gridLabel": "{{mode}}文件",
+    "resizeColumn": "调整 {{column}} 列宽"
   },
   "directoryTransferDialog": {
     "title": {
@@ -1090,7 +1103,9 @@
   },
   "terminal": {
     "search": "搜索...",
-    "unreadOutput": "终端有新输出"
+    "unreadOutput": "终端有新输出",
+    "tabList": "终端标签页",
+    "newTab": "新建标签页"
   },
   "terminalSearchBar": {
     "findInTerminal": "在终端中查找...",
@@ -1280,7 +1295,10 @@
     "closeOtherTabs": "关闭其他标签页",
     "closeTabsToLeft": "关闭左侧标签页",
     "closeTabsToRight": "关闭右侧标签页",
-    "closeAllTabs": "关闭所有标签页"
+    "closeAllTabs": "关闭所有标签页",
+    "tabList": "连接标签页",
+    "closeTabNamed": "关闭 {{name}}",
+    "newTab": "新建标签页"
   },
   "networkMonitor": {
     "title": "网络统计",

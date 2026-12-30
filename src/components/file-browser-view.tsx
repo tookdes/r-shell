@@ -594,6 +594,7 @@ export function FileBrowserView({
   // ------ Render ------
   return (
     <div
+      role="presentation"
       className="h-full w-full flex flex-col bg-background text-foreground"
       onKeyDown={handleKeyDown}
       tabIndex={-1}

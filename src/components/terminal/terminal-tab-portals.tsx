@@ -177,6 +177,7 @@ function TerminalTabContent({ tab, themeKey, appearanceKey }: { tab: TerminalTab
   // same behaviour that TerminalGroupView previously provided.
   return (
     <div
+      role="presentation"
       className="h-full w-full"
       onMouseDownCapture={handleActivateGroup}
       onFocusCapture={handleActivateGroup}
