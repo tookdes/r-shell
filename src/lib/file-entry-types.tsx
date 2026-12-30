@@ -91,21 +91,46 @@ export function pathJoin(base: string, name: string): string {
   return `${base}/${name}`;
 }
 
+const WINDOWS_RESERVED_DEVICE_RE = /^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])$/i;
+
 /**
- * Sanitize an untrusted remote filename into a safe single-segment basename.
- * Strips NUL bytes, path separators (`/` and `\`), Windows drive prefixes,
- * and traversal segments (`.` / `..`), falling back to `fallback` when empty.
+ * Sanitize an untrusted remote filename into a safe single-segment local basename.
+ * Strips control characters, path separators (`/` and `\`), Windows drive prefixes,
+ * NTFS alternate data stream / colon suffixes, Windows reserved characters,
+ * trailing dots/spaces, and traversal segments (`.` / `..`), and prefixes
+ * Windows reserved device names (`CON`, `NUL`, `COM1`, etc.).
  */
 export function sanitizeSingleSegmentFileName(
   name: string,
   fallback = "download",
 ): string {
-  const withoutNulls = name.replace(/\0/g, "");
-  const segments = withoutNulls
+  const withoutControls = Array.from(name)
+    .filter((ch) => ch.charCodeAt(0) >= 0x20)
+    .join("");
+  const segments = withoutControls
     .split(/[\\/]+/)
-    .map((segment) => segment.replace(/^[A-Za-z]:/, ""))
+    .map((segment) => {
+      let cleaned = segment.replace(/^[A-Za-z]:/, "");
+      const colonIdx = cleaned.indexOf(":");
+      if (colonIdx !== -1) {
+        cleaned = cleaned.slice(0, colonIdx);
+      }
+      cleaned = cleaned.replace(/[<>:"|?*]/g, "_");
+      cleaned = cleaned.replace(/[. ]+$/, "");
+      return cleaned;
+    })
     .filter((segment) => segment.length > 0 && segment !== "." && segment !== "..");
-  return segments.length > 0 ? segments[segments.length - 1] : fallback;
+
+  if (segments.length === 0) {
+    return fallback;
+  }
+
+  let candidate = segments[segments.length - 1];
+  const stem = candidate.split(".")[0].replace(/ +$/, "");
+  if (WINDOWS_RESERVED_DEVICE_RE.test(stem)) {
+    candidate = `_${candidate}`;
+  }
+  return candidate;
 }
 
 export function parentPath(p: string): string {

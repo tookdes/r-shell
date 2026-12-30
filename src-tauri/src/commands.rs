@@ -2527,11 +2527,10 @@ pub async fn list_remote_files(
     }
 }
 
-#[tauri::command]
-pub async fn download_remote_file(
+async fn download_remote_file_to_target(
     connection_id: String,
     remote_path: String,
-    local_path: String,
+    target: crate::confined_fs::LocalDownloadTarget,
     transfer_id: Option<String>,
     app: tauri::AppHandle,
     state: State<'_, Arc<ConnectionManager>>,
@@ -2555,7 +2554,7 @@ pub async fn download_remote_file(
                 .get(&connection_id)
                 .ok_or("SFTP connection not found".to_string())?;
             client
-                .download_file_progress(&remote_path, &local_path, &cancel, &mut on_progress)
+                .download_file_to_target_progress(&remote_path, target, &cancel, &mut on_progress)
                 .await
         }
         Some("FTP") => {
@@ -2565,7 +2564,7 @@ pub async fn download_remote_file(
                 .get_mut(&connection_id)
                 .ok_or("FTP connection not found".to_string())?;
             client
-                .download_file_progress(&remote_path, &local_path, &cancel, &mut on_progress)
+                .download_file_to_target_progress(&remote_path, target, &cancel, &mut on_progress)
                 .await
         }
         Some(other) => return Err(format!("Unsupported protocol: {}", other)),
@@ -2578,7 +2577,7 @@ pub async fn download_remote_file(
                 .ok_or_else(|| format!("No connection found for '{}'", connection_id))?;
             let client = connection.read().await;
             client
-                .download_file_progress(&remote_path, &local_path, &cancel, &mut on_progress)
+                .download_file_to_target_progress(&remote_path, target, &cancel, &mut on_progress)
                 .await
         }
     };
@@ -2600,6 +2599,26 @@ pub async fn download_remote_file(
 }
 
 #[tauri::command]
+pub async fn download_remote_file(
+    connection_id: String,
+    remote_path: String,
+    local_path: String,
+    transfer_id: Option<String>,
+    app: tauri::AppHandle,
+    state: State<'_, Arc<ConnectionManager>>,
+) -> Result<FileTransferResponse, String> {
+    download_remote_file_to_target(
+        connection_id,
+        remote_path,
+        crate::confined_fs::LocalDownloadTarget::DirectPath(std::path::PathBuf::from(local_path)),
+        transfer_id,
+        app,
+        state,
+    )
+    .await
+}
+
+#[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub async fn download_remote_file_confined(
     connection_id: String,
@@ -2611,14 +2630,11 @@ pub async fn download_remote_file_confined(
     app: tauri::AppHandle,
     state: State<'_, Arc<ConnectionManager>>,
 ) -> Result<FileTransferResponse, String> {
-    validate_remote_relative_path(&remote_relative_path)?;
-    let local_path = resolve_confined_local_path(
+    crate::confined_fs::validate_remote_relative_path(&remote_relative_path)?;
+    let confined_dest = crate::confined_fs::ConfinedDestination::open(
         std::path::Path::new(&destination_root),
         &destination_relative_path,
     )?;
-    let local_path = local_path
-        .to_str()
-        .ok_or_else(|| "Local destination path is not valid UTF-8".to_string())?;
     let remote_path = if remote_root == "/" {
         format!("/{}", remote_relative_path)
     } else {
@@ -2629,10 +2645,10 @@ pub async fn download_remote_file_confined(
         )
     };
 
-    download_remote_file(
+    download_remote_file_to_target(
         connection_id,
         remote_path,
-        local_path.to_string(),
+        crate::confined_fs::LocalDownloadTarget::Confined(confined_dest),
         transfer_id,
         app,
         state,
@@ -3064,130 +3080,6 @@ pub async fn rename_local_item(old_path: String, new_path: String) -> Result<(),
         .map_err(|e| format!("Failed to rename '{}' to '{}': {}", old_path, new_path, e))
 }
 
-pub(crate) fn is_safe_remote_entry_name(name: &str) -> bool {
-    let has_windows_drive_prefix = name
-        .as_bytes()
-        .first()
-        .is_some_and(|drive| drive.is_ascii_alphabetic())
-        && name.as_bytes().get(1).is_some_and(|sep| *sep == b':');
-    !name.is_empty()
-        && name != "."
-        && name != ".."
-        && !name.contains('/')
-        && !name.contains('\\')
-        && !name.contains('\0')
-        && !has_windows_drive_prefix
-}
-
-fn validate_remote_relative_path(remote_relative_path: &str) -> Result<(), String> {
-    if remote_relative_path.is_empty()
-        || remote_relative_path.starts_with('/')
-        || remote_relative_path.starts_with('\\')
-        || remote_relative_path.contains('\\')
-    {
-        return Err(format!(
-            "Unsafe remote relative path: {}",
-            remote_relative_path
-        ));
-    }
-
-    for (index, component) in remote_relative_path.split('/').enumerate() {
-        let has_windows_prefix = index == 0
-            && component
-                .as_bytes()
-                .get(1)
-                .is_some_and(|separator| *separator == b':');
-        if !is_safe_remote_entry_name(component) || has_windows_prefix {
-            return Err(format!(
-                "Unsafe remote relative path: {}",
-                remote_relative_path
-            ));
-        }
-    }
-    Ok(())
-}
-
-fn resolve_confined_local_path(
-    destination_root: &std::path::Path,
-    remote_relative_path: &str,
-) -> Result<std::path::PathBuf, String> {
-    if !destination_root.is_absolute() {
-        return Err("Destination root must be absolute".to_string());
-    }
-    validate_remote_relative_path(remote_relative_path)?;
-
-    let mut resolved = destination_root.to_path_buf();
-    for component in remote_relative_path.split('/') {
-        resolved.push(component);
-    }
-
-    if !resolved.starts_with(destination_root) {
-        return Err(format!(
-            "Remote path escapes destination root: {}",
-            remote_relative_path
-        ));
-    }
-
-    if let Ok(canonical_root) = std::fs::canonicalize(destination_root) {
-        // Walk each path component to reject any symlink (including dangling
-        // symlinks) that resolves outside `canonical_root`.
-        let mut current = destination_root.to_path_buf();
-        for component in remote_relative_path.split('/') {
-            current.push(component);
-            match std::fs::symlink_metadata(&current) {
-                Ok(meta) => {
-                    if meta.file_type().is_symlink() {
-                        let canonical_target = std::fs::canonicalize(&current).map_err(|_| {
-                            format!(
-                                "Remote path traverses symlink escaping destination root: {}",
-                                remote_relative_path
-                            )
-                        })?;
-                        if !canonical_target.starts_with(&canonical_root) {
-                            return Err(format!(
-                                "Remote path traverses symlink escaping destination root: {}",
-                                remote_relative_path
-                            ));
-                        }
-                    }
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
-                Err(e) => {
-                    return Err(format!(
-                        "Failed to inspect local path '{}': {}",
-                        current.display(),
-                        e
-                    ));
-                }
-            }
-        }
-
-        // Verify the deepest existing parent directory canonicalizes inside `canonical_root`.
-        let mut ancestor = resolved.parent();
-        while let Some(dir) = ancestor {
-            if dir.exists() {
-                let canonical_parent = std::fs::canonicalize(dir).map_err(|e| {
-                    format!(
-                        "Failed to resolve parent directory '{}': {}",
-                        dir.display(),
-                        e
-                    )
-                })?;
-                if !canonical_parent.starts_with(&canonical_root) {
-                    return Err(format!(
-                        "Resolved parent directory escapes destination root: {}",
-                        remote_relative_path
-                    ));
-                }
-                break;
-            }
-            ancestor = dir.parent();
-        }
-    }
-
-    Ok(resolved)
-}
-
 #[tauri::command]
 pub async fn create_local_directory(path: String) -> Result<(), String> {
     use std::fs;
@@ -3199,10 +3091,11 @@ pub async fn create_local_directory_confined(
     destination_root: String,
     relative_path: String,
 ) -> Result<(), String> {
-    let path =
-        resolve_confined_local_path(std::path::Path::new(&destination_root), &relative_path)?;
-    std::fs::create_dir_all(&path)
-        .map_err(|e| format!("Failed to create directory '{}': {}", path.display(), e))
+    let confined_root =
+        crate::confined_fs::ConfinedDir::open(std::path::Path::new(&destination_root))?;
+    tokio::task::spawn_blocking(move || confined_root.create_dir_all(&relative_path))
+        .await
+        .map_err(|e| format!("Confined directory creation task failed: {}", e))?
 }
 
 #[tauri::command]
@@ -3799,132 +3692,34 @@ mod local_fs_tests {
         assert!(!dir.path().join("outside").exists());
     }
 
-    #[test]
-    fn confined_local_path_accepts_portable_nested_paths() {
+    #[tokio::test]
+    async fn confined_directory_creation_fails_closed_on_missing_root() {
         let dir = TempDir::new().unwrap();
+        let missing_root = dir.path().join("does-not-exist");
 
-        let resolved = resolve_confined_local_path(dir.path(), "子目录/report 1.txt").unwrap();
-
-        assert_eq!(resolved, dir.path().join("子目录").join("report 1.txt"));
-    }
-
-    #[test]
-    fn confined_local_path_rejects_escaping_or_ambiguous_paths() {
-        let dir = TempDir::new().unwrap();
-        let unsafe_paths = [
-            "",
-            ".",
-            "../escape.txt",
-            "nested/../../escape.txt",
-            "/absolute.txt",
-            "\\absolute.txt",
-            "nested//file.txt",
-            "nested/./file.txt",
-            "C:/escape.txt",
-            "C:\\escape.txt",
-            "\\\\server\\share\\escape.txt",
-            "nested\\..\\escape.txt",
-        ];
-
-        for relative_path in unsafe_paths {
-            assert!(
-                resolve_confined_local_path(dir.path(), relative_path).is_err(),
-                "unsafe path should be rejected: {relative_path:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn confined_local_path_allows_dots_within_normal_names() {
-        let dir = TempDir::new().unwrap();
-
-        for relative_path in ["report..txt", "..hidden", "nested/v1..2.txt"] {
-            assert!(
-                resolve_confined_local_path(dir.path(), relative_path).is_ok(),
-                "normal name should be accepted: {relative_path:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn confined_local_path_requires_an_absolute_root() {
-        assert!(resolve_confined_local_path(
-            std::path::Path::new("relative-root"),
-            "nested/file.txt"
+        let result = create_local_directory_confined(
+            missing_root.to_string_lossy().to_string(),
+            "nested/dir".to_string(),
         )
-        .is_err());
+        .await;
+
+        assert!(result.is_err());
+        assert!(!missing_root.exists());
     }
 
-    #[test]
-    fn remote_entry_name_validator_rejects_traversal_and_preserves_valid_names() {
-        for unsafe_name in [
-            "",
-            ".",
-            "..",
-            "../../TRAVERSAL_MARKER.txt",
-            "..\\marker.txt",
-            "/etc/passwd",
-            "nested/file.txt",
-            "nested\\file.txt",
-            "C:evil.txt",
-            "c:evil.txt",
-            "bad\0name.txt",
-        ] {
+    #[tokio::test]
+    async fn confined_directory_creation_rejects_windows_device_and_stream_names() {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path().to_string_lossy().to_string();
+
+        for unsafe_rel in ["CON", "NUL/sub", "nested/file:stream", "C:evil"] {
+            let result =
+                create_local_directory_confined(root.clone(), unsafe_rel.to_string()).await;
             assert!(
-                !is_safe_remote_entry_name(unsafe_name),
-                "unsafe entry name should be rejected: {unsafe_name:?}"
+                result.is_err(),
+                "unsafe local dir should be rejected: {unsafe_rel:?}"
             );
         }
-
-        for safe_name in [
-            "archive.tar.gz",
-            "..hidden-file",
-            "report..txt",
-            "my report (final).pdf",
-            "中文文件名.txt",
-        ] {
-            assert!(
-                is_safe_remote_entry_name(safe_name),
-                "safe entry name should be accepted: {safe_name:?}"
-            );
-        }
-    }
-
-    #[test]
-    #[cfg(unix)]
-    fn confined_local_path_rejects_symlinks_escaping_destination_root() {
-        use std::os::unix::fs::symlink;
-
-        let outer = TempDir::new().unwrap();
-        let dest_root = outer.path().join("downloads");
-        let outside_dir = outer.path().join("outside");
-        fs::create_dir_all(&dest_root).unwrap();
-        fs::create_dir_all(&outside_dir).unwrap();
-        let outside_file = outside_dir.join("secret.txt");
-        fs::write(&outside_file, "secret").unwrap();
-
-        // Directory symlink pointing outside destination_root
-        symlink(&outside_dir, dest_root.join("escape_dir")).unwrap();
-        assert!(resolve_confined_local_path(&dest_root, "escape_dir/pwn.txt").is_err());
-        assert!(resolve_confined_local_path(&dest_root, "escape_dir/sub/pwn.txt").is_err());
-
-        // File symlink pointing outside destination_root
-        symlink(&outside_file, dest_root.join("escape_file.txt")).unwrap();
-        assert!(resolve_confined_local_path(&dest_root, "escape_file.txt").is_err());
-
-        // Dangling symlink pointing outside destination_root
-        symlink(
-            outside_dir.join("new_file.txt"),
-            dest_root.join("dangling_escape.txt"),
-        )
-        .unwrap();
-        assert!(resolve_confined_local_path(&dest_root, "dangling_escape.txt").is_err());
-
-        // In-root symlink staying inside destination_root is allowed
-        let real_sub = dest_root.join("real_sub");
-        fs::create_dir_all(&real_sub).unwrap();
-        symlink(&real_sub, dest_root.join("safe_link")).unwrap();
-        assert!(resolve_confined_local_path(&dest_root, "safe_link/ok.txt").is_ok());
     }
 
     #[tokio::test]

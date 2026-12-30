@@ -1,4 +1,5 @@
 mod commands;
+mod confined_fs;
 mod connection_manager;
 mod desktop_protocol;
 mod ftp_client;

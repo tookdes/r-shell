@@ -1095,14 +1095,14 @@ impl SshClient {
         Ok(SftpSession::new(channel.into_stream()).await?)
     }
 
-    /// Download a remote file to a local path, streaming chunk-by-chunk so
+    /// Download a remote file to a local target, streaming chunk-by-chunk so
     /// memory use stays bounded for large files. `on_progress(bytes_so_far)`
     /// is invoked after every chunk; returning `false` aborts the transfer.
     /// The `cancel` token is polled so an in-flight transfer stops promptly.
-    pub async fn download_file_progress<F>(
+    pub async fn download_file_to_target_progress<F>(
         &self,
         remote_path: &str,
-        local_path: &str,
+        target: crate::confined_fs::LocalDownloadTarget,
         cancel: &CancellationToken,
         on_progress: &mut F,
     ) -> Result<u64>
@@ -1114,7 +1114,7 @@ impl SshClient {
             channel.request_subsystem(true, "sftp").await?;
             let sftp = SftpSession::new(channel.into_stream()).await?;
             let mut remote_file = sftp.open(remote_path).await?;
-            let mut local_file = tokio::fs::File::create(local_path).await?;
+            let mut local_file = target.create_file().await?;
 
             let mut temp_buf = vec![0u8; 32768];
             let mut total_bytes = 0u64;
@@ -1146,6 +1146,31 @@ impl SshClient {
         } else {
             Err(anyhow::anyhow!("Not connected"))
         }
+    }
+
+    /// Download a remote file to a local path, streaming chunk-by-chunk so
+    /// memory use stays bounded for large files. `on_progress(bytes_so_far)`
+    /// is invoked after every chunk; returning `false` aborts the transfer.
+    /// The `cancel` token is polled so an in-flight transfer stops promptly.
+    pub async fn download_file_progress<F>(
+        &self,
+        remote_path: &str,
+        local_path: &str,
+        cancel: &CancellationToken,
+        on_progress: &mut F,
+    ) -> Result<u64>
+    where
+        F: FnMut(u64) -> bool + Send,
+    {
+        self.download_file_to_target_progress(
+            remote_path,
+            crate::confined_fs::LocalDownloadTarget::DirectPath(std::path::PathBuf::from(
+                local_path,
+            )),
+            cancel,
+            on_progress,
+        )
+        .await
     }
 
     /// Backward-compatible download (whole-file buffering) for callers that

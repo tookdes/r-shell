@@ -78,7 +78,7 @@ pub fn parse_ls_long_line(line: &str) -> Option<FileEntry> {
         name_raw
     };
 
-    if !crate::commands::is_safe_remote_entry_name(name) {
+    if name.is_empty() || name == "." || name == ".." {
         return None;
     }
 
@@ -492,34 +492,24 @@ mod tests {
     }
 
     #[test]
-    fn test_traversal_and_unsafe_entry_names_rejected() {
-        let unsafe_lines = [
-            "-rw-r--r-- 1 user group 22 2026-01-15 12:00 ../../TRAVERSAL_MARKER.bin",
-            "-rw-r--r-- 1 user group 22 2026-01-15 12:00 ..\\marker.txt",
-            "-rw-r--r-- 1 user group 22 2026-01-15 12:00 /etc/passwd",
-            "-rw-r--r-- 1 user group 22 2026-01-15 12:00 sub/file.txt",
-            "-rw-r--r-- 1 user group 22 2026-01-15 12:00 sub\\file.txt",
-            "-rw-r--r-- 1 user group 22 2026-01-15 12:00 C:evil.txt",
-            "-rw-r--r-- 1 user group 22 2026-01-15 12:00 bad\0name.txt",
-        ];
-        for line in unsafe_lines {
-            assert!(
-                parse_ls_long_line(line).is_none(),
-                "unsafe entry must be rejected: {line:?}"
-            );
-        }
-
-        // Valid filenames with non-traversal dots, spaces, and Unicode remain accepted.
-        for valid_name in [
+    fn test_valid_posix_names_preserved_when_browsing() {
+        // Valid POSIX filenames (including colons, backslashes, and Windows
+        // device names) must remain visible during remote browsing; local
+        // naming rules are enforced at save time instead.
+        for posix_name in [
             "archive.tar.gz",
             "..hidden-file",
             "report..txt",
             "文档 1.pdf",
+            "C:notes.txt",
+            "CON.txt",
+            "foo:bar",
+            "foo\\bar.txt",
         ] {
-            let line = format!("-rw-r--r-- 1 user group 22 2026-01-15 12:00 {valid_name}");
+            let line = format!("-rw-r--r-- 1 user group 22 2026-01-15 12:00 {posix_name}");
             let entry = parse_ls_long_line(&line)
-                .unwrap_or_else(|| panic!("valid entry should parse: {valid_name:?}"));
-            assert_eq!(entry.name, valid_name);
+                .unwrap_or_else(|| panic!("valid POSIX entry should parse: {posix_name:?}"));
+            assert_eq!(entry.name, posix_name);
         }
     }
 

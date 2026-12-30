@@ -174,17 +174,34 @@ impl FtpClient {
             })?
         });
 
-        let result = parse_and_filter_ftp_list_entries(&entries);
+        let mut result = Vec::new();
+        for line in entries {
+            if let Some(entry) = parse_ftp_list_line(&line) {
+                if entry.name == "." || entry.name == ".." {
+                    continue;
+                }
+                result.push(entry);
+            }
+        }
+
+        // Sort: directories first, then by name
+        result.sort_by(|a, b| {
+            let a_is_dir = matches!(a.file_type, FileEntryType::Directory);
+            let b_is_dir = matches!(b.file_type, FileEntryType::Directory);
+            b_is_dir
+                .cmp(&a_is_dir)
+                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+        });
+
         Ok(result)
     }
 
-    /// Download a remote file to a local path. Returns bytes downloaded.
-    /// Stream a remote file to a local path in chunks with progress reporting
+    /// Stream a remote file to a local target in chunks with progress reporting
     /// and cancellation. `on_progress(bytes_so_far)` returning `false` aborts.
-    pub async fn download_file_progress<F>(
+    pub async fn download_file_to_target_progress<F>(
         &mut self,
         remote_path: &str,
-        local_path: &str,
+        target: crate::confined_fs::LocalDownloadTarget,
         cancel: &CancellationToken,
         on_progress: &mut F,
     ) -> Result<u64>
@@ -196,9 +213,7 @@ impl FtpClient {
             let mut data_stream = s.retr_as_stream(remote_path).await.map_err(|e| {
                 anyhow::anyhow!("Failed to download file '{}': {}", remote_path, e)
             })?;
-            let mut file = tokio::fs::File::create(local_path).await.map_err(|e| {
-                anyhow::anyhow!("Failed to create local file '{}': {}", local_path, e)
-            })?;
+            let mut file = target.create_file().await?;
             let mut buf = vec![0u8; 32768];
             loop {
                 tokio::select! {
@@ -233,6 +248,30 @@ impl FtpClient {
             })?;
         });
         Ok(total_bytes)
+    }
+
+    /// Download a remote file to a local path. Returns bytes downloaded.
+    /// Stream a remote file to a local path in chunks with progress reporting
+    /// and cancellation. `on_progress(bytes_so_far)` returning `false` aborts.
+    pub async fn download_file_progress<F>(
+        &mut self,
+        remote_path: &str,
+        local_path: &str,
+        cancel: &CancellationToken,
+        on_progress: &mut F,
+    ) -> Result<u64>
+    where
+        F: FnMut(u64) -> bool + Send,
+    {
+        self.download_file_to_target_progress(
+            remote_path,
+            crate::confined_fs::LocalDownloadTarget::DirectPath(std::path::PathBuf::from(
+                local_path,
+            )),
+            cancel,
+            on_progress,
+        )
+        .await
     }
 
     /// Backward-compatible whole-file download (also exercised by unit tests).
@@ -445,29 +484,6 @@ fn parse_ftp_list_line(line: &str) -> Option<FileEntry> {
         owner,
         group,
     })
-}
-
-fn parse_and_filter_ftp_list_entries(lines: &[String]) -> Vec<FileEntry> {
-    let mut result = Vec::new();
-    for line in lines {
-        if let Some(entry) = parse_ftp_list_line(line) {
-            if !crate::commands::is_safe_remote_entry_name(&entry.name) {
-                continue;
-            }
-            result.push(entry);
-        }
-    }
-
-    // Sort: directories first, then by name
-    result.sort_by(|a, b| {
-        let a_is_dir = matches!(a.file_type, FileEntryType::Directory);
-        let b_is_dir = matches!(b.file_type, FileEntryType::Directory);
-        b_is_dir
-            .cmp(&a_is_dir)
-            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-    });
-
-    result
 }
 
 /// True for a Unix permission string like `drwxr-xr-x`, `-rw-r--r--`,
@@ -1071,34 +1087,5 @@ mod tests {
         let line = "-rw-r--r--   1 user group  0 Apr 01 00:00 empty.txt";
         let entry = parse_ftp_list_line(line).expect("should parse");
         assert_eq!(entry.size, 0);
-    }
-
-    #[test]
-    fn test_ftp_list_dir_filters_traversal_and_unsafe_names() {
-        let lines: Vec<String> = vec![
-            "drwxr-xr-x 2 root root 4096 Jan 01 00:00 .".into(),
-            "drwxr-xr-x 2 root root 4096 Jan 01 00:00 ..".into(),
-            "-rw-r--r-- 1 user group 22 Jan 15 12:00 ../../TRAVERSAL_MARKER.txt".into(),
-            "-rw-r--r-- 1 user group 22 Jan 15 12:00 ..\\marker.txt".into(),
-            "-rw-r--r-- 1 user group 22 Jan 15 12:00 /etc/passwd".into(),
-            "-rw-r--r-- 1 user group 22 Jan 15 12:00 C:evil.txt".into(),
-            "-rw-r--r-- 1 user group 22 Jan 15 12:00 bad\0name.txt".into(),
-            "-rw-r--r-- 1 user group 22 Jan 15 12:00 archive.tar.gz".into(),
-            "-rw-r--r-- 1 user group 22 Jan 15 12:00 ..hidden-file".into(),
-            "-rw-r--r-- 1 user group 22 Jan 15 12:00 report..txt".into(),
-            "-rw-r--r-- 1 user group 22 Jan 15 12:00 文档 1.pdf".into(),
-        ];
-
-        let entries = parse_and_filter_ftp_list_entries(&lines);
-        let names: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
-        assert_eq!(
-            names,
-            vec![
-                "..hidden-file",
-                "archive.tar.gz",
-                "report..txt",
-                "文档 1.pdf"
-            ]
-        );
     }
 }

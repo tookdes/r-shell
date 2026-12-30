@@ -76,7 +76,7 @@ pub(crate) async fn list_sftp_dir(sftp: &SftpSession, path: &str) -> Result<Vec<
     let mut result = Vec::new();
     for entry in entries {
         let name = entry.file_name();
-        if !crate::commands::is_safe_remote_entry_name(&name) {
+        if name == "." || name == ".." {
             continue;
         }
         let attrs = entry.metadata();
@@ -270,8 +270,8 @@ impl StandaloneSftpClient {
         let mut result = Vec::new();
         for entry in entries {
             let name = entry.file_name();
-            // Skip unsafe / traversal / dot entries
-            if !crate::commands::is_safe_remote_entry_name(&name) {
+            // Skip . and .. entries
+            if name == "." || name == ".." {
                 continue;
             }
 
@@ -312,13 +312,12 @@ impl StandaloneSftpClient {
         Ok(result)
     }
 
-    /// Download a remote file to a local path. Returns bytes downloaded.
-    /// Stream a remote file to a local path in chunks with progress reporting
+    /// Stream a remote file to a local target in chunks with progress reporting
     /// and cancellation. `on_progress(bytes_so_far)` returning `false` aborts.
-    pub async fn download_file_progress<F>(
+    pub async fn download_file_to_target_progress<F>(
         &self,
         remote_path: &str,
-        local_path: &str,
+        target: crate::confined_fs::LocalDownloadTarget,
         cancel: &CancellationToken,
         on_progress: &mut F,
     ) -> Result<u64>
@@ -334,7 +333,7 @@ impl StandaloneSftpClient {
             .open(remote_path)
             .await
             .map_err(|e| anyhow::anyhow!("Failed to open remote file '{}': {}", remote_path, e))?;
-        let mut local_file = tokio::fs::File::create(local_path).await?;
+        let mut local_file = target.create_file().await?;
 
         let mut temp_buf = vec![0u8; 32768];
         let mut total_bytes = 0u64;
@@ -363,6 +362,31 @@ impl StandaloneSftpClient {
 
         local_file.flush().await?;
         Ok(total_bytes)
+    }
+
+    /// Download a remote file to a local path. Returns bytes downloaded.
+    /// Stream a remote file to a local path in chunks with progress reporting
+    /// and cancellation. `on_progress(bytes_so_far)` returning `false` aborts.
+    #[allow(dead_code)]
+    pub async fn download_file_progress<F>(
+        &self,
+        remote_path: &str,
+        local_path: &str,
+        cancel: &CancellationToken,
+        on_progress: &mut F,
+    ) -> Result<u64>
+    where
+        F: FnMut(u64) -> bool + Send,
+    {
+        self.download_file_to_target_progress(
+            remote_path,
+            crate::confined_fs::LocalDownloadTarget::DirectPath(std::path::PathBuf::from(
+                local_path,
+            )),
+            cancel,
+            on_progress,
+        )
+        .await
     }
 
     /// Stream a local file to a remote path in chunks with progress reporting

@@ -106,6 +106,19 @@ describe('sanitizeSingleSegmentFileName', () => {
     expect(sanitizeSingleSegmentFileName('', 'preview')).toBe('preview');
   });
 
+  it('sanitizes Windows reserved device names, NTFS streams, reserved chars, and trailing dots/spaces', () => {
+    expect(sanitizeSingleSegmentFileName('CON')).toBe('_CON');
+    expect(sanitizeSingleSegmentFileName('con.txt')).toBe('_con.txt');
+    expect(sanitizeSingleSegmentFileName('NUL .tar.gz')).toBe('_NUL .tar.gz');
+    expect(sanitizeSingleSegmentFileName('COM1')).toBe('_COM1');
+    expect(sanitizeSingleSegmentFileName('LPT9.log')).toBe('_LPT9.log');
+    expect(sanitizeSingleSegmentFileName('notes.txt:Zone.Identifier')).toBe('notes.txt');
+    expect(sanitizeSingleSegmentFileName(':$DATA', 'preview')).toBe('preview');
+    expect(sanitizeSingleSegmentFileName('trailing...')).toBe('trailing');
+    expect(sanitizeSingleSegmentFileName('trailing   ')).toBe('trailing');
+    expect(sanitizeSingleSegmentFileName('bad<name>?.txt')).toBe('bad_name__.txt');
+  });
+
   it('preserves valid filenames with spaces, Unicode, and non-traversal dots', () => {
     expect(sanitizeSingleSegmentFileName('archive.tar.gz')).toBe('archive.tar.gz');
     expect(sanitizeSingleSegmentFileName('..hidden-file')).toBe('..hidden-file');
