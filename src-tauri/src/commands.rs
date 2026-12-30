@@ -3370,17 +3370,47 @@ pub async fn list_local_files_recursive(
     Ok(results)
 }
 
-fn walk_sftp<'a>(
-    sftp: &'a russh_sftp::client::SftpSession,
-    base: &'a str,
-    current: &'a str,
-    exclude: &'a [String],
-    results: &'a mut Vec<SyncFileEntry>,
-) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>> {
-    Box::pin(async move {
-        let entries = crate::sftp_client::list_sftp_dir(sftp, current)
-            .await
-            .map_err(|e| e.to_string())?;
+pub(crate) const SFTP_WALK_CONCURRENCY: usize = 8;
+
+pub(crate) async fn walk_sftp_with_concurrency(
+    sftp: &russh_sftp::client::SftpSession,
+    base: &str,
+    exclude: &[String],
+    max_concurrency: usize,
+) -> Result<Vec<SyncFileEntry>, String> {
+    use futures::stream::{FuturesUnordered, StreamExt};
+    use std::collections::VecDeque;
+
+    let limit = max_concurrency.max(1);
+    let mut pending = VecDeque::from([base.to_string()]);
+    let mut in_flight = FuturesUnordered::new();
+    let mut results = Vec::new();
+
+    while !pending.is_empty() || !in_flight.is_empty() {
+        while in_flight.len() < limit {
+            let Some(dir) = pending.pop_front() else {
+                break;
+            };
+            in_flight.push(async move {
+                let list_result = crate::sftp_client::list_sftp_dir(sftp, &dir).await;
+                (dir, list_result)
+            });
+        }
+
+        let Some((current, list_result)) = in_flight.next().await else {
+            break;
+        };
+
+        let entries = match list_result {
+            Ok(entries) => entries,
+            Err(err) => {
+                // read_dir owns a remote handle while awaiting READDIR/CLOSE. Don't
+                // cancel sibling reads in the middle of that lifecycle on first error.
+                while in_flight.next().await.is_some() {}
+                return Err(err.to_string());
+            }
+        };
+
         for entry in entries {
             if matches_exclude(&entry.name, exclude) {
                 continue;
@@ -3406,11 +3436,32 @@ fn walk_sftp<'a>(
             });
 
             if is_dir {
-                walk_sftp(sftp, base, &full_path, exclude, results).await?;
+                pending.push_back(full_path);
             }
         }
-        Ok(())
-    })
+    }
+
+    Ok(results)
+}
+
+pub(crate) async fn walk_sftp(
+    sftp: &russh_sftp::client::SftpSession,
+    base: &str,
+    exclude: &[String],
+) -> Result<Vec<SyncFileEntry>, String> {
+    walk_sftp_with_concurrency(sftp, base, exclude, SFTP_WALK_CONCURRENCY).await
+}
+
+pub(crate) fn sort_sync_file_entries(results: &mut [SyncFileEntry]) {
+    results.sort_by(|a, b| {
+        let a_dir = matches!(a.file_type, FileEntryType::Directory);
+        let b_dir = matches!(b.file_type, FileEntryType::Directory);
+        match (a_dir, b_dir) {
+            (true, false) => std::cmp::Ordering::Less,
+            (false, true) => std::cmp::Ordering::Greater,
+            _ => a.relative_path.cmp(&b.relative_path),
+        }
+    });
 }
 
 /// Recursively list all files/dirs under a remote directory (SSH/SFTP/FTP).
@@ -3433,7 +3484,7 @@ pub async fn list_remote_files_recursive(
                 .get(&connection_id)
                 .ok_or("SFTP connection not found")?;
             let sftp = client.sftp_session().map_err(|e| e.to_string())?;
-            walk_sftp(sftp, &path, &path, &exclude_patterns, &mut results).await?;
+            results = walk_sftp(sftp, &path, &exclude_patterns).await?;
         }
         Some("FTP") => {
             let ftp_map = state.get_ftp_connection().await;
@@ -3482,26 +3533,26 @@ pub async fn list_remote_files_recursive(
                 .get_connection(&connection_id)
                 .await
                 .ok_or("SSH connection not found")?;
-            let client = connection.read().await;
-            let sftp = client
-                .open_sftp_session()
-                .await
-                .map_err(|e| e.to_string())?;
-            walk_sftp(&sftp, &path, &path, &exclude_patterns, &mut results).await?;
+            // A recursive scan may allocate remote directory handles. Use a
+            // dedicated channel, release the connection lock before the walk,
+            // and close the channel even if the server fails partway through.
+            let sftp = {
+                let client = connection.read().await;
+                client
+                    .open_sftp_session()
+                    .await
+                    .map_err(|e| e.to_string())?
+            };
+            let scan = walk_sftp(&sftp, &path, &exclude_patterns).await;
+            let close = sftp.close().await;
+            results = scan?;
+            close.map_err(|e| e.to_string())?;
         }
         Some(other) => return Err(format!("Unsupported protocol: {}", other)),
     }
 
     // Sort similarly
-    results.sort_by(|a, b| {
-        let a_dir = matches!(a.file_type, FileEntryType::Directory);
-        let b_dir = matches!(b.file_type, FileEntryType::Directory);
-        match (a_dir, b_dir) {
-            (true, false) => std::cmp::Ordering::Less,
-            (false, true) => std::cmp::Ordering::Greater,
-            _ => a.relative_path.cmp(&b.relative_path),
-        }
-    });
+    sort_sync_file_entries(&mut results);
 
     Ok(results)
 }

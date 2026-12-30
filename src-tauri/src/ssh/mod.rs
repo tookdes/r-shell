@@ -319,6 +319,8 @@ pub enum AuthMethod {
 
 pub struct SshClient {
     session: Option<Arc<client::Handle<Client>>>,
+    /// Lazily initialized SFTP subsystem session shared across concurrent `&self` callers.
+    sftp_session: tokio::sync::Mutex<Option<Arc<SftpSession>>>,
     /// Startup commands to inject after the interactive shell is ready.
     startup_command: Option<String>,
 }
@@ -513,6 +515,7 @@ impl SshClient {
     pub fn new() -> Self {
         Self {
             session: None,
+            sftp_session: tokio::sync::Mutex::new(None),
             startup_command: None,
         }
     }
@@ -705,6 +708,9 @@ impl SshClient {
             ));
         }
 
+        if let Some(previous) = self.sftp_session.get_mut().take() {
+            let _ = previous.close().await;
+        }
         self.startup_command = config.startup_command.clone();
         self.session = Some(Arc::new(ssh_session));
         Ok(())
@@ -770,6 +776,10 @@ impl SshClient {
     }
 
     pub async fn disconnect(&mut self) -> Result<()> {
+        // Clear any cached SFTP session before closing the underlying SSH session.
+        if let Some(previous) = self.sftp_session.get_mut().take() {
+            let _ = previous.close().await;
+        }
         if let Some(session) = self.session.take() {
             // Try to unwrap Arc, if we're the only owner
             match Arc::try_unwrap(session) {
@@ -1095,6 +1105,80 @@ impl SshClient {
         Ok(SftpSession::new(channel.into_stream()).await?)
     }
 
+    /// Returns the lazily initialized, shared `Arc<SftpSession>` for this SSH
+    /// connection. The cache mutex is never held across file I/O or directory
+    /// operations so concurrent transfers multiplex over the single SFTP channel.
+    pub(crate) async fn get_or_open_sftp_session(&self) -> Result<Arc<SftpSession>> {
+        let mut guard = self.sftp_session.lock().await;
+        if let Some(existing) = guard.as_ref() {
+            return Ok(Arc::clone(existing));
+        }
+        let sftp = Arc::new(self.open_sftp_session().await?);
+        *guard = Some(Arc::clone(&sftp));
+        Ok(sftp)
+    }
+
+    /// Evicts `stale` from the SFTP session cache if it is still the active
+    /// cached instance, avoiding clobbering a newer session reopened by a sibling task.
+    pub(crate) async fn invalidate_sftp_session(&self, stale: &Arc<SftpSession>) {
+        let mut guard = self.sftp_session.lock().await;
+        if guard
+            .as_ref()
+            .is_some_and(|current| Arc::ptr_eq(current, stale))
+        {
+            guard.take();
+        }
+    }
+
+    /// Opens a remote file for reading over the cached SFTP session, invalidating
+    /// and reopening the cached session once if a stale channel returns a transport error.
+    async fn open_remote_file_with_retry(
+        &self,
+        remote_path: &str,
+    ) -> Result<(Arc<SftpSession>, russh_sftp::client::fs::File)> {
+        let sftp = self.get_or_open_sftp_session().await?;
+        match sftp.open(remote_path).await {
+            Ok(file) => Ok((sftp, file)),
+            Err(err) if is_sftp_transport_error(&err) => {
+                tracing::warn!(
+                    "[SFTP] Stale SFTP session on open('{}'): {}; reopening once",
+                    remote_path,
+                    err
+                );
+                self.invalidate_sftp_session(&sftp).await;
+                let fresh = self.get_or_open_sftp_session().await?;
+                match fresh.open(remote_path).await {
+                    Ok(file) => Ok((fresh, file)),
+                    Err(err) => {
+                        if is_sftp_transport_error(&err) {
+                            self.invalidate_sftp_session(&fresh).await;
+                        }
+                        Err(err.into())
+                    }
+                }
+            }
+            Err(err) => Err(err.into()),
+        }
+    }
+
+    /// CREATE truncates the destination. A missing response does not tell us
+    /// whether it took effect, so evict a failed channel but never replay it.
+    async fn create_remote_file_once(
+        &self,
+        remote_path: &str,
+    ) -> Result<(Arc<SftpSession>, russh_sftp::client::fs::File)> {
+        let sftp = self.get_or_open_sftp_session().await?;
+        match sftp.create(remote_path).await {
+            Ok(file) => Ok((sftp, file)),
+            Err(err) => {
+                if is_sftp_transport_error(&err) {
+                    self.invalidate_sftp_session(&sftp).await;
+                }
+                Err(err.into())
+            }
+        }
+    }
+
     /// Download a remote file to a local path, streaming chunk-by-chunk so
     /// memory use stays bounded for large files. `on_progress(bytes_so_far)`
     /// is invoked after every chunk; returning `false` aborts the transfer.
@@ -1109,43 +1193,45 @@ impl SshClient {
     where
         F: FnMut(u64) -> bool + Send,
     {
-        if let Some(session) = &self.session {
-            let channel = session.channel_open_session().await?;
-            channel.request_subsystem(true, "sftp").await?;
-            let sftp = SftpSession::new(channel.into_stream()).await?;
-            let mut remote_file = sftp.open(remote_path).await?;
-            let mut local_file = tokio::fs::File::create(local_path).await?;
+        if cancel.is_cancelled() {
+            return Err(anyhow::anyhow!("Transfer cancelled"));
+        }
+        let (sftp, mut remote_file) = self.open_remote_file_with_retry(remote_path).await?;
+        let mut local_file = tokio::fs::File::create(local_path).await?;
 
-            let mut temp_buf = vec![0u8; 32768];
-            let mut total_bytes = 0u64;
+        let mut temp_buf = vec![0u8; 32768];
+        let mut total_bytes = 0u64;
 
-            loop {
-                tokio::select! {
-                    biased;
-                    _ = cancel.cancelled() => {
+        loop {
+            tokio::select! {
+                biased;
+                _ = cancel.cancelled() => {
+                    let _ = local_file.flush().await;
+                    return Err(anyhow::anyhow!("Transfer cancelled"));
+                }
+                result = remote_file.read(&mut temp_buf) => {
+                    let n = match result {
+                        Ok(n) => n,
+                        Err(err) => {
+                            self.invalidate_sftp_session(&sftp).await;
+                            return Err(err.into());
+                        }
+                    };
+                    if n == 0 {
+                        break;
+                    }
+                    local_file.write_all(&temp_buf[..n]).await?;
+                    total_bytes += n as u64;
+                    if !on_progress(total_bytes) {
                         let _ = local_file.flush().await;
                         return Err(anyhow::anyhow!("Transfer cancelled"));
                     }
-                    result = remote_file.read(&mut temp_buf) => {
-                        let n = result?;
-                        if n == 0 {
-                            break;
-                        }
-                        local_file.write_all(&temp_buf[..n]).await?;
-                        total_bytes += n as u64;
-                        if !on_progress(total_bytes) {
-                            let _ = local_file.flush().await;
-                            return Err(anyhow::anyhow!("Transfer cancelled"));
-                        }
-                    }
                 }
             }
-
-            local_file.flush().await?;
-            Ok(total_bytes)
-        } else {
-            Err(anyhow::anyhow!("Not connected"))
         }
+
+        local_file.flush().await?;
+        Ok(total_bytes)
     }
 
     /// Backward-compatible download (whole-file buffering) for callers that
@@ -1158,31 +1244,15 @@ impl SshClient {
     }
 
     pub async fn download_file_to_memory(&self, remote_path: &str) -> Result<Vec<u8>> {
-        if let Some(session) = &self.session {
-            // Open SFTP subsystem
-            let channel = session.channel_open_session().await?;
-            channel.request_subsystem(true, "sftp").await?;
-            let sftp = SftpSession::new(channel.into_stream()).await?;
-
-            // Open remote file for reading
-            let mut remote_file = sftp.open(remote_path).await?;
-
-            // Read file content
-            let mut buffer = Vec::new();
-            let mut temp_buf = vec![0u8; 8192];
-
-            loop {
-                let n = remote_file.read(&mut temp_buf).await?;
-                if n == 0 {
-                    break;
-                }
-                buffer.extend_from_slice(&temp_buf[..n]);
-            }
-
-            Ok(buffer)
-        } else {
-            Err(anyhow::anyhow!("Not connected"))
+        let (sftp, mut remote_file) = self.open_remote_file_with_retry(remote_path).await?;
+        let mut buffer = Vec::new();
+        if let Err(err) = remote_file.read_to_end(&mut buffer).await {
+            // The pinned SFTP library erases stream error types into io::Error::other.
+            // Remove only this cache entry; other holders keep their in-flight session.
+            self.invalidate_sftp_session(&sftp).await;
+            return Err(err.into());
         }
+        Ok(buffer)
     }
 
     /// Upload a local file to a remote path, streaming chunk-by-chunk so
@@ -1199,42 +1269,48 @@ impl SshClient {
     where
         F: FnMut(u64) -> bool + Send,
     {
-        if let Some(session) = &self.session {
-            let mut local_file = tokio::fs::File::open(local_path).await?;
+        if cancel.is_cancelled() {
+            return Err(anyhow::anyhow!("Transfer cancelled"));
+        }
+        let mut local_file = tokio::fs::File::open(local_path).await?;
+        let (sftp, mut remote_file) = self.create_remote_file_once(remote_path).await?;
 
-            // Open SFTP subsystem
-            let channel = session.channel_open_session().await?;
-            channel.request_subsystem(true, "sftp").await?;
-            let sftp = SftpSession::new(channel.into_stream()).await?;
-            let mut remote_file = sftp.create(remote_path).await?;
-            // Write data in chunks
-            let mut buf = vec![0u8; 32768];
-            let mut sent = 0u64;
+        // Write data in chunks
+        let mut buf = vec![0u8; 32768];
+        let mut sent = 0u64;
 
-            loop {
-                tokio::select! {
-                    biased;
-                    _ = cancel.cancelled() => {
-                        return Err(anyhow::anyhow!("Transfer cancelled"));
+        loop {
+            tokio::select! {
+                biased;
+                _ = cancel.cancelled() => {
+                    return Err(anyhow::anyhow!("Transfer cancelled"));
+                }
+                result = local_file.read(&mut buf) => {
+                    let n = result?;
+                    if n == 0 {
+                        break;
                     }
-                    result = local_file.read(&mut buf) => {
-                        let n = result?;
-                        if n == 0 {
-                            break;
-                        }
-                        remote_file.write_all(&buf[..n]).await?;
-                        sent += n as u64;
-                        if !on_progress(sent) {
-                            return Err(anyhow::anyhow!("Transfer cancelled"));
-                        }
+                    if let Err(err) = remote_file.write_all(&buf[..n]).await {
+                        self.invalidate_sftp_session(&sftp).await;
+                        return Err(err.into());
+                    }
+                    sent += n as u64;
+                    if !on_progress(sent) {
+                        return Err(anyhow::anyhow!("Transfer cancelled"));
                     }
                 }
             }
-            remote_file.flush().await?;
-            Ok(sent)
-        } else {
-            Err(anyhow::anyhow!("Not connected"))
         }
+        let finish = async {
+            remote_file.flush().await?;
+            remote_file.shutdown().await
+        }
+        .await;
+        if let Err(err) = finish {
+            self.invalidate_sftp_session(&sftp).await;
+            return Err(err.into());
+        }
+        Ok(sent)
     }
 
     /// Backward-compatible upload (whole-file buffering) for callers that
@@ -1247,34 +1323,33 @@ impl SshClient {
     }
 
     pub async fn upload_file_from_bytes(&self, data: &[u8], remote_path: &str) -> Result<u64> {
-        if let Some(session) = &self.session {
-            let total_bytes = data.len() as u64;
-
-            // Open SFTP subsystem
-            let channel = session.channel_open_session().await?;
-            channel.request_subsystem(true, "sftp").await?;
-            let sftp = SftpSession::new(channel.into_stream()).await?;
-
-            // Create remote file for writing
-            let mut remote_file = sftp.create(remote_path).await?;
-
-            // Write data in chunks
-            let mut offset = 0;
-            let chunk_size = 8192;
-
-            while offset < data.len() {
-                let end = std::cmp::min(offset + chunk_size, data.len());
-                remote_file.write_all(&data[offset..end]).await?;
-                offset = end;
+        let (sftp, mut remote_file) = self.create_remote_file_once(remote_path).await?;
+        let result = async {
+            for chunk in data.chunks(8192) {
+                remote_file.write_all(chunk).await?;
             }
-
             remote_file.flush().await?;
-
-            Ok(total_bytes)
-        } else {
-            Err(anyhow::anyhow!("Not connected"))
+            remote_file.shutdown().await
         }
+        .await;
+        if let Err(err) = result {
+            self.invalidate_sftp_session(&sftp).await;
+            return Err(err.into());
+        }
+        Ok(data.len() as u64)
     }
+}
+
+/// Returns true when an SFTP client error indicates the underlying channel or
+/// transport is stale/broken rather than a normal remote protocol status error.
+pub(crate) fn is_sftp_transport_error(err: &russh_sftp::client::error::Error) -> bool {
+    matches!(
+        err,
+        russh_sftp::client::error::Error::IO(_)
+            | russh_sftp::client::error::Error::Timeout
+            | russh_sftp::client::error::Error::UnexpectedPacket
+            | russh_sftp::client::error::Error::UnexpectedBehavior(_)
+    )
 }
 
 #[cfg(test)]
