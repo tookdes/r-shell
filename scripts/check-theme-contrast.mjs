@@ -32,6 +32,9 @@ const TEXT_PAIRS = [
   ['--muted-foreground', '--muted'],
   ['--accent-foreground', '--accent'],
   ['--destructive-foreground', '--destructive'],
+  ['--destructive-foreground', '--destructive-hover'],
+  ['--primary-hover', '--background'], // link buttons
+  ['--primary-hover', '--card'],
   ['--success-foreground', '--success'],
   ['--warning-foreground', '--warning'],
   ['--sidebar-foreground', '--sidebar'],
@@ -42,10 +45,17 @@ const TEXT_PAIRS = [
 
 const NON_TEXT_PAIRS = [
   ['--border', '--background'],
+  ['--border', '--card'],
   ['--sidebar-border', '--sidebar'],
   ['--ring', '--background'],
+  ['--ring', '--card'],
   ['--sidebar-ring', '--sidebar'],
   ['--switch-background', '--background'],
+  ['--switch-background', '--card'],
+  ['--switch-thumb', '--switch-background'],
+  ['--success', '--background'], // checked switch track
+  ['--success', '--card'],
+  ['--success-foreground', '--success'], // checked switch thumb
   ['--status-connected', '--background'],
   ['--status-connecting', '--background'],
   ['--status-disconnected', '--background'],
@@ -93,7 +103,7 @@ function parseHexColor(hex) {
 function relativeLuminance([r, g, b]) {
   const [rs, gs, bs] = [r, g, b].map((channel) => {
     const srgb = channel / 255;
-    return srgb <= 0.03928 ? srgb / 12.92 : ((srgb + 0.055) / 1.055) ** 2.4;
+    return srgb <= 0.04045 ? srgb / 12.92 : ((srgb + 0.055) / 1.055) ** 2.4;
   });
   return 0.2126 * rs + 0.7152 * gs + 0.0722 * bs;
 }

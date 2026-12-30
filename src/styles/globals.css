@@ -44,6 +44,7 @@
   
   /* Destructive */
   --destructive: #dc2626;
+  --destructive-hover: #b91c1c;
   --destructive-foreground: #ffffff;
   
   /* Success */
@@ -62,6 +63,7 @@
   
   /* Switch */
   --switch-background: #64748b;
+  --switch-thumb: #ffffff;
   
   /* Radius */
   --radius: 0.5rem;
@@ -133,6 +135,7 @@
   
   /* Destructive */
   --destructive: #ef4444;
+  --destructive-hover: #f87171;
   --destructive-foreground: #0f172a;
   
   /* Success */
@@ -151,6 +154,7 @@
   
   /* Switch */
   --switch-background: #64748b;
+  --switch-thumb: #ffffff;
 
   /* Chart colors */
   --chart-1: #3b82f6;
