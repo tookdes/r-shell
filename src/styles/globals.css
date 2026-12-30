@@ -36,32 +36,34 @@
   
   /* Muted */
   --muted: #f1f5f9;
-  --muted-foreground: #64748b;
+  --muted-foreground: #475569;
   
   /* Accent */
   --accent: #f1f5f9;
   --accent-foreground: #0f172a;
   
   /* Destructive */
-  --destructive: #ef4444;
+  --destructive: #dc2626;
+  --destructive-hover: #b91c1c;
   --destructive-foreground: #ffffff;
   
   /* Success */
-  --success: #22c55e;
+  --success: #15803d;
   --success-foreground: #ffffff;
   
   /* Warning */
-  --warning: #f59e0b;
+  --warning: #b45309;
   --warning-foreground: #ffffff;
   
   /* Border & Input */
-  --border: #e2e8f0;
+  --border: #7c8ba1;
   --input: transparent;
   --input-background: #f8fafc;
   --ring: #2563eb;
   
   /* Switch */
-  --switch-background: #cbd5e1;
+  --switch-background: #64748b;
+  --switch-thumb: #ffffff;
   
   /* Radius */
   --radius: 0.5rem;
@@ -80,7 +82,7 @@
   --sidebar-primary-foreground: #ffffff;
   --sidebar-accent: #f1f5f9;
   --sidebar-accent-foreground: #0f172a;
-  --sidebar-border: #e2e8f0;
+  --sidebar-border: #7c8ba1;
   --sidebar-ring: #2563eb;
 
   /* Terminal */
@@ -90,9 +92,9 @@
   --terminal-selection: rgba(0, 90, 200, 0.3);
 
   /* Status colors */
-  --status-connected: #22c55e;
-  --status-connecting: #f59e0b;
-  --status-disconnected: #ef4444;
+  --status-connected: #15803d;
+  --status-connecting: #b45309;
+  --status-disconnected: #dc2626;
   
   /* Font weights */
   --font-weight-medium: 500;
@@ -116,7 +118,7 @@
   
   /* Primary */
   --primary: #3b82f6;
-  --primary-foreground: #ffffff;
+  --primary-foreground: #0f172a;
   --primary-hover: #60a5fa;
   
   /* Secondary */
@@ -125,7 +127,7 @@
   
   /* Muted */
   --muted: #334155;
-  --muted-foreground: #94a3b8;
+  --muted-foreground: #cbd5e1;
   
   /* Accent */
   --accent: #334155;
@@ -133,24 +135,26 @@
   
   /* Destructive */
   --destructive: #ef4444;
-  --destructive-foreground: #ffffff;
+  --destructive-hover: #f87171;
+  --destructive-foreground: #0f172a;
   
   /* Success */
   --success: #22c55e;
-  --success-foreground: #ffffff;
+  --success-foreground: #0f172a;
   
   /* Warning */
   --warning: #f59e0b;
-  --warning-foreground: #ffffff;
+  --warning-foreground: #0f172a;
   
   /* Border & Input */
-  --border: #334155;
+  --border: #6b7c93;
   --input: #1e293b;
   --input-background: #1e293b;
   --ring: #3b82f6;
   
   /* Switch */
-  --switch-background: #475569;
+  --switch-background: #64748b;
+  --switch-thumb: #ffffff;
 
   /* Chart colors */
   --chart-1: #3b82f6;
@@ -163,10 +167,10 @@
   --sidebar: #0f172a;
   --sidebar-foreground: #f1f5f9;
   --sidebar-primary: #3b82f6;
-  --sidebar-primary-foreground: #ffffff;
+  --sidebar-primary-foreground: #0f172a;
   --sidebar-accent: #1e293b;
   --sidebar-accent-foreground: #f1f5f9;
-  --sidebar-border: #334155;
+  --sidebar-border: #6b7c93;
   --sidebar-ring: #3b82f6;
 
   /* Terminal */
