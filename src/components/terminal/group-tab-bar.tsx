@@ -5,7 +5,7 @@ import type { TerminalTab, SplitDirection } from '../../lib/terminal-group-types
 import { getTabDisplayName } from '../../lib/terminal-group-utils';
 import { useTerminalGroups } from '../../lib/terminal-group-context';
 import { useTerminalCallbacks } from '../../lib/terminal-callbacks-context';
-import { Button } from '../ui/button';
+import { IconButton } from '../ui/icon-button';
 import {
   ContextMenu,
   ContextMenuContent,
@@ -393,10 +393,11 @@ export function GroupTabBar({
                       <span className="text-sm truncate">{getTabDisplayName(tab, tabs)}</span>
                     </div>
 
-                    <Button
+                    <IconButton
                       variant="ghost"
                       size="sm"
-                      className="p-0 h-4 w-4 opacity-0 group-hover:opacity-100"
+                      className="p-0 h-6 w-6 opacity-0 group-hover:opacity-100"
+                      aria-label={t('connectionTabs.closeTab')}
                       onPointerDown={(e) => e.stopPropagation()}
                       onClick={(e) => {
                         e.stopPropagation();
@@ -404,7 +405,7 @@ export function GroupTabBar({
                       }}
                     >
                       <X className="w-3 h-3" />
-                    </Button>
+                    </IconButton>
                   </div>
                 </ContextMenuTrigger>
                 <ContextMenuContent>
@@ -537,14 +538,15 @@ export function GroupTabBar({
         </div>
 
         {/* Add new tab button */}
-        <Button
+        <IconButton
           variant="ghost"
           size="sm"
           className="p-2 h-8 w-8"
+          aria-label={t('menuBar.newTab')}
           onClick={onNewTab}
         >
           <Plus className="w-4 h-4" />
-        </Button>
+        </IconButton>
       </div>
 
       {/* Floating drag ghost — rendered via portal-like fixed positioning */}

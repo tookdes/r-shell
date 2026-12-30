@@ -4,6 +4,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { FileText, RefreshCw, Download, Search, X, Lock, Unlock } from 'lucide-react';
 import { Card, CardContent, CardHeader, CardTitle } from './ui/card';
 import { Button } from './ui/button';
+import { IconButton } from './ui/icon-button';
 import { Input } from './ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from './ui/select';
 import { ScrollArea } from './ui/scroll-area';
@@ -217,9 +218,14 @@ export function LogViewer({ connectionId }: LogViewerProps) {
                 ))}
               </SelectContent>
             </Select>
-            <Button size="sm" variant="outline" onClick={fetchLogFiles}>
+            <IconButton
+              size="sm"
+              variant="outline"
+              aria-label={t('common.refresh')}
+              onClick={fetchLogFiles}
+            >
               <RefreshCw className="w-3 h-3" />
-            </Button>
+            </IconButton>
           </div>
 
           <div className="flex gap-2 items-center">
@@ -247,15 +253,17 @@ export function LogViewer({ connectionId }: LogViewerProps) {
             >
               {t('logViewer.autoRefresh')}
             </Button>
-            <Button
+            <IconButton
               size="sm"
               variant={scrollLocked ? 'default' : 'outline'}
               onClick={() => setScrollLocked(!scrollLocked)}
               disabled={!selectedLogPath}
+              aria-label={scrollLocked ? t('logViewer.unlockScroll') : t('logViewer.lockScroll')}
+              aria-pressed={scrollLocked}
               title={scrollLocked ? t('logViewer.unlockScroll') : t('logViewer.lockScroll')}
             >
               {scrollLocked ? <Lock className="w-3 h-3" /> : <Unlock className="w-3 h-3" />}
-            </Button>
+            </IconButton>
           </div>
         </CardContent>
       </Card>
@@ -274,14 +282,15 @@ export function LogViewer({ connectionId }: LogViewerProps) {
                   className="pl-8 h-8 text-xs"
                 />
                 {searchTerm && (
-                  <Button
+                  <IconButton
                     size="sm"
                     variant="ghost"
                     className="absolute right-1 top-1 h-6 w-6 p-0"
+                    aria-label={t('logViewer.clearSearch')}
                     onClick={() => setSearchTerm('')}
                   >
                     <X className="h-3 w-3" />
-                  </Button>
+                  </IconButton>
                 )}
               </div>
               <Button size="sm" variant="outline" onClick={downloadLogs} disabled={!logContent}>

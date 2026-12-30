@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button } from './ui/button';
+import { IconButton } from './ui/icon-button';
 import { Maximize2, Minimize2, Monitor, Power, RectangleHorizontal } from 'lucide-react';
 
 interface DesktopToolbarProps {
@@ -88,11 +89,13 @@ export function DesktopToolbar({
           </Button>
         )}
 
-        <Button
+        <IconButton
           variant="ghost"
           size="sm"
           className="h-7 px-2 text-xs"
           onClick={onToggleFullScreen}
+          aria-label={isFullScreen ? t('desktopToolbar.exitFullScreen') : t('desktopToolbar.fullScreen')}
+          aria-pressed={isFullScreen}
           title={isFullScreen ? t('desktopToolbar.exitFullScreen') : t('desktopToolbar.fullScreen')}
         >
           {isFullScreen ? (
@@ -100,19 +103,20 @@ export function DesktopToolbar({
           ) : (
             <Maximize2 className="h-3.5 w-3.5" />
           )}
-        </Button>
+        </IconButton>
 
         <div className="w-px h-5 bg-border mx-1" />
 
-        <Button
+        <IconButton
           variant="ghost"
           size="sm"
           className="h-7 px-2 text-xs text-destructive hover:text-destructive"
           onClick={onDisconnect}
+          aria-label={t('desktopToolbar.disconnect')}
           title={t('desktopToolbar.disconnect')}
         >
           <Power className="h-3.5 w-3.5" />
-        </Button>
+        </IconButton>
       </div>
     </div>
   );

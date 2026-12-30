@@ -1,6 +1,6 @@
 import React from 'react';
 import { useTranslation } from 'react-i18next';
-import { Button } from './ui/button';
+import { IconButton } from './ui/icon-button';
 import { Separator } from './ui/separator';
 import { 
   Plus, 
@@ -81,18 +81,28 @@ export function Toolbar({
       <div className="border-b border-border bg-background px-2 py-1 flex items-center gap-1">
         <Tooltip>
           <TooltipTrigger asChild>
-            <Button variant="ghost" size="sm" onClick={onNewConnection}>
+            <IconButton
+              variant="ghost"
+              size="sm"
+              aria-label={t('toolbar.newConnection')}
+              onClick={onNewConnection}
+            >
               <Plus className="w-4 h-4" />
-            </Button>
+            </IconButton>
           </TooltipTrigger>
           <TooltipContent>{t('toolbar.newConnection')}</TooltipContent>
         </Tooltip>
 
         <Tooltip>
           <TooltipTrigger asChild>
-            <Button variant="ghost" size="sm" onClick={onOpenConnection}>
+            <IconButton
+              variant="ghost"
+              size="sm"
+              aria-label={t('toolbar.openConnection')}
+              onClick={onOpenConnection}
+            >
               <FolderOpen className="w-4 h-4" />
-            </Button>
+            </IconButton>
           </TooltipTrigger>
           <TooltipContent>{t('toolbar.openConnection')}</TooltipContent>
         </Tooltip>
@@ -102,9 +112,14 @@ export function Toolbar({
           <Tooltip>
             <TooltipTrigger asChild>
               <DropdownMenuTrigger asChild>
-                <Button variant="ghost" size="sm" className="gap-1">
+                <IconButton
+                  variant="ghost"
+                  size="sm"
+                  className="gap-1"
+                  aria-label={t('toolbar.quickConnect')}
+                >
                   <Zap className="w-4 h-4" />
-                </Button>
+                </IconButton>
               </DropdownMenuTrigger>
             </TooltipTrigger>
             <TooltipContent>{t('toolbar.quickConnect')}</TooltipContent>
@@ -258,9 +273,14 @@ export function Toolbar({
 
         <Tooltip>
           <TooltipTrigger asChild>
-            <Button variant="ghost" size="sm" onClick={onOpenSettings}>
+            <IconButton
+              variant="ghost"
+              size="sm"
+              aria-label={t('toolbar.options')}
+              onClick={onOpenSettings}
+            >
               <Settings className="w-4 h-4" />
-            </Button>
+            </IconButton>
           </TooltipTrigger>
           <TooltipContent>{t('toolbar.options')}</TooltipContent>
         </Tooltip>
@@ -270,56 +290,64 @@ export function Toolbar({
         {/* Layout Controls */}
         <Tooltip>
           <TooltipTrigger asChild>
-            <Button 
+            <IconButton 
               variant="ghost" 
               size="sm" 
+              aria-label={`${t(leftSidebarVisible ? 'common.hide' : 'common.show')} ${t('toolbar.toggleConnectionManager')}`}
+              aria-pressed={leftSidebarVisible}
               onClick={onToggleLeftSidebar}
               className={!leftSidebarVisible ? 'opacity-50' : ''}
             >
               {leftSidebarVisible ? <PanelLeftClose className="w-4 h-4" /> : <PanelLeftOpen className="w-4 h-4" />}
-            </Button>
+            </IconButton>
           </TooltipTrigger>
           <TooltipContent>{t(leftSidebarVisible ? 'common.hide' : 'common.show')} {t('toolbar.toggleConnectionManager')}</TooltipContent>
         </Tooltip>
 
         <Tooltip>
           <TooltipTrigger asChild>
-            <Button 
+            <IconButton 
               variant="ghost" 
               size="sm" 
+              aria-label={`${t(bottomPanelVisible ? 'common.hide' : 'common.show')} ${t('toolbar.toggleFileBrowser')}`}
+              aria-pressed={bottomPanelVisible}
               onClick={onToggleBottomPanel}
               className={!bottomPanelVisible ? 'opacity-50' : ''}
             >
               {bottomPanelVisible ? <PanelBottomClose className="w-4 h-4" /> : <PanelBottomOpen className="w-4 h-4" />}
-            </Button>
+            </IconButton>
           </TooltipTrigger>
           <TooltipContent>{t(bottomPanelVisible ? 'common.hide' : 'common.show')} {t('toolbar.toggleFileBrowser')}</TooltipContent>
         </Tooltip>
 
         <Tooltip>
           <TooltipTrigger asChild>
-            <Button 
+            <IconButton 
               variant="ghost" 
               size="sm" 
+              aria-label={`${t(rightSidebarVisible ? 'common.hide' : 'common.show')} ${t('toolbar.toggleMonitorPanel')}`}
+              aria-pressed={rightSidebarVisible}
               onClick={onToggleRightSidebar}
               className={!rightSidebarVisible ? 'opacity-50' : ''}
             >
               {rightSidebarVisible ? <PanelRightClose className="w-4 h-4" /> : <PanelRightOpen className="w-4 h-4" />}
-            </Button>
+            </IconButton>
           </TooltipTrigger>
           <TooltipContent>{t(rightSidebarVisible ? 'common.hide' : 'common.show')} {t('toolbar.toggleMonitorPanel')}</TooltipContent>
         </Tooltip>
 
         <Tooltip>
           <TooltipTrigger asChild>
-            <Button 
+            <IconButton 
               variant="ghost" 
               size="sm" 
+              aria-label={t('toolbar.toggleZenMode')}
+              aria-pressed={zenMode}
               onClick={onToggleZenMode}
               className={zenMode ? 'bg-accent' : ''}
             >
               <Maximize2 className="w-4 h-4" />
-            </Button>
+            </IconButton>
           </TooltipTrigger>
           <TooltipContent>{t('toolbar.toggleZenMode')}</TooltipContent>
         </Tooltip>
@@ -329,9 +357,13 @@ export function Toolbar({
           <Tooltip>
             <TooltipTrigger asChild>
               <DropdownMenuTrigger asChild>
-                <Button variant="ghost" size="sm">
+                <IconButton
+                  variant="ghost"
+                  size="sm"
+                  aria-label={t('toolbar.layoutPresets')}
+                >
                   <LayoutGrid className="w-4 h-4" />
-                </Button>
+                </IconButton>
               </DropdownMenuTrigger>
             </TooltipTrigger>
             <TooltipContent>{t('toolbar.layoutPresets')}</TooltipContent>

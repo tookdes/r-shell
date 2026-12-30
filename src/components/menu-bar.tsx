@@ -4,6 +4,7 @@ import { getCurrentWindow } from '@tauri-apps/api/window';
 import { exit } from '@tauri-apps/plugin-process';
 import { invoke } from '@tauri-apps/api/core';
 import { Button } from './ui/button';
+import { IconButton } from './ui/icon-button';
 import { Separator } from './ui/separator';
 import { 
   DropdownMenu, 
@@ -466,11 +467,18 @@ export function MenuBar({
 
           <Tooltip>
             <TooltipTrigger asChild>
-              <Button variant="ghost" size="sm" className="h-7 w-7 p-0" onClick={onToggleLeftSidebar}>
+              <IconButton
+                variant="ghost"
+                size="sm"
+                className="h-7 w-7 p-0"
+                aria-label={`${t(leftSidebarVisible ? 'common.hide' : 'common.show')} ${t('menuBar.toggleConnectionManager')}`}
+                aria-pressed={leftSidebarVisible}
+                onClick={onToggleLeftSidebar}
+              >
                 {leftSidebarVisible
                   ? <PanelLeftClose className="w-4 h-4" />
                   : <PanelLeftOpen className="w-4 h-4" />}
-              </Button>
+              </IconButton>
             </TooltipTrigger>
             <TooltipContent className="flex items-center gap-2">
               <span>{t(leftSidebarVisible ? 'common.hide' : 'common.show')} {t('menuBar.toggleConnectionManager')}</span>
@@ -482,11 +490,18 @@ export function MenuBar({
 
           <Tooltip>
             <TooltipTrigger asChild>
-              <Button variant="ghost" size="sm" className="h-7 w-7 p-0" onClick={onToggleBottomPanel}>
+              <IconButton
+                variant="ghost"
+                size="sm"
+                className="h-7 w-7 p-0"
+                aria-label={`${t(bottomPanelVisible ? 'common.hide' : 'common.show')} ${t('menuBar.toggleFileBrowser')}`}
+                aria-pressed={bottomPanelVisible}
+                onClick={onToggleBottomPanel}
+              >
                 {bottomPanelVisible
                   ? <PanelBottomClose className="w-4 h-4" />
                   : <PanelBottomOpen className="w-4 h-4" />}
-              </Button>
+              </IconButton>
             </TooltipTrigger>
             <TooltipContent className="flex items-center gap-2">
               <span>{t(bottomPanelVisible ? 'common.hide' : 'common.show')} {t('menuBar.toggleFileBrowser')}</span>
@@ -498,11 +513,18 @@ export function MenuBar({
 
           <Tooltip>
             <TooltipTrigger asChild>
-              <Button variant="ghost" size="sm" className="h-7 w-7 p-0" onClick={onToggleRightSidebar}>
+              <IconButton
+                variant="ghost"
+                size="sm"
+                className="h-7 w-7 p-0"
+                aria-label={`${t(rightSidebarVisible ? 'common.hide' : 'common.show')} ${t('menuBar.toggleMonitorPanel')}`}
+                aria-pressed={rightSidebarVisible}
+                onClick={onToggleRightSidebar}
+              >
                 {rightSidebarVisible
                   ? <PanelRightClose className="w-4 h-4" />
                   : <PanelRightOpen className="w-4 h-4" />}
-              </Button>
+              </IconButton>
             </TooltipTrigger>
             <TooltipContent className="flex items-center gap-2">
               <span>{t(rightSidebarVisible ? 'common.hide' : 'common.show')} {t('menuBar.toggleMonitorPanel')}</span>
@@ -514,14 +536,16 @@ export function MenuBar({
 
           <Tooltip>
             <TooltipTrigger asChild>
-              <Button
+              <IconButton
                 variant="ghost"
                 size="sm"
                 className={`h-7 w-7 p-0 ${zenMode ? 'bg-accent' : ''}`}
+                aria-label={t('menuBar.toggleZenMode')}
+                aria-pressed={zenMode}
                 onClick={onToggleZenMode}
               >
                 <Maximize2 className="w-4 h-4" />
-              </Button>
+              </IconButton>
             </TooltipTrigger>
             <TooltipContent className="flex items-center gap-2">
               <span>{t('menuBar.toggleZenMode')}</span>
@@ -535,9 +559,14 @@ export function MenuBar({
             <Tooltip>
               <TooltipTrigger asChild>
                 <DropdownMenuTrigger asChild>
-                  <Button variant="ghost" size="sm" className="h-7 w-7 p-0">
+                  <IconButton
+                    variant="ghost"
+                    size="sm"
+                    className="h-7 w-7 p-0"
+                    aria-label={t('menuBar.layoutPresets')}
+                  >
                     <LayoutGrid className="w-4 h-4" />
-                  </Button>
+                  </IconButton>
                 </DropdownMenuTrigger>
               </TooltipTrigger>
               <TooltipContent>{t('menuBar.layoutPresets')}</TooltipContent>
@@ -556,9 +585,15 @@ export function MenuBar({
 
           <Tooltip>
             <TooltipTrigger asChild>
-              <Button variant="ghost" size="sm" className="h-7 w-7 p-0" onClick={onOpenSettings}>
+              <IconButton
+                variant="ghost"
+                size="sm"
+                className="h-7 w-7 p-0"
+                aria-label={t('common.options')}
+                onClick={onOpenSettings}
+              >
                 <Settings className="w-4 h-4" />
-              </Button>
+              </IconButton>
             </TooltipTrigger>
             <TooltipContent>{t('common.options')}</TooltipContent>
           </Tooltip>

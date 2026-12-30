@@ -9,7 +9,7 @@ import { Progress } from './ui/progress';
 import { Badge } from './ui/badge';
 import { ScrollArea } from './ui/scroll-area';
 import { LineChart, Line, AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, ReferenceLine } from 'recharts';
-import { Button } from './ui/button';
+import { IconButton } from './ui/icon-button';
 import {
   AlertDialog,
   AlertDialogAction,
@@ -1201,15 +1201,16 @@ export function SystemMonitor({ connectionId, active = true }: SystemMonitorProp
                           {process.command}
                         </td>
                         <td className="p-1 align-middle whitespace-nowrap text-xs">
-                          <Button
+                          <IconButton
                             variant="ghost"
                             size="icon"
-                            className="h-4 w-4"
+                            className="h-6 w-6"
                             onClick={() => setProcessToKill(process)}
+                            aria-label={t('systemMonitor.killProcess')}
                             title={t('systemMonitor.killProcess')}
                           >
                             <X className="h-2.5 w-2.5" />
-                          </Button>
+                          </IconButton>
                         </td>
                       </tr>
                     ))}

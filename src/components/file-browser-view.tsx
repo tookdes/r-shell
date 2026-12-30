@@ -11,6 +11,7 @@ import {
 import { SyncDialog } from "./sync-dialog";
 import { DirectoryTransferDialog } from "./directory-transfer-dialog";
 import { Button } from "./ui/button";
+import { IconButton } from "./ui/icon-button";
 import {
   ResizablePanelGroup,
   ResizablePanel,
@@ -638,16 +639,17 @@ export function FileBrowserView({
             onDownload={handleDownloadButton}
             disabled={!isConnected}
           >
-            <Button
+            <IconButton
               variant="ghost"
               size="icon"
               className="h-7 w-7"
+              aria-label={t('fileBrowser.toolbar.syncDirectories')}
               title={t('fileBrowser.toolbar.syncDirectories')}
               onClick={() => setSyncDialogOpen(true)}
               disabled={!isConnected}
             >
               <ArrowRightLeft className="h-4 w-4" />
-            </Button>
+            </IconButton>
           </TransferControls>
 
           <ResizableHandle />

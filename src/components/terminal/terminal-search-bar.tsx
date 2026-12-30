@@ -2,7 +2,7 @@ import React, { useState, useCallback, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import { SearchAddon } from '@xterm/addon-search';
 import { Input } from '@/components/ui/input';
-import { Button } from '@/components/ui/button';
+import { IconButton } from '@/components/ui/icon-button';
 
 import { ChevronUp, ChevronDown, X, CaseSensitive, Regex } from 'lucide-react';
 
@@ -134,63 +134,70 @@ export function TerminalSearchBar({ searchAddon, visible, focusTrigger, onClose,
         />
         
         <div className="flex items-center gap-1">
-          <Button
+          <IconButton
             type="button"
             variant={caseSensitive ? "default" : "ghost"}
             size="icon"
             className="h-8 w-8"
             onClick={() => setCaseSensitive(!caseSensitive)}
+            aria-label={t('terminalSearchBar.matchCase')}
+            aria-pressed={caseSensitive}
             title={t('terminalSearchBar.matchCase')}
           >
             <CaseSensitive className="h-4 w-4" />
-          </Button>
+          </IconButton>
           
-          <Button
+          <IconButton
             type="button"
             variant={useRegex ? "default" : "ghost"}
             size="icon"
             className="h-8 w-8"
             onClick={() => setUseRegex(!useRegex)}
+            aria-label={t('terminalSearchBar.useRegex')}
+            aria-pressed={useRegex}
             title={t('terminalSearchBar.useRegex')}
           >
             <Regex className="h-4 w-4" />
-          </Button>
+          </IconButton>
         </div>
 
         <div className="flex items-center gap-1 border-l border-border pl-2">
-          <Button
+          <IconButton
             type="button"
             variant="ghost"
             size="icon"
             className="h-8 w-8"
             onClick={() => performSearch('previous')}
+            aria-label={t('terminalSearchBar.previousMatch')}
             title={t('terminalSearchBar.previousMatch')}
           >
             <ChevronUp className="h-4 w-4" />
-          </Button>
+          </IconButton>
           
-          <Button
+          <IconButton
             type="button"
             variant="ghost"
             size="icon"
             className="h-8 w-8"
             onClick={() => performSearch('next')}
+            aria-label={t('terminalSearchBar.nextMatch')}
             title={t('terminalSearchBar.nextMatch')}
           >
             <ChevronDown className="h-4 w-4" />
-          </Button>
+          </IconButton>
         </div>
 
-        <Button
+        <IconButton
           type="button"
           variant="ghost"
           size="icon"
           className="h-8 w-8"
           onClick={onClose}
+          aria-label={t('terminalSearchBar.close')}
           title={t('terminalSearchBar.close')}
         >
           <X className="h-4 w-4" />
-        </Button>
+        </IconButton>
       </form>
     </div>
   );

@@ -4,6 +4,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { toast } from "sonner";
 import { Save, RefreshCw, FileWarning, ExternalLink, Image as ImageIcon, FileArchive, Download } from "lucide-react";
 import { Button } from "./ui/button";
+import { IconButton } from "./ui/icon-button";
 import { CodeEditor } from "./code-editor";
 import { classifyFileByExtension, type FileViewKind } from "@/lib/editor-config";
 
@@ -158,16 +159,17 @@ export function FileEditorView({
       {showSaveButton && dirty && (
         <span className="text-yellow-500 text-[10px] font-medium">{t('fileEditorView.modified')}</span>
       )}
-      <Button
+      <IconButton
         variant="ghost"
         size="sm"
         className="h-6 px-2"
         onClick={loadFile}
         disabled={loading || imageLoading}
+        aria-label={t('fileEditorView.reload')}
         title={t('fileEditorView.reload')}
       >
         <RefreshCw className={`h-3.5 w-3.5 ${(loading || imageLoading) ? "animate-spin" : ""}`} />
-      </Button>
+      </IconButton>
       {showSaveButton && (
         <Button
           variant="ghost"

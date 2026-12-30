@@ -2,6 +2,7 @@ import React, { useEffect, useRef } from "react";
 import { useTranslation } from 'react-i18next';
 import { invoke } from "@tauri-apps/api/core";
 import { Button } from "./ui/button";
+import { IconButton } from "./ui/icon-button";
 import { Badge } from "./ui/badge";
 import { ScrollArea } from "./ui/scroll-area";
 import {
@@ -212,10 +213,11 @@ export function TransferQueue({
                       </span>
                       {item.direction === "download" && (
                         <>
-                          <Button
+                          <IconButton
                             variant="ghost"
                             size="icon"
-                            className="h-5 w-5 shrink-0 text-muted-foreground hover:text-foreground"
+                            className="h-6 w-6 shrink-0 text-muted-foreground hover:text-foreground"
+                            aria-label={t('transferQueue.openFile')}
                             title={t('transferQueue.openFile')}
                             onClick={() =>
                               invoke("open_in_os", {
@@ -224,11 +226,12 @@ export function TransferQueue({
                             }
                           >
                             <FileUp className="h-3 w-3" />
-                          </Button>
-                          <Button
+                          </IconButton>
+                          <IconButton
                             variant="ghost"
                             size="icon"
-                            className="h-5 w-5 shrink-0 text-muted-foreground hover:text-foreground"
+                            className="h-6 w-6 shrink-0 text-muted-foreground hover:text-foreground"
+                            aria-label={t('transferQueue.showInFolder')}
                             title={t('transferQueue.showInFolder')}
                             onClick={() => {
                               const dir =
@@ -245,7 +248,7 @@ export function TransferQueue({
                             }}
                           >
                             <FolderOpen className="h-3 w-3" />
-                          </Button>
+                          </IconButton>
                         </>
                       )}
                     </>
@@ -262,25 +265,27 @@ export function TransferQueue({
 
                   {(item.status === "failed" ||
                     item.status === "cancelled") && (
-                    <Button
+                    <IconButton
                       variant="ghost"
                       size="icon"
-                      className="h-5 w-5 shrink-0"
+                      className="h-6 w-6 shrink-0"
+                      aria-label={t('transferQueue.retry')}
                       title={t('transferQueue.retry')}
                       onClick={() =>
                         dispatch({ type: "RETRY", id: item.id })
                       }
                     >
                       <RotateCcw className="h-3 w-3" />
-                    </Button>
+                    </IconButton>
                   )}
 
                   {(item.status === "queued" ||
                     item.status === "transferring") && (
-                    <Button
+                    <IconButton
                       variant="ghost"
                       size="icon"
-                      className="h-5 w-5 shrink-0"
+                      className="h-6 w-6 shrink-0"
+                      aria-label={t('transferQueue.cancel')}
                       title={t('transferQueue.cancel')}
                       onClick={() =>
                         onCancel
@@ -289,7 +294,7 @@ export function TransferQueue({
                       }
                     >
                       <X className="h-3 w-3" />
-                    </Button>
+                    </IconButton>
                   )}
                 </div>
               ))}
