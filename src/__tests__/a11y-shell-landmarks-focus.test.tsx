@@ -168,7 +168,7 @@ describe('Accessibility: landmarks, focus rings, ARIA roles, and live announceme
     expect(assertiveLive?.textContent).toContain('Permission denied');
   });
 
-  it('DesktopViewer applies FOCUS_VISIBLE_RING_CLASS, exposes status loading overlay, and announces connecting/disconnected', () => {
+  it('DesktopViewer applies FOCUS_VISIBLE_RING_CLASS, renders loading overlay, and announces each connection transition once', () => {
     const { container, rerender } = render(
       <DesktopViewer
         connectionId="rdp-1"
@@ -185,7 +185,7 @@ describe('Accessibility: landmarks, focus rings, ARIA roles, and live announceme
       expect(focusableWrapper?.className).toContain(token);
     }
 
-    expect(within(container).getByText('Connecting to WinBox')).toBeTruthy();
+    expect(within(container).getByText('Connecting to WinBox...')).toBeTruthy();
     expect(within(container).queryByRole('status')).toBeNull();
 
     const politeLive = document.body.querySelector('div.sr-only[role="status"]');
