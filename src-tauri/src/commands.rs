@@ -567,6 +567,65 @@ pub struct TransferProgressPayload {
     pub bytes: u64,
 }
 
+const TRANSFER_PROGRESS_THROTTLE_INTERVAL: std::time::Duration =
+    std::time::Duration::from_millis(100);
+
+/// Throttles `transfer-progress` IPC events using a monotonic clock while
+/// preserving immediate per-chunk cancellation checks and a final completion flush.
+struct TransferProgressThrottler<F> {
+    interval: std::time::Duration,
+    last_emitted_at: Option<std::time::Instant>,
+    last_emitted_bytes: Option<u64>,
+    emit: F,
+}
+
+impl<F: FnMut(u64)> TransferProgressThrottler<F> {
+    fn new(emit: F) -> Self {
+        Self::with_interval(TRANSFER_PROGRESS_THROTTLE_INTERVAL, emit)
+    }
+
+    fn with_interval(interval: std::time::Duration, emit: F) -> Self {
+        Self {
+            interval,
+            last_emitted_at: None,
+            last_emitted_bytes: None,
+            emit,
+        }
+    }
+
+    fn on_progress(&mut self, bytes: u64, cancel: &tokio_util::sync::CancellationToken) -> bool {
+        self.on_progress_at(bytes, std::time::Instant::now(), cancel)
+    }
+
+    fn on_progress_at(
+        &mut self,
+        bytes: u64,
+        now: std::time::Instant,
+        cancel: &tokio_util::sync::CancellationToken,
+    ) -> bool {
+        if cancel.is_cancelled() {
+            return false;
+        }
+        let should_emit = match self.last_emitted_at {
+            None => true,
+            Some(last) => now.saturating_duration_since(last) >= self.interval,
+        };
+        if should_emit {
+            (self.emit)(bytes);
+            self.last_emitted_at = Some(now);
+            self.last_emitted_bytes = Some(bytes);
+        }
+        !cancel.is_cancelled()
+    }
+
+    fn finish(&mut self, final_bytes: u64) {
+        if self.last_emitted_bytes.unwrap_or(0) < final_bytes {
+            (self.emit)(final_bytes);
+            self.last_emitted_bytes = Some(final_bytes);
+        }
+    }
+}
+
 /// Emit a transfer-progress event (best-effort; the frontend may be gone).
 fn emit_transfer_progress(
     app: &tauri::AppHandle,
@@ -2539,57 +2598,60 @@ pub async fn download_remote_file(
     let cancel = state.transfer_token(&connection_id).await;
     let conn_type = state.get_connection_type(&connection_id).await;
 
-    let mut on_progress = |bytes: u64| {
-        if cancel.is_cancelled() {
-            return false;
-        }
+    let mut progress = TransferProgressThrottler::new(|bytes: u64| {
         emit_transfer_progress(&app, &connection_id, transfer_id.as_deref(), bytes);
-        !cancel.is_cancelled()
-    };
+    });
 
-    let result = match conn_type.as_deref() {
-        Some("SFTP") => {
-            let sftp_map = state.get_sftp_connection().await;
-            let connections = sftp_map.read().await;
-            let client = connections
-                .get(&connection_id)
-                .ok_or("SFTP connection not found".to_string())?;
-            client
-                .download_file_progress(&remote_path, &local_path, &cancel, &mut on_progress)
-                .await
-        }
-        Some("FTP") => {
-            let ftp_map = state.get_ftp_connection().await;
-            let mut connections = ftp_map.write().await;
-            let client = connections
-                .get_mut(&connection_id)
-                .ok_or("FTP connection not found".to_string())?;
-            client
-                .download_file_progress(&remote_path, &local_path, &cancel, &mut on_progress)
-                .await
-        }
-        Some(other) => return Err(format!("Unsupported protocol: {}", other)),
-        None => {
-            // Fallback: try SSH connection (integrated file browser uses SSH connections
-            // which are not registered in connection_types)
-            let connection = state
-                .get_connection(&connection_id)
-                .await
-                .ok_or_else(|| format!("No connection found for '{}'", connection_id))?;
-            let client = connection.read().await;
-            client
-                .download_file_progress(&remote_path, &local_path, &cancel, &mut on_progress)
-                .await
+    let result = {
+        let mut on_progress = |bytes: u64| progress.on_progress(bytes, &cancel);
+
+        match conn_type.as_deref() {
+            Some("SFTP") => {
+                let sftp_map = state.get_sftp_connection().await;
+                let connections = sftp_map.read().await;
+                let client = connections
+                    .get(&connection_id)
+                    .ok_or("SFTP connection not found".to_string())?;
+                client
+                    .download_file_progress(&remote_path, &local_path, &cancel, &mut on_progress)
+                    .await
+            }
+            Some("FTP") => {
+                let ftp_map = state.get_ftp_connection().await;
+                let mut connections = ftp_map.write().await;
+                let client = connections
+                    .get_mut(&connection_id)
+                    .ok_or("FTP connection not found".to_string())?;
+                client
+                    .download_file_progress(&remote_path, &local_path, &cancel, &mut on_progress)
+                    .await
+            }
+            Some(other) => return Err(format!("Unsupported protocol: {}", other)),
+            None => {
+                // Fallback: try SSH connection (integrated file browser uses SSH connections
+                // which are not registered in connection_types)
+                let connection = state
+                    .get_connection(&connection_id)
+                    .await
+                    .ok_or_else(|| format!("No connection found for '{}'", connection_id))?;
+                let client = connection.read().await;
+                client
+                    .download_file_progress(&remote_path, &local_path, &cancel, &mut on_progress)
+                    .await
+            }
         }
     };
 
     match result {
-        Ok(bytes) => Ok(FileTransferResponse {
-            success: true,
-            bytes_transferred: Some(bytes),
-            data: None,
-            error: None,
-        }),
+        Ok(bytes) => {
+            progress.finish(bytes);
+            Ok(FileTransferResponse {
+                success: true,
+                bytes_transferred: Some(bytes),
+                data: None,
+                error: None,
+            })
+        }
         Err(error) => Ok(FileTransferResponse {
             success: false,
             bytes_transferred: None,
@@ -2650,57 +2712,60 @@ pub async fn upload_remote_file(
     let cancel = state.transfer_token(&connection_id).await;
     let conn_type = state.get_connection_type(&connection_id).await;
 
-    let mut on_progress = |bytes: u64| {
-        if cancel.is_cancelled() {
-            return false;
-        }
+    let mut progress = TransferProgressThrottler::new(|bytes: u64| {
         emit_transfer_progress(&app, &connection_id, transfer_id.as_deref(), bytes);
-        !cancel.is_cancelled()
-    };
+    });
 
-    let result = match conn_type.as_deref() {
-        Some("SFTP") => {
-            let sftp_map = state.get_sftp_connection().await;
-            let connections = sftp_map.read().await;
-            let client = connections
-                .get(&connection_id)
-                .ok_or("SFTP connection not found".to_string())?;
-            client
-                .upload_file_progress(&local_path, &remote_path, &cancel, &mut on_progress)
-                .await
-        }
-        Some("FTP") => {
-            let ftp_map = state.get_ftp_connection().await;
-            let mut connections = ftp_map.write().await;
-            let client = connections
-                .get_mut(&connection_id)
-                .ok_or("FTP connection not found".to_string())?;
-            client
-                .upload_file_progress(&local_path, &remote_path, &cancel, &mut on_progress)
-                .await
-        }
-        Some(other) => return Err(format!("Unsupported protocol: {}", other)),
-        None => {
-            // Fallback: try SSH connection (integrated file browser uses SSH connections
-            // which are not registered in connection_types)
-            let connection = state
-                .get_connection(&connection_id)
-                .await
-                .ok_or_else(|| format!("No connection found for '{}'", connection_id))?;
-            let client = connection.read().await;
-            client
-                .upload_file_progress(&local_path, &remote_path, &cancel, &mut on_progress)
-                .await
+    let result = {
+        let mut on_progress = |bytes: u64| progress.on_progress(bytes, &cancel);
+
+        match conn_type.as_deref() {
+            Some("SFTP") => {
+                let sftp_map = state.get_sftp_connection().await;
+                let connections = sftp_map.read().await;
+                let client = connections
+                    .get(&connection_id)
+                    .ok_or("SFTP connection not found".to_string())?;
+                client
+                    .upload_file_progress(&local_path, &remote_path, &cancel, &mut on_progress)
+                    .await
+            }
+            Some("FTP") => {
+                let ftp_map = state.get_ftp_connection().await;
+                let mut connections = ftp_map.write().await;
+                let client = connections
+                    .get_mut(&connection_id)
+                    .ok_or("FTP connection not found".to_string())?;
+                client
+                    .upload_file_progress(&local_path, &remote_path, &cancel, &mut on_progress)
+                    .await
+            }
+            Some(other) => return Err(format!("Unsupported protocol: {}", other)),
+            None => {
+                // Fallback: try SSH connection (integrated file browser uses SSH connections
+                // which are not registered in connection_types)
+                let connection = state
+                    .get_connection(&connection_id)
+                    .await
+                    .ok_or_else(|| format!("No connection found for '{}'", connection_id))?;
+                let client = connection.read().await;
+                client
+                    .upload_file_progress(&local_path, &remote_path, &cancel, &mut on_progress)
+                    .await
+            }
         }
     };
 
     match result {
-        Ok(bytes) => Ok(FileTransferResponse {
-            success: true,
-            bytes_transferred: Some(bytes),
-            data: None,
-            error: None,
-        }),
+        Ok(bytes) => {
+            progress.finish(bytes);
+            Ok(FileTransferResponse {
+                success: true,
+                bytes_transferred: Some(bytes),
+                data: None,
+                error: None,
+            })
+        }
         Err(error) => Ok(FileTransferResponse {
             success: false,
             bytes_transferred: None,
@@ -3819,6 +3884,101 @@ mod local_fs_tests {
         // 2024-01-01 00:00:00 UTC = 1704067200
         let s = format_unix_timestamp(1704067200);
         assert_eq!(s, "2024-01-01 00:00:00");
+    }
+
+    #[test]
+    fn transfer_progress_throttler_bounds_100_mib_transfer_events() {
+        const CHUNK_SIZE: u64 = 32 * 1024;
+        const CHUNK_COUNT: u64 = 3_200; // 100 MiB
+        const TOTAL_BYTES: u64 = CHUNK_SIZE * CHUNK_COUNT;
+        // 100 MiB at 50 MiB/s takes 2.0 seconds -> 625 microseconds per 32 KiB chunk.
+        const CHUNK_STEP_MICROS: u64 = 625;
+
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let start = std::time::Instant::now();
+
+        // Baseline: unthrottled emission (one event per 32 KiB chunk).
+        let baseline_start = std::time::Instant::now();
+        let mut baseline_events = Vec::with_capacity(CHUNK_COUNT as usize);
+        for i in 1..=CHUNK_COUNT {
+            baseline_events.push(i * CHUNK_SIZE);
+        }
+        let baseline_elapsed = baseline_start.elapsed();
+        assert_eq!(baseline_events.len(), CHUNK_COUNT as usize);
+
+        // Post-fix: 100 ms throttled emission over simulated 2.0 s (50 MiB/s) transfer.
+        let throttled_start = std::time::Instant::now();
+        let mut emitted = Vec::new();
+        let mut throttler = TransferProgressThrottler::new(|bytes| emitted.push(bytes));
+
+        for i in 1..=CHUNK_COUNT {
+            let now = start + std::time::Duration::from_micros((i - 1) * CHUNK_STEP_MICROS);
+            assert!(throttler.on_progress_at(i * CHUNK_SIZE, now, &cancel));
+        }
+        throttler.finish(TOTAL_BYTES);
+        let throttled_elapsed = throttled_start.elapsed();
+
+        eprintln!(
+            "100 MiB transfer-progress measurement: baseline={} events ({:?}), throttled={} events ({:?})",
+            baseline_events.len(),
+            baseline_elapsed,
+            emitted.len(),
+            throttled_elapsed
+        );
+
+        // Initial chunk emitted immediately.
+        assert_eq!(emitted.first().copied(), Some(CHUNK_SIZE));
+        // Final byte count flushed on completion.
+        assert_eq!(emitted.last().copied(), Some(TOTAL_BYTES));
+        // Strictly monotonic byte counts with no duplicate final flush.
+        assert!(emitted.windows(2).all(|w| w[0] < w[1]));
+        // 2.0 s / 100 ms = 20 intervals + initial emit + final flush <= 25 events (vs 3,200).
+        assert!(
+            emitted.len() <= 25,
+            "expected <= 25 throttled events for 100 MiB @ 50 MiB/s, got {}",
+            emitted.len()
+        );
+        assert_eq!(emitted.len(), 21);
+    }
+
+    #[test]
+    fn transfer_progress_throttler_cancels_immediately_inside_throttle_window() {
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let start = std::time::Instant::now();
+        let mut emitted = Vec::new();
+        let mut throttler = TransferProgressThrottler::new(|bytes| emitted.push(bytes));
+
+        // First chunk emits immediately and opens a 100 ms throttle window.
+        assert!(throttler.on_progress_at(32_768, start, &cancel));
+
+        // Cancel inside the active 100 ms throttle window (e.g. 1 ms later).
+        cancel.cancel();
+        let should_continue =
+            throttler.on_progress_at(65_536, start + std::time::Duration::from_millis(1), &cancel);
+        assert!(
+            !should_continue,
+            "cancelled transfer must abort on the next chunk even inside the throttle window"
+        );
+        assert_eq!(emitted, vec![32_768]);
+    }
+
+    #[test]
+    fn transfer_progress_throttler_handles_small_and_zero_byte_transfers() {
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let start = std::time::Instant::now();
+
+        // Single small chunk (< 32 KiB): emits once on first chunk, finish does not duplicate.
+        let mut small_emitted = Vec::new();
+        let mut small_throttler = TransferProgressThrottler::new(|bytes| small_emitted.push(bytes));
+        assert!(small_throttler.on_progress_at(1_024, start, &cancel));
+        small_throttler.finish(1_024);
+        assert_eq!(small_emitted, vec![1_024]);
+
+        // Zero-byte transfer: finish(0) does not emit spurious progress events.
+        let mut empty_emitted = Vec::new();
+        let mut empty_throttler = TransferProgressThrottler::new(|bytes| empty_emitted.push(bytes));
+        empty_throttler.finish(0);
+        assert!(empty_emitted.is_empty());
     }
 }
 
