@@ -10,10 +10,12 @@ export interface AnnounceOptions {
 }
 
 const DEFAULT_THROTTLE_MS = 1000;
+const MAX_THROTTLE_KEYS = 256;
 
 let politeRegion: HTMLElement | null = null;
 let assertiveRegion: HTMLElement | null = null;
 const lastAnnouncedByKey = new Map<string, number>();
+const pendingMessages = new WeakMap<HTMLElement, string[]>();
 
 function ensureRegion(politeness: AnnouncementPoliteness): HTMLElement {
   const existing = politeness === 'assertive' ? assertiveRegion : politeRegion;
@@ -53,13 +55,29 @@ export function announce(
     if (last !== undefined && now - last < throttleMs) {
       return;
     }
+    // Transfer IDs are unbounded in a long-running desktop session.
+    lastAnnouncedByKey.delete(throttleKey);
+    if (lastAnnouncedByKey.size >= MAX_THROTTLE_KEYS) {
+      const oldest = lastAnnouncedByKey.keys().next();
+      if (!oldest.done) lastAnnouncedByKey.delete(oldest.value);
+    }
     lastAnnouncedByKey.set(throttleKey, now);
   }
 
   const el = ensureRegion(politeness);
+  const pending = pendingMessages.get(el);
+  if (pending) {
+    // A hidden window may suspend RAF for hours; keep only recent updates.
+    if (pending.length >= 16) pending.shift();
+    pending.push(trimmed);
+    return;
+  }
+  const messages = [trimmed];
+  pendingMessages.set(el, messages);
   el.textContent = '';
   window.requestAnimationFrame(() => {
-    el.textContent = trimmed;
+    pendingMessages.delete(el);
+    el.textContent = messages.join(' ');
   });
 }
 

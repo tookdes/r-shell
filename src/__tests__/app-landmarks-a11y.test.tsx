@@ -185,7 +185,8 @@ describe('App shell landmarks, skip link, and restoration dialog', () => {
     const dialog = await screen.findByRole('dialog');
     expect(dialog.getAttribute('aria-modal')).toBe('true');
     const labelledBy = dialog.getAttribute('aria-labelledby');
-    expect(labelledBy).toBe('restore-overlay-title');
+    expect(labelledBy).toBeTruthy();
+    expect(screen.getByRole('progressbar', { name: /Bringing your connections back online/ })).toBeTruthy();
     expect(document.getElementById(labelledBy!)?.textContent).toContain(
       'Bringing your connections back online',
     );
@@ -194,5 +195,11 @@ describe('App shell landmarks, skip link, and restoration dialog', () => {
     await waitFor(() => {
       expect(document.activeElement).toBe(cancelButton);
     });
+    expect(screen.queryByRole('main')).toBeNull();
+    const background = document.getElementById('main-workspace')!;
+    background.focus();
+    expect(document.activeElement).toBe(cancelButton);
+    fireEvent.click(cancelButton);
+    await waitFor(() => expect(document.activeElement).toBe(background));
   });
 });

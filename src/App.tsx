@@ -5,6 +5,7 @@ import { folderPathFromArg } from './lib/connection-folder';
 import { useLazyTabs } from './lib/use-lazy-tabs';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
+import * as RestoreDialog from '@radix-ui/react-dialog';
 import { HostKeyDialog } from './components/host-key-dialog';
 import { MenuBar } from './components/menu-bar';
 import { ConnectionManager } from './components/connection-manager';
@@ -127,11 +128,6 @@ function AppContent() {
   const restoreCancelButtonRef = useRef<HTMLButtonElement | null>(null);
   const mainContentRef = useRef<HTMLElement | null>(null);
 
-  useEffect(() => {
-    if (isRestoring) {
-      restoreCancelButtonRef.current?.focus();
-    }
-  }, [isRestoring]);
 
   // Layout management
   const {
@@ -2049,10 +2045,25 @@ function AppContent() {
       <UpdateChecker checkSignal={updateCheckSignal} />
       {/* Connection Restoration Loading Overlay */}
       {isRestoring && (
-        <div
-          role="dialog"
+        <RestoreDialog.Root open>
+          <RestoreDialog.Portal>
+            <RestoreDialog.Content
           aria-modal="true"
-          aria-labelledby="restore-overlay-title"
+          aria-describedby={undefined}
+          onOpenAutoFocus={(event) => {
+            event.preventDefault();
+            restoreCancelButtonRef.current?.focus();
+          }}
+          onCloseAutoFocus={(event) => {
+            event.preventDefault();
+            // A host-key prompt may still own focus; never steal it.
+            if (document.activeElement === document.body) mainContentRef.current?.focus();
+          }}
+          onEscapeKeyDown={(event) => {
+            event.preventDefault();
+            restoreCancelButtonRef.current?.click();
+          }}
+          onInteractOutside={(event) => event.preventDefault()}
           className="fixed inset-0 z-50 flex items-center justify-center bg-background/80 backdrop-blur-sm"
         >
           <div className="mx-4 w-full max-w-xl rounded-2xl border bg-card p-8 shadow-2xl">
@@ -2062,7 +2073,9 @@ function AppContent() {
               </div>
               <div>
                 <p className="text-xs uppercase tracking-[0.25em] text-muted-foreground">{t('app.workspaceRestore')}</p>
-                <h3 id="restore-overlay-title" className="mt-1 text-2xl font-semibold text-foreground">{t('app.bringingConnectionsOnline')}</h3>
+                <RestoreDialog.Title asChild>
+                  <h3 className="mt-1 text-2xl font-semibold text-foreground">{t('app.bringingConnectionsOnline')}</h3>
+                </RestoreDialog.Title>
               </div>
             </div>
 
@@ -2080,6 +2093,7 @@ function AppContent() {
 
               <div
                 role="progressbar"
+                aria-label={t('app.bringingConnectionsOnline')}
                 aria-valuenow={restoringPercent}
                 aria-valuemin={0}
                 aria-valuemax={100}
@@ -2142,7 +2156,9 @@ function AppContent() {
               </div>
             </div>
           </div>
-        </div>
+            </RestoreDialog.Content>
+          </RestoreDialog.Portal>
+        </RestoreDialog.Root>
       )}
 
       {/* Web menu bar – on macOS shows only layout controls (native system menu handles File/Edit); on Windows/Linux shows full menus */}

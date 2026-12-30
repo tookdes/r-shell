@@ -324,7 +324,6 @@ export function TransferQueue({
 
                   {item.status === "failed" && (
                     <span
-                      role="alert"
                       className="text-destructive truncate max-w-[150px]"
                       title={item.error}
                     >

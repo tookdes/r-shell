@@ -78,6 +78,26 @@ describe('live-announcer', () => {
     expect(region?.textContent).toBe('archive.tar.gz: 75% transferred');
   });
 
+  it('preserves same-frame completions instead of dropping all but the last', () => {
+    const callbacks: FrameRequestCallback[] = [];
+    vi.mocked(window.requestAnimationFrame).mockImplementation((cb) => callbacks.push(cb));
+    announce('A complete');
+    announce('B complete');
+    expect(callbacks).toHaveLength(1);
+    callbacks[0](0);
+    expect(document.querySelector('[role="status"]')?.textContent).toBe('A complete B complete');
+  });
+
+  it('bounds throttle history without evicting recent keys', () => {
+    for (let i = 0; i <= 256; i += 1) {
+      announce(String(i), { throttleKey: String(i), throttleMs: 60000 });
+    }
+    announce('recent key repeated', { throttleKey: '256', throttleMs: 60000 });
+    expect(document.querySelector('[role="status"]')?.textContent).toBe('256');
+    announce('old key discarded', { throttleKey: '0', throttleMs: 60000 });
+    expect(document.querySelector('[role="status"]')?.textContent).toBe('old key discarded');
+  });
+
   it('ignores empty or whitespace-only messages', () => {
     announce('   ');
     expect(document.querySelector('[role="status"]')).toBeNull();

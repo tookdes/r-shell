@@ -77,9 +77,8 @@ describe('Accessibility: landmarks, focus rings, ARIA roles, and live announceme
       />,
     );
 
-    const statusRegions = screen.getAllByRole('status');
-    expect(statusRegions.length).toBeGreaterThanOrEqual(2);
-    expect(statusRegions[0].getAttribute('aria-live')).toBe('polite');
+    // The visible connection label must not duplicate the centralized announcement.
+    expect(screen.getByText('prod-web').closest('[aria-live], [role="status"]')).toBeNull();
 
     rerender(
       <StatusBar
@@ -160,8 +159,8 @@ describe('Accessibility: landmarks, focus rings, ARIA roles, and live announceme
       />,
     );
 
-    const alertEl = within(container).getByRole('alert');
-    expect(alertEl.textContent).toBe('Permission denied');
+    expect(within(container).getByText('Permission denied')).toBeTruthy();
+    expect(within(container).queryByRole('alert')).toBeNull();
 
     const assertiveLive = document.body.querySelector('div.sr-only[role="alert"]');
     expect(assertiveLive?.getAttribute('aria-live')).toBe('assertive');
@@ -186,9 +185,8 @@ describe('Accessibility: landmarks, focus rings, ARIA roles, and live announceme
       expect(focusableWrapper?.className).toContain(token);
     }
 
-    const loadingStatus = within(container).getByRole('status');
-    expect(loadingStatus.getAttribute('aria-live')).toBe('polite');
-    expect(loadingStatus.textContent).toContain('Connecting to WinBox');
+    expect(within(container).getByText('Connecting to WinBox')).toBeTruthy();
+    expect(within(container).queryByRole('status')).toBeNull();
 
     const politeLive = document.body.querySelector('div.sr-only[role="status"]');
     expect(politeLive?.textContent).toContain('Connecting to WinBox');

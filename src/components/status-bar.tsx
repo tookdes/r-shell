@@ -57,9 +57,6 @@ export function StatusBar({ activeConnection }: StatusBarProps) {
           <>
             <div
               className="flex items-center gap-2"
-              role="status"
-              aria-live="polite"
-              aria-atomic="true"
             >
               <div
                 aria-hidden="true"

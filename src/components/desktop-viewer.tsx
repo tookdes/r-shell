@@ -374,8 +374,6 @@ export function DesktopViewer({
       {/* Loading overlay */}
       {isLoading && (
         <div
-          role="status"
-          aria-live="polite"
           className="absolute inset-0 flex items-center justify-center bg-background/80 z-40"
         >
           <div className="text-center space-y-3">
