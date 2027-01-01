@@ -1,5 +1,5 @@
-import React, { Profiler } from 'react';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import React from 'react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { IntegratedFileBrowser } from '../components/integrated-file-browser';
 import { FilePanel } from '../components/file-panel';
@@ -9,7 +9,6 @@ import * as fileSorting from '../lib/file-sorting';
 const mocks = vi.hoisted(() => ({
   invoke: vi.fn(),
   writeText: vi.fn().mockResolvedValue(undefined),
-  onOpenChangeCallback: null as ((open: boolean) => void) | null,
 }));
 
 vi.mock('@tauri-apps/api/core', () => ({
@@ -49,37 +48,6 @@ vi.mock('../components/transfer-queue', () => ({
   TransferQueue: () => null,
 }));
 
-vi.mock('../components/ui/context-menu', () => ({
-  ContextMenu: ({
-    children,
-    onOpenChange,
-  }: {
-    children: React.ReactNode;
-    onOpenChange?: (open: boolean) => void;
-  }) => {
-    mocks.onOpenChangeCallback = onOpenChange ?? null;
-    return <div data-testid="ctx-root">{children}</div>;
-  },
-  ContextMenuContent: ({ children, className }: { children: React.ReactNode; className?: string }) => (
-    <div data-testid="ctx-content" className={className}>
-      {children}
-    </div>
-  ),
-  ContextMenuItem: ({
-    children,
-    onClick,
-  }: {
-    children: React.ReactNode;
-    onClick?: () => void;
-  }) => (
-    <button type="button" onClick={onClick}>
-      {children}
-    </button>
-  ),
-  ContextMenuTrigger: ({ children }: { children: React.ReactNode }) => <>{children}</>,
-  ContextMenuSeparator: () => <hr />,
-}));
-
 vi.mock('../components/ui/resizable', () => ({
   ResizableHandle: () => <div data-testid="resize-handle" />,
   ResizablePanel: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
@@ -91,7 +59,6 @@ beforeEach(() => {
   mocks.invoke.mockReset();
   mocks.writeText.mockReset();
   mocks.writeText.mockResolvedValue(undefined);
-  mocks.onOpenChangeCallback = null;
 });
 
 afterEach(() => {
@@ -170,6 +137,19 @@ describe('file-sorting helpers', () => {
     ]);
   });
 
+  it('keeps ties stable and never mutates input, even when a remote date is invalid', () => {
+    const template = { type: 'file' as const, size: 1, permissions: '', owner: '' };
+    const files = Object.freeze([
+      { ...template, name: 'SAME', modified: 'invalid' },
+      { ...template, name: 'same', modified: '2020-01-01' },
+      { ...template, name: 'c', modified: 'invalid' },
+      { ...template, name: 'b', modified: '2024-01-01' },
+    ]);
+    expect(fileSorting.sortIntegratedFiles(files, 'name', 'asc').slice(-2)).toEqual([files[0], files[1]]);
+    expect(fileSorting.sortIntegratedFiles(files, 'modified', 'asc')).toEqual([files[1], files[3], files[0], files[2]]);
+    expect(fileSorting.sortIntegratedFiles(files, 'modified', 'desc')).toEqual([files[3], files[1], files[0], files[2]]);
+  });
+
   it('filters case-insensitively and sorts FilePanel entries with directories first', () => {
     const entries: FileEntry[] = [
       { name: 'README.md', size: 300, modified: '2026-01-03', permissions: null, file_type: 'File' },
@@ -198,7 +178,7 @@ describe('file-sorting helpers', () => {
   });
 });
 
-describe('IntegratedFileBrowser memoization and delegated context menu', () => {
+describe('IntegratedFileBrowser list memoization', () => {
   it('does not re-run sort or filter on row click, ArrowDown, or column resize', async () => {
     const sortSpy = vi.spyOn(fileSorting, 'sortIntegratedFiles');
     const filterSpy = vi.spyOn(fileSorting, 'filterFilesByName');
@@ -219,6 +199,7 @@ describe('IntegratedFileBrowser memoization and delegated context menu', () => {
     );
 
     await screen.findByText('file_0020.txt');
+    expect(sortSpy).toHaveBeenCalled();
     sortSpy.mockClear();
     filterSpy.mockClear();
 
@@ -230,7 +211,7 @@ describe('IntegratedFileBrowser memoization and delegated context menu', () => {
     expect(fileRow.getAttribute('aria-selected')).toBe('true');
 
     // ArrowDown focus move
-    rows[0].focus();
+    act(() => rows[0].focus());
     fireEvent.keyDown(rows[0], { key: 'ArrowDown' });
 
     // Column resize via keyboard
@@ -240,118 +221,9 @@ describe('IntegratedFileBrowser memoization and delegated context menu', () => {
     expect(sortSpy).not.toHaveBeenCalled();
     expect(filterSpy).not.toHaveBeenCalled();
   });
-
-  it('mounts only one ContextMenu root for 500 entries and memoizes row renders on focus/selection updates', async () => {
-    const commits: Array<{ actualDuration: number; baseDuration: number }> = [];
-    mocks.invoke.mockImplementation(async (command: string) => {
-      if (command === 'list_files') {
-        return buildRemoteFixtures(500);
-      }
-      return undefined;
-    });
-
-    render(
-      <Profiler
-        id="integrated-browser"
-        onRender={(_id, phase, actualDuration, baseDuration) => {
-          if (phase === 'update') {
-            commits.push({ actualDuration, baseDuration });
-          }
-        }}
-      >
-        <IntegratedFileBrowser
-          connectionId="conn-500"
-          isConnected
-          onClose={() => {}}
-        />
-      </Profiler>,
-    );
-
-    await screen.findByText('file_0499.txt');
-    expect(screen.getAllByTestId('ctx-root')).toHaveLength(1);
-
-    commits.length = 0;
-    const rows = screen.getAllByRole('row').filter((row) => row.hasAttribute('aria-selected'));
-    rows[0].focus();
-    for (let i = 0; i < 5; i++) {
-      fireEvent.keyDown(rows[i], { key: 'ArrowDown' });
-    }
-    fireEvent.click(rows[25], { ctrlKey: true });
-
-    expect(commits.length).toBeGreaterThan(0);
-    const medianActual = [...commits.map((c) => c.actualDuration)].sort((a, b) => a - b)[Math.floor(commits.length / 2)];
-    const medianBase = [...commits.map((c) => c.baseDuration)].sort((a, b) => a - b)[Math.floor(commits.length / 2)];
-    expect(medianActual).toBeLessThan(medianBase);
-  });
-
-  it('delegates context menu for file, directory, "..", and empty space with right-click selection lifecycle', async () => {
-    const onOpenInEditor = vi.fn();
-    mocks.invoke.mockImplementation(async (command: string) => {
-      if (command === 'list_files') {
-        return [
-          { name: 'docs', size: 0, modified: '2026-01-01 00:00:00', permissions: 'drwxr-xr-x', file_type: 'Directory' },
-          { name: 'notes.md', size: 128, modified: '2026-01-02 00:00:00', permissions: '-rw-r--r--', file_type: 'File' },
-        ];
-      }
-      return undefined;
-    });
-
-    const { container } = render(
-      <IntegratedFileBrowser
-        connectionId="conn-ctx"
-        isConnected
-        onClose={() => {}}
-        onOpenInEditor={onOpenInEditor}
-      />,
-    );
-
-    await screen.findByText('notes.md');
-    const ctxContent = screen.getByTestId('ctx-content');
-
-    // 1. Right-click file row
-    const fileRow = screen.getByText('notes.md').closest('[role="row"]')!;
-    fireEvent.contextMenu(fileRow);
-    expect(fileRow.getAttribute('aria-selected')).toBe('true');
-    expect(within(ctxContent).getByText('Open')).toBeTruthy();
-    expect(within(ctxContent).getByText('Download')).toBeTruthy();
-    expect(within(ctxContent).getByText('Delete')).toBeTruthy();
-
-    fireEvent.click(within(ctxContent).getByText('Copy Path'));
-    await waitFor(() => {
-      expect(mocks.writeText).toHaveBeenCalledWith('/home/notes.md');
-    });
-
-    // Closing delegated row menu clears right-click selection
-    mocks.onOpenChangeCallback?.(false);
-    await waitFor(() => {
-      expect(fileRow.getAttribute('aria-selected')).toBe('false');
-    });
-
-    // 2. Right-click directory row
-    const dirRow = screen.getByText('docs').closest('[role="row"]')!;
-    fireEvent.contextMenu(dirRow);
-    expect(within(ctxContent).getByText('Open Folder')).toBeTruthy();
-    expect(within(ctxContent).getByText('Download directory')).toBeTruthy();
-    expect(within(ctxContent).queryByText('Download')).toBeNull();
-
-    // 3. Right-click ".." row
-    const parentRow = screen.getByText('..').closest('[role="row"]')!;
-    fireEvent.contextMenu(parentRow);
-    expect(within(ctxContent).getByText('Copy Path')).toBeTruthy();
-    expect(within(ctxContent).getByText('File Info')).toBeTruthy();
-    expect(within(ctxContent).queryByText('Delete')).toBeNull();
-    expect(within(ctxContent).queryByText('Rename')).toBeNull();
-
-    // 4. Right-click empty background container
-    const columnsContainer = container.querySelector('[data-columns-container]')!;
-    fireEvent.contextMenu(columnsContainer);
-    expect(within(ctxContent).getByText('New File')).toBeTruthy();
-    expect(within(ctxContent).getByText('New Folder')).toBeTruthy();
-    expect(within(ctxContent).getByText('Clear Selection')).toBeTruthy();
-  });
 });
 
-describe('FilePanel memoization and delegated context menu', () => {
+describe('FilePanel list memoization', () => {
   it('does not re-run sort or filter on row click, ArrowDown, or column resize', async () => {
     const sortSpy = vi.spyOn(fileSorting, 'filterAndSortFileEntries');
     const entries = buildFilePanelEntries(40);
@@ -369,110 +241,17 @@ describe('FilePanel memoization and delegated context menu', () => {
     );
 
     await screen.findByText('item_0020.log');
+    expect(sortSpy).toHaveBeenCalled();
     sortSpy.mockClear();
 
     const rows = screen.getAllByRole('row').filter((row) => row.hasAttribute('aria-selected'));
     fireEvent.click(rows[0]);
-    rows[0].focus();
+    act(() => rows[0].focus());
     fireEvent.keyDown(rows[0], { key: 'ArrowDown' });
 
     const sizeSeparator = screen.getByRole('separator', { name: 'Resize Size column' });
     fireEvent.keyDown(sizeSeparator, { key: 'ArrowLeft' });
 
     expect(sortSpy).not.toHaveBeenCalled();
-  });
-
-  it('mounts only one ContextMenu root for 500 entries and memoizes row renders on focus/selection updates', async () => {
-    const commits: Array<{ actualDuration: number; baseDuration: number }> = [];
-    const entries = buildFilePanelEntries(500);
-    const onLoadDirectory = vi.fn(async () => entries);
-
-    render(
-      <Profiler
-        id="file-panel"
-        onRender={(_id, phase, actualDuration, baseDuration) => {
-          if (phase === 'update') {
-            commits.push({ actualDuration, baseDuration });
-          }
-        }}
-      >
-        <FilePanel
-          mode="remote"
-          label="Remote"
-          initialPath="/home"
-          isActive
-          onFocus={vi.fn()}
-          onLoadDirectory={onLoadDirectory}
-        />
-      </Profiler>,
-    );
-
-    await screen.findByText('item_0499.log');
-    expect(screen.getAllByTestId('ctx-root')).toHaveLength(1);
-
-    commits.length = 0;
-    const rows = screen.getAllByRole('row').filter((row) => row.hasAttribute('aria-selected'));
-    fireEvent.click(rows[5]);
-    rows[5].focus();
-    for (let i = 5; i < 10; i++) {
-      fireEvent.keyDown(rows[i], { key: 'ArrowDown' });
-    }
-
-    expect(commits.length).toBeGreaterThan(0);
-    const medianActual = [...commits.map((c) => c.actualDuration)].sort((a, b) => a - b)[Math.floor(commits.length / 2)];
-    const medianBase = [...commits.map((c) => c.baseDuration)].sort((a, b) => a - b)[Math.floor(commits.length / 2)];
-    expect(medianActual).toBeLessThan(medianBase);
-  });
-
-  it('delegates context menu for file row, directory row, and empty background space', async () => {
-    const entries: FileEntry[] = [
-      { name: 'projects', size: 0, modified: '2026-01-01', permissions: 'drwxr-xr-x', file_type: 'Directory' },
-      { name: 'notes.txt', size: 42, modified: '2026-01-02', permissions: '-rw-r--r--', file_type: 'File' },
-    ];
-    const onLoadDirectory = vi.fn(async () => entries);
-    const onTransferDirectoryToOther = vi.fn();
-
-    render(
-      <FilePanel
-        mode="remote"
-        label="Remote"
-        initialPath="/home"
-        isActive
-        onFocus={vi.fn()}
-        onLoadDirectory={onLoadDirectory}
-        onTransferToOther={vi.fn()}
-        onTransferDirectoryToOther={onTransferDirectoryToOther}
-      />,
-    );
-
-    await screen.findByText('notes.txt');
-    const ctxContent = screen.getByTestId('ctx-content');
-
-    // 1. Right-click file row
-    const fileRow = screen.getByText('notes.txt').closest('tr')!;
-    fireEvent.contextMenu(fileRow);
-    expect(within(ctxContent).getByText('Download to local')).toBeTruthy();
-    expect(within(ctxContent).queryByText('Download directory to local')).toBeNull();
-    fireEvent.click(within(ctxContent).getByText('Copy path'));
-    await waitFor(() => {
-      expect(mocks.writeText).toHaveBeenCalledWith('/home/notes.txt');
-    });
-
-    // 2. Right-click directory row
-    const dirRow = screen.getByText('projects').closest('tr')!;
-    fireEvent.contextMenu(dirRow);
-    const downloadDirBtn = within(ctxContent).getByText('Download directory to local');
-    fireEvent.click(downloadDirBtn);
-    expect(onTransferDirectoryToOther).toHaveBeenCalledWith('projects', '/home');
-
-    // 3. Right-click empty background container
-    const scrollContainer = screen.getByRole('grid').parentElement!;
-    fireEvent.contextMenu(scrollContainer);
-    expect(within(ctxContent).getByText('Create directory')).toBeTruthy();
-    onLoadDirectory.mockClear();
-    fireEvent.click(within(ctxContent).getByText('Refresh'));
-    await waitFor(() => {
-      expect(onLoadDirectory).toHaveBeenCalledWith('/home');
-    });
   });
 });

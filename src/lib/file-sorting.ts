@@ -29,11 +29,11 @@ export interface FilePanelSortableEntry {
  * Shared module-level collators so sorting never constructs an Intl.Collator
  * inside an O(N log N) comparator.
  */
-export const fileNameCollator = new Intl.Collator(undefined, {
+const fileNameCollator = new Intl.Collator(undefined, {
   sensitivity: "base",
 });
 
-export const defaultCollator = new Intl.Collator();
+const defaultCollator = new Intl.Collator();
 
 /**
  * Filters items by case-insensitive substring match on `name`, hoisting
@@ -82,6 +82,11 @@ export function sortIntegratedFiles<T extends IntegratedSortableFile>(
         return a.item.type === "directory" ? -1 : 1;
       }
 
+      // A remote server may omit or malform a date. NaN is not a consistent
+      // comparison key: keep unknown dates last, stable among themselves.
+      const aUnknown = Number.isNaN(a.modifiedTime);
+      const bUnknown = Number.isNaN(b.modifiedTime);
+      if (aUnknown || bUnknown) return Number(aUnknown) - Number(bUnknown);
       return (a.modifiedTime - b.modifiedTime) * dir;
     });
 

@@ -101,77 +101,10 @@ export interface FilePanelRef {
 // ---------- MIME type for cross-panel drag ----------
 const DRAG_MIME = "application/x-rshell-files";
 
-interface FilePanelRowProps {
-  entry: FileEntry;
-  index: number;
-  isSelected: boolean;
-  isFocused: boolean;
-  selectedBg: string;
-  showPermissions: boolean;
-  onRegisterRef: (index: number, el: HTMLElement | null) => void;
-  onFocusRow: (index: number) => void;
-  onKeyDownRow: (index: number, e: React.KeyboardEvent<HTMLElement>) => void;
-  onClick: (index: number, e: React.MouseEvent) => void;
-  onDoubleClick: (entry: FileEntry) => void;
-  onContextMenu: (entry: FileEntry) => void;
-  onDragStart: (e: React.DragEvent, entry: FileEntry) => void;
-}
-
-const FilePanelRow = React.memo(function FilePanelRow({
-  entry,
-  index,
-  isSelected,
-  isFocused,
-  selectedBg,
-  showPermissions,
-  onRegisterRef,
-  onFocusRow,
-  onKeyDownRow,
-  onClick,
-  onDoubleClick,
-  onContextMenu,
-  onDragStart,
-}: FilePanelRowProps) {
-  return (
-    <tr
-      tabIndex={isFocused ? 0 : -1}
-      aria-selected={isSelected}
-      ref={(el) => onRegisterRef(index, el)}
-      onFocus={() => onFocusRow(index)}
-      onKeyDown={(e) => onKeyDownRow(index, e)}
-      className={`border-b border-border cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset ${isSelected ? `${selectedBg} font-medium` : "hover:bg-muted/40"}`}
-      onClick={(e) => onClick(index, e)}
-      onDoubleClick={() => onDoubleClick(entry)}
-      onContextMenu={() => onContextMenu(entry)}
-      draggable
-      onDragStart={(e) => onDragStart(e, entry)}
-    >
-      <td className="px-2 py-0.5 overflow-hidden">
-        <div className="flex items-center gap-1.5 min-w-0">
-          {getFileIcon(entry)}
-          <span className="truncate">{entry.name}</span>
-        </div>
-      </td>
-      <td className="text-right px-2 py-0.5 text-muted-foreground overflow-hidden whitespace-nowrap">
-        {entry.file_type === "File" ? formatSize(entry.size) : "—"}
-      </td>
-      <td className="px-2 py-0.5 text-muted-foreground overflow-hidden whitespace-nowrap text-ellipsis">
-        {entry.modified ?? "—"}
-      </td>
-      {showPermissions && (
-        <td className="px-2 py-0.5 text-muted-foreground font-mono text-[10px] overflow-hidden whitespace-nowrap">
-          {entry.permissions ?? "—"}
-        </td>
-      )}
-    </tr>
-  );
-});
-
 // ---------- Component ----------
 
-export const FilePanel = React.memo(
-  forwardRef<FilePanelRef, FilePanelProps>(
-    function FilePanel(
+export const FilePanel = forwardRef<FilePanelRef, FilePanelProps>(
+  function FilePanel(
     {
       mode,
       label,
@@ -213,9 +146,6 @@ export const FilePanel = React.memo(
       modified: 140,
       permissions: 85,
     });
-    const [contextMenuTarget, setContextMenuTarget] = useState<FileEntry | null>(
-      null,
-    );
     const containerRef = useRef<HTMLDivElement>(null);
 
     // OS-native file drop — enabled only on the remote panel when the parent
@@ -555,12 +485,7 @@ export const FilePanel = React.memo(
     };
 
     // ------ Keyboard ------
-    const {
-      activeIndex,
-      registerRowRef,
-      handleRowFocus,
-      handleRowKeyDown,
-    } = useRovingFileGrid({
+    const { getRowProps } = useRovingFileGrid({
       rowCount: filteredEntries.length,
       onSelectRow: (index, options) => {
         const entry = filteredEntries[index];
@@ -595,54 +520,6 @@ export const FilePanel = React.memo(
         if (parent !== currentPath) loadDirectory(parent);
       },
     });
-
-    const onFocusRef = useRef(onFocus);
-    onFocusRef.current = onFocus;
-    const handleRowClickRef = useRef(handleRowClick);
-    handleRowClickRef.current = handleRowClick;
-    const handleDoubleClickRef = useRef(handleDoubleClick);
-    handleDoubleClickRef.current = handleDoubleClick;
-    const handleDragStartRef = useRef(handleDragStart);
-    handleDragStartRef.current = handleDragStart;
-
-    const handleMemoRowClick = useCallback(
-      (index: number, e: React.MouseEvent) => {
-        onFocusRef.current();
-        handleRowClickRef.current(index, e);
-      },
-      [],
-    );
-
-    const handleMemoRowDoubleClick = useCallback((entry: FileEntry) => {
-      handleDoubleClickRef.current(entry);
-    }, []);
-
-    const handleMemoRowContextMenu = useCallback((entry: FileEntry) => {
-      setContextMenuTarget(entry);
-    }, []);
-
-    const handleMemoRowDragStart = useCallback(
-      (e: React.DragEvent, entry: FileEntry) => {
-        handleDragStartRef.current(e, entry);
-      },
-      [],
-    );
-
-    const handleListContainerContextMenu = useCallback(
-      (e: React.MouseEvent<HTMLDivElement>) => {
-        const target = e.target as HTMLElement | null;
-        if (!target?.closest?.("tbody tr")) {
-          setContextMenuTarget(null);
-        }
-      },
-      [],
-    );
-
-    const handleContextMenuOpenChange = useCallback((open: boolean) => {
-      if (!open) {
-        setContextMenuTarget(null);
-      }
-    }, []);
 
     // ------ Render ------
     const segments = getSegments(currentPath);
@@ -774,12 +651,9 @@ export const FilePanel = React.memo(
         </div>
 
         {/* File list */}
-        <ContextMenu onOpenChange={handleContextMenuOpenChange}>
+        <ContextMenu>
           <ContextMenuTrigger asChild>
-            <div
-              className={`flex-1 min-h-0 overflow-y-auto transition-opacity duration-150 ${showOverlay && entries.length > 0 ? "opacity-40" : ""}`}
-              onContextMenu={handleListContainerContextMenu}
-            >
+            <div className={`flex-1 min-h-0 overflow-y-auto transition-opacity duration-150 ${showOverlay && entries.length > 0 ? "opacity-40" : ""}`}>
               {loading && entries.length === 0 ? (
                 <div className="flex flex-col items-center justify-center h-40 gap-2">
                   <Loader2 className="h-6 w-6 animate-spin text-muted-foreground/60" />
@@ -863,114 +737,134 @@ export const FilePanel = React.memo(
                     </tr>
                   </thead>
                   <tbody>
-                    {filteredEntries.map((entry, idx) => (
-                      <FilePanelRow
-                        key={entry.name}
-                        entry={entry}
-                        index={idx}
-                        isSelected={selectedNames.has(entry.name)}
-                        isFocused={activeIndex === idx}
-                        selectedBg={selectedBg}
-                        showPermissions={showPermissions}
-                        onRegisterRef={registerRowRef}
-                        onFocusRow={handleRowFocus}
-                        onKeyDownRow={handleRowKeyDown}
-                        onClick={handleMemoRowClick}
-                        onDoubleClick={handleMemoRowDoubleClick}
-                        onContextMenu={handleMemoRowContextMenu}
-                        onDragStart={handleMemoRowDragStart}
-                      />
-                    ))}
+                    {filteredEntries.map((entry, idx) => {
+                      const isSelected = selectedNames.has(entry.name);
+                      const rowProps = getRowProps(idx, isSelected);
+                      return (
+                        <ContextMenu key={entry.name}>
+                          <ContextMenuTrigger asChild>
+                            <tr
+                              {...rowProps}
+                              className={`border-b border-border cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset ${isSelected ? `${selectedBg} font-medium` : "hover:bg-muted/40"}`}
+                              onClick={(e) => {
+                                onFocus();
+                                handleRowClick(idx, e);
+                              }}
+                              onDoubleClick={() => handleDoubleClick(entry)}
+                              draggable
+                              onDragStart={(e) => handleDragStart(e, entry)}
+                            >
+                              <td className="px-2 py-0.5 overflow-hidden">
+                                <div className="flex items-center gap-1.5 min-w-0">
+                                  {getFileIcon(entry)}
+                                  <span className="truncate">{entry.name}</span>
+                                </div>
+                              </td>
+                              <td className="text-right px-2 py-0.5 text-muted-foreground overflow-hidden whitespace-nowrap">
+                                {entry.file_type === "File"
+                                  ? formatSize(entry.size)
+                                  : "—"}
+                              </td>
+                              <td className="px-2 py-0.5 text-muted-foreground overflow-hidden whitespace-nowrap text-ellipsis">
+                                {entry.modified ?? "—"}
+                              </td>
+                              {showPermissions && (
+                                <td className="px-2 py-0.5 text-muted-foreground font-mono text-[10px] overflow-hidden whitespace-nowrap">
+                                  {entry.permissions ?? "—"}
+                                </td>
+                              )}
+                            </tr>
+                          </ContextMenuTrigger>
+                          <ContextMenuContent>
+                            {onTransferToOther && (
+                              <ContextMenuItem onClick={handleTransfer}>
+                                {mode === "local" ? (
+                                  <Upload className="h-3.5 w-3.5 mr-2" />
+                                ) : (
+                                  <Download className="h-3.5 w-3.5 mr-2" />
+                                )}
+                                {mode === "local"
+                                  ? t('filePanel.contextMenu.uploadToRemote')
+                                  : t('filePanel.contextMenu.downloadToLocal')}
+                              </ContextMenuItem>
+                            )}
+                            {entry.file_type === "Directory" &&
+                              onTransferDirectoryToOther && (
+                                <ContextMenuItem
+                                  onClick={() =>
+                                    onTransferDirectoryToOther(
+                                      entry.name,
+                                      currentPath,
+                                    )
+                                  }
+                                >
+                                  {mode === "local" ? (
+                                    <FolderUp className="h-3.5 w-3.5 mr-2" />
+                                  ) : (
+                                    <FolderDown className="h-3.5 w-3.5 mr-2" />
+                                  )}
+                                  {mode === "local"
+                                    ? t('filePanel.contextMenu.uploadDirToRemote')
+                                    : t('filePanel.contextMenu.downloadDirToLocal')}
+                                </ContextMenuItem>
+                              )}
+                            {mode === "local" && onOpenInOS && (
+                              <ContextMenuItem
+                                onClick={() =>
+                                  onOpenInOS(
+                                    pathJoin(currentPath, entry.name),
+                                  )
+                                }
+                              >
+                                <ExternalLink className="h-3.5 w-3.5 mr-2" />
+                                {t('filePanel.contextMenu.openInOS')}
+                              </ContextMenuItem>
+                            )}
+                            <ContextMenuItem
+                              onClick={() => handleRename(entry.name)}
+                            >
+                              <Pencil className="h-3.5 w-3.5 mr-2" />
+                              {t('filePanel.contextMenu.rename')}
+                            </ContextMenuItem>
+                            <ContextMenuItem
+                              onClick={() => handleCopyPath(entry.name)}
+                            >
+                              <Copy className="h-3.5 w-3.5 mr-2" />
+                              {t('filePanel.contextMenu.copyPath')}
+                            </ContextMenuItem>
+                            <ContextMenuSeparator />
+                            <ContextMenuItem
+                              className="text-destructive"
+                              onClick={() =>
+                                handleDelete(
+                                  entry.name,
+                                  entry.file_type === "Directory",
+                                )
+                              }
+                            >
+                              <Trash2 className="h-3.5 w-3.5 mr-2" />
+                              {t('filePanel.contextMenu.delete')}
+                            </ContextMenuItem>
+                          </ContextMenuContent>
+                        </ContextMenu>
+                      );
+                    })}
                   </tbody>
                 </table>
               )}
             </div>
           </ContextMenuTrigger>
-          {/* Delegated row & background context menu */}
+          {/* Background context menu */}
           <ContextMenuContent>
-            {contextMenuTarget ? (
-              <>
-                {onTransferToOther && (
-                  <ContextMenuItem onClick={handleTransfer}>
-                    {mode === "local" ? (
-                      <Upload className="h-3.5 w-3.5 mr-2" />
-                    ) : (
-                      <Download className="h-3.5 w-3.5 mr-2" />
-                    )}
-                    {mode === "local"
-                      ? t('filePanel.contextMenu.uploadToRemote')
-                      : t('filePanel.contextMenu.downloadToLocal')}
-                  </ContextMenuItem>
-                )}
-                {contextMenuTarget.file_type === "Directory" &&
-                  onTransferDirectoryToOther && (
-                    <ContextMenuItem
-                      onClick={() =>
-                        onTransferDirectoryToOther(
-                          contextMenuTarget.name,
-                          currentPath,
-                        )
-                      }
-                    >
-                      {mode === "local" ? (
-                        <FolderUp className="h-3.5 w-3.5 mr-2" />
-                      ) : (
-                        <FolderDown className="h-3.5 w-3.5 mr-2" />
-                      )}
-                      {mode === "local"
-                        ? t('filePanel.contextMenu.uploadDirToRemote')
-                        : t('filePanel.contextMenu.downloadDirToLocal')}
-                    </ContextMenuItem>
-                  )}
-                {mode === "local" && onOpenInOS && (
-                  <ContextMenuItem
-                    onClick={() =>
-                      onOpenInOS(pathJoin(currentPath, contextMenuTarget.name))
-                    }
-                  >
-                    <ExternalLink className="h-3.5 w-3.5 mr-2" />
-                    {t('filePanel.contextMenu.openInOS')}
-                  </ContextMenuItem>
-                )}
-                <ContextMenuItem
-                  onClick={() => handleRename(contextMenuTarget.name)}
-                >
-                  <Pencil className="h-3.5 w-3.5 mr-2" />
-                  {t('filePanel.contextMenu.rename')}
-                </ContextMenuItem>
-                <ContextMenuItem
-                  onClick={() => handleCopyPath(contextMenuTarget.name)}
-                >
-                  <Copy className="h-3.5 w-3.5 mr-2" />
-                  {t('filePanel.contextMenu.copyPath')}
-                </ContextMenuItem>
-                <ContextMenuSeparator />
-                <ContextMenuItem
-                  className="text-destructive"
-                  onClick={() =>
-                    handleDelete(
-                      contextMenuTarget.name,
-                      contextMenuTarget.file_type === "Directory",
-                    )
-                  }
-                >
-                  <Trash2 className="h-3.5 w-3.5 mr-2" />
-                  {t('filePanel.contextMenu.delete')}
-                </ContextMenuItem>
-              </>
-            ) : (
-              <>
-                <ContextMenuItem onClick={handleCreateDir}>
-                  <FolderPlus className="h-3.5 w-3.5 mr-2" />
-                  {t('filePanel.contextMenu.createDirectory')}
-                </ContextMenuItem>
-                <ContextMenuSeparator />
-                <ContextMenuItem onClick={() => loadDirectory(currentPath)}>
-                  <RefreshCw className="h-3.5 w-3.5 mr-2" />
-                  {t('filePanel.contextMenu.refresh')}
-                </ContextMenuItem>
-              </>
-            )}
+            <ContextMenuItem onClick={handleCreateDir}>
+              <FolderPlus className="h-3.5 w-3.5 mr-2" />
+              {t('filePanel.contextMenu.createDirectory')}
+            </ContextMenuItem>
+            <ContextMenuSeparator />
+            <ContextMenuItem onClick={() => loadDirectory(currentPath)}>
+              <RefreshCw className="h-3.5 w-3.5 mr-2" />
+              {t('filePanel.contextMenu.refresh')}
+            </ContextMenuItem>
           </ContextMenuContent>
         </ContextMenu>
 
@@ -1024,5 +918,5 @@ export const FilePanel = React.memo(
         </div>
       </section>
     );
-  }),
+  },
 );
