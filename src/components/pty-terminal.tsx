@@ -40,6 +40,13 @@ import {
   createZmodemTransferController,
   type ZmodemTransferController,
 } from '../lib/zmodem-transfer';
+import { announce } from '../lib/live-announcer';
+import {
+  escapeFocusFromView,
+  isFocusEscapeKey,
+  isKeyboardInputModality,
+} from '../lib/focus-escape';
+import { cn } from './ui/utils';
 import '@xterm/xterm/css/xterm.css';
 
 interface PtyTerminalProps {
@@ -117,6 +124,8 @@ export function PtyTerminal({
   // Unique CSS scoping class for this instance — prevents dynamic scrollbar rules
   // injected via <style> from bleeding across multiple mounted terminals on the page.
   const scopeId = React.useId().replace(/:/g, '');
+  const focusHintId = `pty-focus-hint-${scopeId}`;
+  const [showFocusHint, setShowFocusHint] = React.useState(false);
   
   // Track whether terminal was created with background image (determines renderer choice)
   // Track connection status to avoid duplicate notifications
@@ -345,6 +354,9 @@ export function PtyTerminal({
     fitRef.current = fitAddon;
     searchRef.current = searchAddon;
 
+    // Link xterm's helper textarea to the keyboard focus-exit hint for screen readers.
+    term.textarea?.setAttribute('aria-describedby', focusHintId);
+
     // Scrollbar visibility: show only when content overflows the viewport.
     const checkScrollability = () => {
       setHasScrollableContent(term.buffer.active.length > term.rows);
@@ -393,6 +405,18 @@ export function PtyTerminal({
         return true;
       }
 
+      // Focus-escape shortcut (WCAG 2.2 SC 2.1.2): Ctrl+F6 moves focus to the owning
+      // tab button and Ctrl+Shift+F6 moves to the previous landmark without sending
+      // any bytes to the PTY.
+      if (isFocusEscapeKey(event) && escapeFocusFromView(containerRef.current, {
+        reverse: event.shiftKey,
+        fallbackTabId: connectionId,
+      })) {
+        event.preventDefault();
+        event.stopPropagation();
+        return false;
+      }
+
       // Modified Enter (Shift/Ctrl/Alt/Meta+Enter) is folded by xterm into a
       // plain `\r`, so terminal apps like opencode cannot tell it apart from a
       // regular Enter (which they treat as "send message"). When the setting
@@ -406,6 +430,11 @@ export function PtyTerminal({
         }
         // Setting disabled: keep xterm's default behaviour (plain Enter).
         return true;
+      }
+
+      // Prevent the ContextMenu key from sending unintended sequences to the remote PTY.
+      if (event.key === 'ContextMenu') {
+        return false;
       }
 
       const isMac = navigator.platform.toUpperCase().indexOf('MAC') >= 0;
@@ -1626,10 +1655,34 @@ export function PtyTerminal({
       ref={containerRef}
       role="presentation"
       className={`relative h-full w-full pty-terminal-container pty-term-${scopeId} overflow-hidden`}
+      onMouseDownCapture={() => setShowFocusHint(false)}
+      onFocusCapture={(e) => {
+        const target = e.target as HTMLElement;
+        if (target.closest('[data-search-bar]')) {
+          return;
+        }
+        if (e.currentTarget.contains(e.relatedTarget)) {
+          return;
+        }
+        if (isKeyboardInputModality()) {
+          setShowFocusHint(true);
+          announce(t('ptyTerminal.focusExitHint'), {
+            politeness: 'polite',
+            throttleKey: 'focus-escape:terminal',
+            throttleMs: Number.POSITIVE_INFINITY,
+          });
+        }
+      }}
+      onBlurCapture={(e) => {
+        if (e.currentTarget.contains(e.relatedTarget)) {
+          return;
+        }
+        setShowFocusHint(false);
+      }}
       onClick={(e) => {
         // Don't refocus terminal if clicking on search bar or other interactive elements
         const target = e.target as HTMLElement;
-        if (target.closest('[data-search-bar]')) {
+        if (target.closest('[data-search-bar]') || target.closest('[data-terminal-actions]')) {
           return;
         }
         xtermRef.current?.focus();
@@ -1674,7 +1727,17 @@ export function PtyTerminal({
            occupies all available space. The container background matches the
            terminal theme so any partial-row gap at the bottom is invisible. */}
       <div className="absolute inset-0 z-10">
-        <div ref={terminalRef} className="h-full w-full" />
+        <div ref={terminalRef} aria-describedby={focusHintId} className="h-full w-full" />
+      </div>
+      <div
+        id={focusHintId}
+        data-focus-escape-hint="terminal"
+        className={cn(
+          'pointer-events-none absolute bottom-2 right-2 z-20 rounded border border-border bg-background/95 px-2 py-0.5 text-[11px] font-medium text-foreground shadow-sm transition-opacity duration-150',
+          showFocusHint ? 'opacity-100' : 'opacity-0',
+        )}
+      >
+        {t('ptyTerminal.focusExitHint')}
       </div>
       <style>{`
         /* Scrollbar appearance — scoped to this terminal instance */

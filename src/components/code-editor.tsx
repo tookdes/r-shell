@@ -1,11 +1,15 @@
-import React, { useRef, useEffect, useCallback, useState } from "react";
+import React, { useRef, useEffect, useCallback, useState, useId } from "react";
+import { useTranslation } from "react-i18next";
 import { EditorView, keymap, lineNumbers, highlightActiveLine, highlightActiveLineGutter, drawSelection, rectangularSelection, crosshairCursor, highlightSpecialChars, dropCursor } from "@codemirror/view";
-import { EditorState, type Extension } from "@codemirror/state";
+import { Compartment, EditorState, Prec, type Extension } from "@codemirror/state";
 import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
 import { syntaxHighlighting, defaultHighlightStyle, indentOnInput, bracketMatching, foldGutter, foldKeymap } from "@codemirror/language";
 import { searchKeymap, highlightSelectionMatches } from "@codemirror/search";
 import { oneDark } from "@codemirror/theme-one-dark";
 import { loadEditorConfig, EDITOR_CONFIG_CHANGED_EVENT, type EditorConfig } from "@/lib/editor-config";
+import { announce } from "@/lib/live-announcer";
+import { escapeFocusFromView, isKeyboardInputModality } from "@/lib/focus-escape";
+import { cn } from "./ui/utils";
 
 // Language imports
 import { javascript } from "@codemirror/lang-javascript";
@@ -122,10 +126,25 @@ export function CodeEditor({
   dark = true,
   className = "",
 }: CodeEditorProps) {
+  const { t } = useTranslation();
+  const wrapperRef = useRef<HTMLDivElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
   const onChangeRef = useRef(onChange);
+  const tRef = useRef(t);
+  const tabIndentCompartmentRef = useRef<Compartment | null>(null);
+  if (!tabIndentCompartmentRef.current) {
+    tabIndentCompartmentRef.current = new Compartment();
+  }
+  const tabMovesFocusRef = useRef(false);
+  const [tabMovesFocus, setTabMovesFocus] = useState(false);
+  const [showFocusHint, setShowFocusHint] = useState(false);
+  const focusHintId = useId();
   const [editorConfig, setEditorConfig] = useState<EditorConfig>(() => loadEditorConfig());
+
+  useEffect(() => {
+    tRef.current = t;
+  }, [t]);
 
   // Reload config whenever it changes in settings
   useEffect(() => {
@@ -140,6 +159,7 @@ export function CodeEditor({
   }, [onChange]);
 
   const buildExtensions = useCallback((): Extension[] => {
+    const tabIndentCompartment = tabIndentCompartmentRef.current!;
     const exts: Extension[] = [
       highlightSpecialChars(),
       history(),
@@ -150,13 +170,52 @@ export function CodeEditor({
       rectangularSelection(),
       crosshairCursor(),
       highlightSelectionMatches(),
+      Prec.high(
+        keymap.of([
+          {
+            key: "Ctrl-F6",
+            run: () => escapeFocusFromView(wrapperRef.current, { reverse: false }),
+          },
+          {
+            key: "Ctrl-Shift-F6",
+            run: () => escapeFocusFromView(wrapperRef.current, { reverse: true }),
+          },
+          {
+            // In CodeMirror 6 keymaps, an uppercase letter denotes Shift+letter
+            // (Ctrl-M === Ctrl+Shift+M; Ctrl-m without Shift is left untouched).
+            key: "Ctrl-M",
+            run: (view) => {
+              const next = !tabMovesFocusRef.current;
+              tabMovesFocusRef.current = next;
+              setTabMovesFocus(next);
+              view.dispatch({
+                effects: tabIndentCompartment.reconfigure(
+                  next ? [] : keymap.of([indentWithTab]),
+                ),
+              });
+              announce(
+                next
+                  ? tRef.current("codeEditor.tabMovesFocusEnabled")
+                  : tRef.current("codeEditor.tabIndentsEnabled"),
+                "polite",
+              );
+              return true;
+            },
+          },
+        ]),
+      ),
       keymap.of([
         ...defaultKeymap,
         ...historyKeymap,
         ...foldKeymap,
         ...searchKeymap,
-        indentWithTab,
       ]),
+      tabIndentCompartment.of(
+        tabMovesFocusRef.current ? [] : keymap.of([indentWithTab]),
+      ),
+      EditorView.contentAttributes.of({
+        "aria-describedby": focusHintId,
+      }),
       // Dispatch listener for onChange
       EditorView.updateListener.of((update) => {
         if (update.docChanged && onChangeRef.current) {
@@ -205,7 +264,7 @@ export function CodeEditor({
     }
 
     return exts;
-  }, [filename, readOnly, dark, editorConfig]);
+  }, [filename, readOnly, dark, editorConfig, focusHintId]);
 
   // Create editor on mount
   useEffect(() => {
@@ -243,15 +302,56 @@ export function CodeEditor({
     }
   }, [value]);
 
+  const handleFocusCapture = useCallback((e: React.FocusEvent<HTMLDivElement>) => {
+    if (e.currentTarget.contains(e.relatedTarget)) {
+      return;
+    }
+    if (isKeyboardInputModality()) {
+      setShowFocusHint(true);
+      announce(t("codeEditor.focusExitHint"), {
+        politeness: "polite",
+        throttleKey: "focus-escape:editor",
+        throttleMs: Number.POSITIVE_INFINITY,
+      });
+    }
+  }, [t]);
+
+  const handleBlurCapture = useCallback((e: React.FocusEvent<HTMLDivElement>) => {
+    if (e.currentTarget.contains(e.relatedTarget)) {
+      return;
+    }
+    setShowFocusHint(false);
+  }, []);
+
   return (
     <div
-      ref={containerRef}
-      className={`overflow-auto border border-border rounded-md ${className}`}
+      ref={wrapperRef}
+      className={cn(
+        "group relative overflow-hidden border border-border rounded-md",
+        className,
+      )}
       style={{
         height: "100%",
         fontSize: `${editorConfig.fontSize}px`,
         fontFamily: editorConfig.fontFamily,
       }}
-    />
+      onMouseDownCapture={() => setShowFocusHint(false)}
+      onFocusCapture={handleFocusCapture}
+      onBlurCapture={handleBlurCapture}
+    >
+      <div ref={containerRef} className="h-full overflow-auto" />
+      <div
+        id={focusHintId}
+        data-focus-escape-hint="editor"
+        className={cn(
+          "pointer-events-none absolute bottom-2 right-2 z-20 rounded border border-border bg-background/95 px-2 py-0.5 text-[11px] font-medium text-foreground shadow-sm transition-opacity duration-150",
+          showFocusHint ? "opacity-100" : "opacity-0",
+        )}
+      >
+        {tabMovesFocus
+          ? t("codeEditor.focusExitHintTabMovesFocus")
+          : t("codeEditor.focusExitHint")}
+      </div>
+    </div>
   );
 }

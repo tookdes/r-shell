@@ -199,7 +199,7 @@ export function TransferQueue({
                 </Badge>
               )}
               {completedCount > 0 && (
-                <span className="text-green-500">{t('transferQueue.done', { count: completedCount })}</span>
+                <span className="text-status-success-fg">{t('transferQueue.done', { count: completedCount })}</span>
               )}
               {failedCount > 0 && (
                 <span className="text-destructive">{t('transferQueue.failed', { count: failedCount })}</span>

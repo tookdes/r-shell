@@ -662,7 +662,7 @@ export function FileBrowserView({
             </IconButton>
           </TransferControls>
 
-          <ResizableHandle />
+          <ResizableHandle aria-label={t('fileBrowser.a11y.resizeLocalRemotePanels')} />
 
           {/* Remote Panel */}
           <ResizablePanel

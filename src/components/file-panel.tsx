@@ -2,6 +2,7 @@ import React, {
   useState,
   useEffect,
   useCallback,
+  useMemo,
   useRef,
   useImperativeHandle,
   forwardRef,
@@ -12,12 +13,12 @@ import { writeText as writeClipboardText } from '@tauri-apps/plugin-clipboard-ma
 import { IconButton } from "./ui/icon-button";
 import { Badge } from "./ui/badge";
 import {
-  ContextMenu,
-  ContextMenuContent,
-  ContextMenuItem,
-  ContextMenuSeparator,
-  ContextMenuTrigger,
-} from "./ui/context-menu";
+  ActionMenu,
+  ActionMenuContextArea,
+  ActionMenuItem,
+  ActionMenuSeparator,
+  ActionMenuTriggerButton,
+} from "./ui/action-menu";
 import {
   Upload,
   Download,
@@ -51,6 +52,7 @@ import {
 import { useWebviewFileDrop } from "@/lib/use-webview-file-drop";
 import { SortableColumnHeader } from "./ui/sortable-column-header";
 import { useRovingFileGrid } from "@/hooks/use-roving-file-grid";
+import { filterAndSortFileEntries } from "@/lib/file-sorting";
 
 // ---------- Types ----------
 
@@ -139,11 +141,12 @@ export const FilePanel = forwardRef<FilePanelRef, FilePanelProps>(
       "name" | "size" | "modified"
     >("name");
     const [sortDirection, setSortDirection] = useState<"asc" | "desc">("asc");
-    const [colWidths, setColWidths] = useState({
+    const defaultColWidths = {
       size: 70,
       modified: 140,
       permissions: 85,
-    });
+    };
+    const [colWidths, setColWidths] = useState(defaultColWidths);
     const containerRef = useRef<HTMLDivElement>(null);
 
     // OS-native file drop — enabled only on the remote panel when the parent
@@ -163,6 +166,13 @@ export const FilePanel = forwardRef<FilePanelRef, FilePanelProps>(
     const getParentPath = mode === "local" ? localParentPath : parentPath;
     const getSegments =
       mode === "local" ? localBreadcrumbSegments : breadcrumbSegments;
+
+    // ------ Filtering & Sorting ------
+    const filteredEntries = useMemo(
+      () =>
+        filterAndSortFileEntries(entries, filter, sortColumn, sortDirection),
+      [entries, filter, sortColumn, sortDirection],
+    );
 
     // ------ Expose ref handle ------
     useImperativeHandle(
@@ -187,7 +197,7 @@ export const FilePanel = forwardRef<FilePanelRef, FilePanelProps>(
           loadDirectory(path);
         },
       }),
-      [currentPath, entries, selectedNames],
+      [currentPath, entries, filteredEntries, selectedNames],
     );
 
     // ------ Data loading ------
@@ -222,47 +232,6 @@ export const FilePanel = forwardRef<FilePanelRef, FilePanelProps>(
         loadDirectory(initialPath);
       }
     }, [disabled, initialPath]);
-
-    // ------ Filtering & Sorting ------
-    const filteredEntries = (() => {
-      const result = filter
-        ? entries.filter((e) =>
-            e.name.toLowerCase().includes(filter.toLowerCase()),
-          )
-        : [...entries];
-
-      // Sort: directories first, then apply column sort
-      result.sort((a, b) => {
-        // Directories always before files
-        const aDir = a.file_type === "Directory" ? 0 : 1;
-        const bDir = b.file_type === "Directory" ? 0 : 1;
-        if (aDir !== bDir) return aDir - bDir;
-
-        const dir = sortDirection === "asc" ? 1 : -1;
-
-        switch (sortColumn) {
-          case "size":
-            return (a.size - b.size) * dir;
-          case "modified":
-            return (
-              ((a.modified ?? "") < (b.modified ?? "")
-                ? -1
-                : (a.modified ?? "") > (b.modified ?? "")
-                  ? 1
-                  : 0) * dir
-            );
-          case "name":
-          default:
-            return (
-              a.name.localeCompare(b.name, undefined, {
-                sensitivity: "base",
-              }) * dir
-            );
-        }
-      });
-
-      return result;
-    })();
 
     const handleSortClick = (column: "name" | "size" | "modified") => {
       if (sortColumn === column) {
@@ -334,6 +303,21 @@ export const FilePanel = forwardRef<FilePanelRef, FilePanelProps>(
             40,
             Math.min(400, inverted ? prev[column] - delta : prev[column] + delta),
           ),
+        }));
+      },
+      [],
+    );
+
+    const handleColumnResizeReset = useCallback(
+      (column: "size" | "modified" | "permissions") => {
+        const defaults = {
+          size: 70,
+          modified: 140,
+          permissions: 85,
+        };
+        setColWidths((prev) => ({
+          ...prev,
+          [column]: defaults[column],
         }));
       },
       [],
@@ -430,10 +414,11 @@ export const FilePanel = forwardRef<FilePanelRef, FilePanelProps>(
       });
     };
 
-    const handleTransfer = () => {
+    const handleTransfer = (entry: FileEntry) => {
       if (!onTransferToOther) return;
-      const selected = entries.filter((e) => selectedNames.has(e.name));
-      if (selected.length === 0) return;
+      const selected = selectedNames.has(entry.name)
+        ? entries.filter((candidate) => selectedNames.has(candidate.name))
+        : [entry];
       onTransferToOther(selected, currentPath);
     };
 
@@ -573,6 +558,20 @@ export const FilePanel = forwardRef<FilePanelRef, FilePanelProps>(
     );
     const gridLabel = t('filePanel.gridLabel', { mode: panelModeLabel });
 
+    const directoryMenuContent = (
+      <>
+        <ActionMenuItem onClick={handleCreateDir}>
+          <FolderPlus className="h-3.5 w-3.5 mr-2" />
+          {t('filePanel.contextMenu.createDirectory')}
+        </ActionMenuItem>
+        <ActionMenuSeparator />
+        <ActionMenuItem onClick={() => loadDirectory(currentPath)}>
+          <RefreshCw className="h-3.5 w-3.5 mr-2" />
+          {t('filePanel.contextMenu.refresh')}
+        </ActionMenuItem>
+      </>
+    );
+
     return (
       <section
         ref={containerRef}
@@ -597,6 +596,8 @@ export const FilePanel = forwardRef<FilePanelRef, FilePanelProps>(
           </span>
         </div>
 
+        {/* Toolbar + File list sharing directory actions menu */}
+        <ActionMenu menuContent={directoryMenuContent}>
         {/* Toolbar */}
         <div className="flex items-center gap-0.5 px-1 py-0.5 border-b border-border bg-muted/30 shrink-0">
           <IconButton
@@ -643,23 +644,24 @@ export const FilePanel = forwardRef<FilePanelRef, FilePanelProps>(
                   <ChevronRight className="h-2.5 w-2.5 text-muted-foreground shrink-0" />
                 )}
                 <button
-                  className="text-muted-foreground hover:text-foreground px-0.5 rounded hover:bg-muted transition truncate max-w-[100px]"
+                  type="button"
+                  className="inline-flex min-h-6 min-w-6 max-w-[100px] items-center justify-center rounded px-1.5 text-muted-foreground transition hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   onClick={() => loadDirectory(seg.path)}
                   title={seg.path}
                 >
-                  {seg.label}
+                  <span className="truncate">{seg.label}</span>
                 </button>
               </React.Fragment>
             ))}
           </div>
 
           {/* Filter */}
-          <div className="flex items-center shrink-0 h-6 rounded bg-muted/50 px-1.5 gap-1">
-            <Search className="h-3 w-3 text-muted-foreground/60 shrink-0" />
+          <div className="flex items-center shrink-0 h-6 rounded bg-muted/50 px-1.5 gap-1 focus-within:ring-ring/50 focus-within:ring-[3px]">
+            <Search className="h-3 w-3 text-muted-foreground/60 shrink-0" aria-hidden="true" />
             <input
               aria-label={t('filePanel.toolbar.filterFiles')}
               placeholder={t('filePanel.toolbar.filter')}
-              className="h-full w-24 text-[10px] bg-transparent outline-none placeholder:text-muted-foreground/50"
+              className="h-full w-24 text-[10px] bg-transparent outline-none placeholder:text-muted-foreground"
               autoComplete="off"
               autoCorrect="off"
               autoCapitalize="off"
@@ -680,16 +682,24 @@ export const FilePanel = forwardRef<FilePanelRef, FilePanelProps>(
           >
             <FolderPlus className="h-3.5 w-3.5" />
           </IconButton>
+          <ActionMenuTriggerButton
+            variant="ghost"
+            size="icon"
+            className="h-6 w-6"
+            aria-label={t('filePanel.toolbar.directoryActions')}
+            title={t('filePanel.toolbar.directoryActions')}
+            revealOnHover={false}
+            disabled={disabled}
+          />
         </div>
 
         {/* File list */}
-        <ContextMenu>
-          <ContextMenuTrigger asChild>
+        <ActionMenuContextArea>
             <div className={`flex-1 min-h-0 overflow-y-auto transition-opacity duration-150 ${showOverlay && entries.length > 0 ? "opacity-40" : ""}`}>
               {loading && entries.length === 0 ? (
                 <div className="flex flex-col items-center justify-center h-40 gap-2">
                   <Loader2 className="h-6 w-6 animate-spin text-muted-foreground/60" />
-                  <span className="text-[11px] text-muted-foreground/60">{t('filePanel.loading')}</span>
+                  <span className="text-[11px] text-muted-foreground">{t('filePanel.loading')}</span>
                 </div>
               ) : filteredEntries.length === 0 ? (
                 <div className="flex items-center justify-center h-32 text-xs text-muted-foreground">
@@ -724,8 +734,10 @@ export const FilePanel = forwardRef<FilePanelRef, FilePanelProps>(
                         resizeValueNow={colWidths.size}
                         resizeValueMin={40}
                         resizeValueMax={400}
+                        resizeInverted
                         onResizeMouseDown={(e) => handleColumnResize(e, "size", true)}
                         onResizeStep={(delta) => handleColumnResizeStep("size", delta, true)}
+                        onResizeReset={() => handleColumnResizeReset("size")}
                         resizeHandleClassName="absolute right-0 top-0 bottom-0 w-1.5 hover:bg-primary/40 z-20"
                       />
                       <SortableColumnHeader
@@ -741,8 +753,10 @@ export const FilePanel = forwardRef<FilePanelRef, FilePanelProps>(
                         resizeValueNow={colWidths.modified}
                         resizeValueMin={40}
                         resizeValueMax={400}
+                        resizeInverted
                         onResizeMouseDown={(e) => handleColumnResize(e, "modified", true)}
                         onResizeStep={(delta) => handleColumnResizeStep("modified", delta, true)}
+                        onResizeReset={() => handleColumnResizeReset("modified")}
                         resizeHandleClassName="absolute right-0 top-0 bottom-0 w-1.5 hover:bg-primary/40 z-20"
                       />
                       <SortableColumnHeader
@@ -757,8 +771,10 @@ export const FilePanel = forwardRef<FilePanelRef, FilePanelProps>(
                         resizeValueNow={colWidths.permissions}
                         resizeValueMin={40}
                         resizeValueMax={400}
+                        resizeInverted
                         onResizeMouseDown={(e) => handleColumnResize(e, "permissions", true)}
                         onResizeStep={(delta) => handleColumnResizeStep("permissions", delta, true)}
+                        onResizeReset={() => handleColumnResizeReset("permissions")}
                         resizeHandleClassName="absolute right-0 top-0 bottom-0 w-1.5 hover:bg-primary/40 z-20"
                       />
                       {showPermissions && (
@@ -772,12 +788,86 @@ export const FilePanel = forwardRef<FilePanelRef, FilePanelProps>(
                     {filteredEntries.map((entry, idx) => {
                       const isSelected = selectedNames.has(entry.name);
                       const rowProps = getRowProps(idx, isSelected);
+                      const rowMenuContent = (
+                        <>
+                          {onTransferToOther && (
+                            <ActionMenuItem onClick={() => handleTransfer(entry)}>
+                              {mode === "local" ? (
+                                <Upload className="h-3.5 w-3.5 mr-2" />
+                              ) : (
+                                <Download className="h-3.5 w-3.5 mr-2" />
+                              )}
+                              {mode === "local"
+                                ? t('filePanel.contextMenu.uploadToRemote')
+                                : t('filePanel.contextMenu.downloadToLocal')}
+                            </ActionMenuItem>
+                          )}
+                          {entry.file_type === "Directory" &&
+                            onTransferDirectoryToOther && (
+                              <ActionMenuItem
+                                onClick={() =>
+                                  onTransferDirectoryToOther(
+                                    entry.name,
+                                    currentPath,
+                                  )
+                                }
+                              >
+                                {mode === "local" ? (
+                                  <FolderUp className="h-3.5 w-3.5 mr-2" />
+                                ) : (
+                                  <FolderDown className="h-3.5 w-3.5 mr-2" />
+                                )}
+                                {mode === "local"
+                                  ? t('filePanel.contextMenu.uploadDirToRemote')
+                                  : t('filePanel.contextMenu.downloadDirToLocal')}
+                              </ActionMenuItem>
+                            )}
+                          {mode === "local" && onOpenInOS && (
+                            <ActionMenuItem
+                              onClick={() =>
+                                onOpenInOS(
+                                  pathJoin(currentPath, entry.name),
+                                )
+                              }
+                            >
+                              <ExternalLink className="h-3.5 w-3.5 mr-2" />
+                              {t('filePanel.contextMenu.openInOS')}
+                            </ActionMenuItem>
+                          )}
+                          <ActionMenuItem
+                            onClick={() => handleRename(entry.name)}
+                          >
+                            <Pencil className="h-3.5 w-3.5 mr-2" />
+                            {t('filePanel.contextMenu.rename')}
+                          </ActionMenuItem>
+                          <ActionMenuItem
+                            onClick={() => handleCopyPath(entry.name)}
+                          >
+                            <Copy className="h-3.5 w-3.5 mr-2" />
+                            {t('filePanel.contextMenu.copyPath')}
+                          </ActionMenuItem>
+                          <ActionMenuSeparator />
+                          <ActionMenuItem
+                            className="text-destructive"
+                            onClick={() =>
+                              handleDelete(
+                                entry.name,
+                                entry.file_type === "Directory",
+                              )
+                            }
+                          >
+                            <Trash2 className="h-3.5 w-3.5 mr-2" />
+                            {t('filePanel.contextMenu.delete')}
+                          </ActionMenuItem>
+                        </>
+                      );
+
                       return (
-                        <ContextMenu key={entry.name}>
-                          <ContextMenuTrigger asChild>
+                        <ActionMenu key={entry.name} menuContent={rowMenuContent}>
+                          <ActionMenuContextArea>
                             <tr
                               {...rowProps}
-                              className={`border-b border-border cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset ${isSelected ? `${selectedBg} font-medium` : "hover:bg-muted/40"}`}
+                              className={`group border-b border-border cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset ${isSelected ? `${selectedBg} font-medium` : "hover:bg-muted/40"}`}
                               onClick={(e) => {
                                 onFocus();
                                 handleRowClick(idx, e);
@@ -789,7 +879,12 @@ export const FilePanel = forwardRef<FilePanelRef, FilePanelProps>(
                               <td className="px-2 py-0.5 overflow-hidden">
                                 <div className="flex items-center gap-1.5 min-w-0">
                                   {getFileIcon(entry)}
-                                  <span className="truncate">{entry.name}</span>
+                                  <span className="truncate flex-1">{entry.name}</span>
+                                  <ActionMenuTriggerButton
+                                    aria-label={t('filePanel.a11y.actionsForItem', { name: entry.name })}
+                                    tabIndex={rowProps.tabIndex}
+                                    className="h-5 w-5 p-0 shrink-0"
+                                  />
                                 </div>
                               </td>
                               <td className="text-right px-2 py-0.5 text-muted-foreground overflow-hidden whitespace-nowrap">
@@ -806,99 +901,16 @@ export const FilePanel = forwardRef<FilePanelRef, FilePanelProps>(
                                 </td>
                               )}
                             </tr>
-                          </ContextMenuTrigger>
-                          <ContextMenuContent>
-                            {onTransferToOther && (
-                              <ContextMenuItem onClick={handleTransfer}>
-                                {mode === "local" ? (
-                                  <Upload className="h-3.5 w-3.5 mr-2" />
-                                ) : (
-                                  <Download className="h-3.5 w-3.5 mr-2" />
-                                )}
-                                {mode === "local"
-                                  ? t('filePanel.contextMenu.uploadToRemote')
-                                  : t('filePanel.contextMenu.downloadToLocal')}
-                              </ContextMenuItem>
-                            )}
-                            {entry.file_type === "Directory" &&
-                              onTransferDirectoryToOther && (
-                                <ContextMenuItem
-                                  onClick={() =>
-                                    onTransferDirectoryToOther(
-                                      entry.name,
-                                      currentPath,
-                                    )
-                                  }
-                                >
-                                  {mode === "local" ? (
-                                    <FolderUp className="h-3.5 w-3.5 mr-2" />
-                                  ) : (
-                                    <FolderDown className="h-3.5 w-3.5 mr-2" />
-                                  )}
-                                  {mode === "local"
-                                    ? t('filePanel.contextMenu.uploadDirToRemote')
-                                    : t('filePanel.contextMenu.downloadDirToLocal')}
-                                </ContextMenuItem>
-                              )}
-                            {mode === "local" && onOpenInOS && (
-                              <ContextMenuItem
-                                onClick={() =>
-                                  onOpenInOS(
-                                    pathJoin(currentPath, entry.name),
-                                  )
-                                }
-                              >
-                                <ExternalLink className="h-3.5 w-3.5 mr-2" />
-                                {t('filePanel.contextMenu.openInOS')}
-                              </ContextMenuItem>
-                            )}
-                            <ContextMenuItem
-                              onClick={() => handleRename(entry.name)}
-                            >
-                              <Pencil className="h-3.5 w-3.5 mr-2" />
-                              {t('filePanel.contextMenu.rename')}
-                            </ContextMenuItem>
-                            <ContextMenuItem
-                              onClick={() => handleCopyPath(entry.name)}
-                            >
-                              <Copy className="h-3.5 w-3.5 mr-2" />
-                              {t('filePanel.contextMenu.copyPath')}
-                            </ContextMenuItem>
-                            <ContextMenuSeparator />
-                            <ContextMenuItem
-                              className="text-destructive"
-                              onClick={() =>
-                                handleDelete(
-                                  entry.name,
-                                  entry.file_type === "Directory",
-                                )
-                              }
-                            >
-                              <Trash2 className="h-3.5 w-3.5 mr-2" />
-                              {t('filePanel.contextMenu.delete')}
-                            </ContextMenuItem>
-                          </ContextMenuContent>
-                        </ContextMenu>
+                          </ActionMenuContextArea>
+                        </ActionMenu>
                       );
                     })}
                   </tbody>
                 </table>
               )}
             </div>
-          </ContextMenuTrigger>
-          {/* Background context menu */}
-          <ContextMenuContent>
-            <ContextMenuItem onClick={handleCreateDir}>
-              <FolderPlus className="h-3.5 w-3.5 mr-2" />
-              {t('filePanel.contextMenu.createDirectory')}
-            </ContextMenuItem>
-            <ContextMenuSeparator />
-            <ContextMenuItem onClick={() => loadDirectory(currentPath)}>
-              <RefreshCw className="h-3.5 w-3.5 mr-2" />
-              {t('filePanel.contextMenu.refresh')}
-            </ContextMenuItem>
-          </ContextMenuContent>
-        </ContextMenu>
+        </ActionMenuContextArea>
+        </ActionMenu>
 
         {/* Loading overlay — at panel root to avoid ContextMenu stacking issues */}
         {showOverlay && entries.length > 0 && (

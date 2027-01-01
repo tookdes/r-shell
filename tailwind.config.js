@@ -84,6 +84,54 @@ export default {
           cursor: 'var(--terminal-cursor)',
           selection: 'var(--terminal-selection)',
         },
+        status: {
+          error: {
+            fg: 'var(--status-error-fg)',
+            bg: 'var(--status-error-bg)',
+            row: 'var(--status-error-row)',
+            border: 'var(--status-error-border)',
+          },
+          warning: {
+            fg: 'var(--status-warning-fg)',
+            bg: 'var(--status-warning-bg)',
+            row: 'var(--status-warning-row)',
+            border: 'var(--status-warning-border)',
+          },
+          caution: {
+            fg: 'var(--status-caution-fg)',
+            bg: 'var(--status-caution-bg)',
+            row: 'var(--status-caution-row)',
+            border: 'var(--status-caution-border)',
+          },
+          info: {
+            fg: 'var(--status-info-fg)',
+            bg: 'var(--status-info-bg)',
+            row: 'var(--status-info-row)',
+            border: 'var(--status-info-border)',
+          },
+          success: {
+            fg: 'var(--status-success-fg)',
+            bg: 'var(--status-success-bg)',
+            row: 'var(--status-success-row)',
+            border: 'var(--status-success-border)',
+          },
+          neutral: {
+            fg: 'var(--status-neutral-fg)',
+            bg: 'var(--status-neutral-bg)',
+            row: 'var(--status-neutral-row)',
+            border: 'var(--status-neutral-border)',
+          },
+          trace: {
+            fg: 'var(--status-trace-fg)',
+            bg: 'var(--status-trace-bg)',
+            row: 'var(--status-trace-row)',
+            border: 'var(--status-trace-border)',
+          },
+        },
+        highlight: {
+          fg: 'var(--highlight-fg)',
+          bg: 'var(--highlight-bg)',
+        },
       },
       fontFamily: {
         sans: ['var(--font-sans)'],

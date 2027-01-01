@@ -72,10 +72,17 @@ import {
   SearchX,
   LocateFixed,
 } from 'lucide-react';
-import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger, ContextMenuSeparator } from './ui/context-menu';
+import {
+  ActionMenu,
+  ActionMenuContextArea,
+  ActionMenuItem,
+  ActionMenuSeparator,
+  ActionMenuTriggerButton,
+} from './ui/action-menu';
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "./ui/alert-dialog";
 import { toast } from 'sonner';
 import { isEditableTarget } from '@/lib/keyboard-shortcuts';
+import { filterFilesByName, sortIntegratedFiles } from '@/lib/file-sorting';
 
 interface FileItem {
   name: string;
@@ -580,6 +587,23 @@ export function IntegratedFileBrowser({ connectionId, host: _host, isConnected, 
       setColumnWidths((prev) => ({
         ...prev,
         [columnName]: Math.max(50, Math.min(800, prev[columnName] + delta)),
+      }));
+    },
+    [],
+  );
+
+  const handleColumnResizeReset = useCallback(
+    (columnName: 'name' | 'size' | 'modified' | 'permissions' | 'owner') => {
+      const defaults = {
+        name: 300,
+        size: 80,
+        modified: 140,
+        permissions: 100,
+        owner: 110,
+      };
+      setColumnWidths((prev) => ({
+        ...prev,
+        [columnName]: defaults[columnName],
       }));
     },
     [],
@@ -1411,8 +1435,9 @@ export function IntegratedFileBrowser({ connectionId, host: _host, isConnected, 
   // Keep the ref in sync with the latest clearDragOver identity.
   clearDragOverRef.current = clearDragOver;
 
-  const filteredFiles = files.filter(file => 
-    file.name.toLowerCase().includes(searchTerm.toLowerCase())
+  const filteredFiles = useMemo(
+    () => filterFilesByName(files, searchTerm),
+    [files, searchTerm],
   );
 
   // Sort files (directories first, then by selected field)
@@ -1425,41 +1450,16 @@ export function IntegratedFileBrowser({ connectionId, host: _host, isConnected, 
     }
   };
 
-  const sortedFiles = [...filteredFiles].sort((a, b) => {
-    // Always keep ".." at the top
-    if (a.name === '..') return -1;
-    if (b.name === '..') return 1;
-    
-    // Always keep directories before files (unless sorting by type explicitly)
-    if (a.type !== b.type) {
-      return a.type === 'directory' ? -1 : 1;
-    }
-    
-    let comparison = 0;
-    
-    switch (sortField) {
-      case 'name':
-        comparison = a.name.localeCompare(b.name, undefined, { sensitivity: 'base' });
-        break;
-      case 'size':
-        comparison = a.size - b.size;
-        break;
-      case 'modified':
-        comparison = new Date(a.modified).getTime() - new Date(b.modified).getTime();
-        break;
-      case 'permissions':
-        comparison = a.permissions.localeCompare(b.permissions);
-        break;
-      case 'owner':
-        comparison = a.owner.localeCompare(b.owner);
-        break;
-    }
-    
-    return sortDirection === 'asc' ? comparison : -comparison;
-  });
+  const sortedFiles = useMemo(
+    () => sortIntegratedFiles(filteredFiles, sortField, sortDirection),
+    [filteredFiles, sortField, sortDirection],
+  );
 
   // Count actual files/folders (excluding ".." navigation entry)
-  const actualItemCount = filteredFiles.filter(file => file.name !== '..').length;
+  const actualItemCount = useMemo(
+    () => filteredFiles.reduce((count, file) => (file.name !== '..' ? count + 1 : count), 0),
+    [filteredFiles],
+  );
   
     // Status footer stats
     const statusStats = useMemo(() => {
@@ -1517,8 +1517,52 @@ export function IntegratedFileBrowser({ connectionId, host: _host, isConnected, 
     );
   }
 
+  const emptySpaceMenuContent = (
+    <>
+      <ActionMenuItem onClick={handleNewFile}>
+        <File className="mr-2 h-4 w-4" />
+        {t('fileBrowser.contextMenu.newFile')}
+      </ActionMenuItem>
+      <ActionMenuItem onClick={handleCreateFolder}>
+        <FolderPlus className="mr-2 h-4 w-4" />
+        {t('fileBrowser.contextMenu.newFolder')}
+      </ActionMenuItem>
+      <ActionMenuSeparator />
+
+      {clipboard && (
+        <>
+          <ActionMenuItem onClick={handlePasteFiles}>
+            <ClipboardPaste className="mr-2 h-4 w-4" />
+            {t('fileBrowser.contextMenu.paste')} {clipboard.files.length} item(s)
+          </ActionMenuItem>
+          <ActionMenuSeparator />
+        </>
+      )}
+
+      <ActionMenuItem onClick={handleUpload}>
+        <Upload className="mr-2 h-4 w-4" />
+        {t('fileBrowser.contextMenu.upload')}
+      </ActionMenuItem>
+      <ActionMenuItem onClick={handleUploadFolder}>
+        <FolderUp className="mr-2 h-4 w-4" />
+        {t('fileBrowser.contextMenu.uploadFolder')}
+      </ActionMenuItem>
+      <ActionMenuItem onClick={() => loadFiles()}>
+        <RefreshCw className="mr-2 h-4 w-4" />
+        {t('fileBrowser.contextMenuRefresh')}
+      </ActionMenuItem>
+      <ActionMenuSeparator />
+
+      <ActionMenuItem onClick={() => setSelectedFiles(new Set())}>
+        <X className="mr-2 h-4 w-4" />
+        {t('fileBrowser.clearSelection')}
+      </ActionMenuItem>
+    </>
+  );
+
   return (
     <div className={`h-full flex flex-col bg-background border-t border-border ${resizingColumn ? 'cursor-col-resize select-none' : ''}`}>
+      <ActionMenu menuContent={emptySpaceMenuContent} contentClassName="w-48">
       {/* File Browser Toolbar */}
       <div className="relative z-10 pt-2 pb-1">
         <div className="flex items-center gap-0.5 overflow-x-auto whitespace-nowrap rounded-lg border border-border bg-background/90 px-1.5 py-1 text-xs shadow-sm backdrop-blur-sm scrollbar-none">
@@ -1571,7 +1615,7 @@ export function IntegratedFileBrowser({ connectionId, host: _host, isConnected, 
           </IconButton>
 
           {/* Breadcrumb / Editable address bar */}
-          <div className="mx-1 flex h-6 min-w-0 flex-1 items-center rounded-md border border-border bg-muted/50 px-1.5 shadow-inner hover:border-border">
+          <div className={`mx-1 flex min-h-6 min-w-0 flex-1 items-center rounded-md border border-border bg-muted/50 px-1.5 shadow-inner hover:border-border ${isEditingPath ? 'focus-within:border-ring focus-within:ring-ring/50 focus-within:ring-[3px]' : ''}`}>
             {isEditingPath ? (
               <input
                 ref={pathInputRef}
@@ -1599,11 +1643,11 @@ export function IntegratedFileBrowser({ connectionId, host: _host, isConnected, 
                     )}
                     <button
                       type="button"
-                      className="max-w-[120px] truncate rounded px-0.5 text-[11px] text-muted-foreground transition hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      className="inline-flex min-h-6 min-w-6 max-w-[120px] items-center justify-center rounded px-1.5 text-[11px] text-muted-foreground transition hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                       onClick={() => navigateTo(seg.path)}
                       title={seg.path}
                     >
-                      {seg.label}
+                      <span className="truncate">{seg.label}</span>
                     </button>
                   </React.Fragment>
                 ))}
@@ -1683,6 +1727,14 @@ export function IntegratedFileBrowser({ connectionId, host: _host, isConnected, 
           >
             <FolderUp className="h-3.5 w-3.5" />
           </IconButton>
+          <ActionMenuTriggerButton
+            variant="ghost"
+            size="icon"
+            className="h-6 w-6 shrink-0 rounded-md"
+            aria-label={t('fileBrowser.toolbar.directoryActions')}
+            title={t('fileBrowser.toolbar.directoryActions')}
+            revealOnHover={false}
+          />
 
           <div className="mx-1 h-4 w-px shrink-0 bg-border/60" />
 
@@ -1692,7 +1744,7 @@ export function IntegratedFileBrowser({ connectionId, host: _host, isConnected, 
               placeholder={t('fileBrowser.searchFiles')}
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
-              className="h-6 border-border bg-background/70 text-xs shadow-none placeholder:text-muted-foreground/70 focus-visible:bg-background"
+              className="h-6 border-border bg-background/70 text-xs shadow-none placeholder:text-muted-foreground focus-visible:bg-background"
             />
           </div>
 
@@ -1735,7 +1787,7 @@ export function IntegratedFileBrowser({ connectionId, host: _host, isConnected, 
             />
           </ResizablePanel>
 
-          <ResizableHandle />
+          <ResizableHandle aria-label={t('fileBrowser.a11y.resizeDirectoryTree')} />
 
           {/* File list panel */}
           <ResizablePanel id="ssh-file-list" order={2} defaultSize={78} minSize={40}>
@@ -1794,6 +1846,7 @@ export function IntegratedFileBrowser({ connectionId, host: _host, isConnected, 
                   resizeValueMax={800}
                   onResizeMouseDown={(e) => handleResizeStart('name', e)}
                   onResizeStep={(delta) => handleColumnResizeStep('name', delta)}
+                  onResizeReset={() => handleColumnResizeReset('name')}
                   resizeHandleClassName="absolute right-[-4px] top-0 bottom-0 w-2 hover:bg-accent/50 group flex items-center justify-center"
                   resizeHandleChildren={<GripVertical className="h-3 w-3 opacity-0 group-hover:opacity-70" />}
                 />
@@ -1818,6 +1871,7 @@ export function IntegratedFileBrowser({ connectionId, host: _host, isConnected, 
                   resizeValueMax={800}
                   onResizeMouseDown={(e) => handleResizeStart('size', e)}
                   onResizeStep={(delta) => handleColumnResizeStep('size', delta)}
+                  onResizeReset={() => handleColumnResizeReset('size')}
                   resizeHandleClassName="absolute right-[-4px] top-0 bottom-0 w-2 hover:bg-accent/50 group flex items-center justify-center"
                   resizeHandleChildren={<GripVertical className="h-3 w-3 opacity-0 group-hover:opacity-70" />}
                 />
@@ -1841,6 +1895,7 @@ export function IntegratedFileBrowser({ connectionId, host: _host, isConnected, 
                   resizeValueMax={800}
                   onResizeMouseDown={(e) => handleResizeStart('modified', e)}
                   onResizeStep={(delta) => handleColumnResizeStep('modified', delta)}
+                  onResizeReset={() => handleColumnResizeReset('modified')}
                   resizeHandleClassName="absolute right-[-4px] top-0 bottom-0 w-2 hover:bg-accent/50 group flex items-center justify-center"
                   resizeHandleChildren={<GripVertical className="h-3 w-3 opacity-0 group-hover:opacity-70" />}
                 />
@@ -1864,6 +1919,7 @@ export function IntegratedFileBrowser({ connectionId, host: _host, isConnected, 
                   resizeValueMax={800}
                   onResizeMouseDown={(e) => handleResizeStart('permissions', e)}
                   onResizeStep={(delta) => handleColumnResizeStep('permissions', delta)}
+                  onResizeReset={() => handleColumnResizeReset('permissions')}
                   resizeHandleClassName="absolute right-[-4px] top-0 bottom-0 w-2 hover:bg-accent/50 group flex items-center justify-center"
                   resizeHandleChildren={<GripVertical className="h-3 w-3 opacity-0 group-hover:opacity-70" />}
                 />
@@ -1884,19 +1940,18 @@ export function IntegratedFileBrowser({ connectionId, host: _host, isConnected, 
               </div>
 
               <ScrollArea className={`flex-1 min-h-0 transition-opacity duration-150 [&>[data-slot=scroll-area-viewport]]:[scrollbar-gutter:stable] ${showLoadingOverlay && files.length > 0 ? 'opacity-40' : ''}`}>
-                <ContextMenu>
-                  <ContextMenuTrigger asChild>
+                <ActionMenuContextArea>
                     <div className="min-h-full p-1.5" data-columns-container>
                       {/* Initial loading indicator */}
                       {isLoading && files.length === 0 && (
                         <div className="flex flex-col items-center justify-center h-40 gap-2">
                           <Loader2 className="h-6 w-6 animate-spin text-muted-foreground/60" />
-                          <span className="text-[11px] text-muted-foreground/60">{t('fileBrowser.loading')}</span>
+                          <span className="text-[11px] text-muted-foreground">{t('fileBrowser.loading')}</span>
                         </div>
                       )}
                       {/* File Rows */}
                       {sortedFiles.length === 0 && !isLoading && searchTerm && (
-                        <div className="flex flex-col items-center justify-center py-16 gap-2 text-muted-foreground/60">
+                        <div className="flex flex-col items-center justify-center py-16 gap-2 text-muted-foreground">
                           <SearchX className="h-8 w-8" />
                           <span className="text-xs">{t('fileBrowser.empty.noResults')}</span>
                         </div>
@@ -1906,14 +1961,136 @@ export function IntegratedFileBrowser({ connectionId, host: _host, isConnected, 
                         const isDir = file.type === 'directory' && !isParent;
                         const isSel = selectedFiles.has(file.name);
                         const rowProps = getRowProps(index, isSel);
+                        const rowMenuContent = (
+                          <>
+                            {/* File-specific actions */}
+                            {file.type === 'file' && (
+                              <>
+                                <ActionMenuItem onClick={() => handleFileDoubleClick(file)}>
+                                  <Eye className="mr-2 h-4 w-4" />
+                                  {t('fileBrowser.contextMenu.open')}
+                                </ActionMenuItem>
+                                <ActionMenuItem onClick={() => handleFileDoubleClick(file)}>
+                                  <Edit className="mr-2 h-4 w-4" />
+                                  {t('fileBrowser.contextMenu.edit')}
+                                </ActionMenuItem>
+                                {onOpenInLogMonitor && (
+                                  <ActionMenuItem onClick={() => {
+                                    onOpenInLogMonitor(file.path);
+                                  }}>
+                                    <ScrollText className="mr-2 h-4 w-4" />
+                                    {t('fileBrowser.contextMenu.openInLogMonitor')}
+                                  </ActionMenuItem>
+                                )}
+                                <ActionMenuSeparator />
+                              </>
+                            )}
+
+                            {/* Directory-specific actions */}
+                            {file.type === 'directory' && file.name !== '..' && (
+                              <>
+                                <ActionMenuItem onClick={() => handleFileDoubleClick(file)}>
+                                  <Folder className="mr-2 h-4 w-4" />
+                                  {t('fileBrowser.contextMenu.openFolder')}
+                                </ActionMenuItem>
+                                <ActionMenuItem onClick={() => handleDownloadDirectory(file)}>
+                                  <FolderDown className="mr-2 h-4 w-4" />
+                                  {t('fileBrowser.contextMenu.downloadDirectory')}
+                                </ActionMenuItem>
+                                <ActionMenuSeparator />
+                              </>
+                            )}
+
+                            {/* Common actions */}
+                            {file.name !== '..' && (
+                              <>
+                                <ActionMenuItem onClick={() => handleCopyFiles([file])}>
+                                  <Copy className="mr-2 h-4 w-4" />
+                                  {t('fileBrowser.contextMenu.copy')}
+                                </ActionMenuItem>
+                                <ActionMenuItem onClick={() => handleCutFiles([file])}>
+                                  <Scissors className="mr-2 h-4 w-4" />
+                                  {t('fileBrowser.contextMenu.cut')}
+                                </ActionMenuItem>
+                                {clipboard && (
+                                  <ActionMenuItem onClick={handlePasteFiles}>
+                                    <ClipboardPaste className="mr-2 h-4 w-4" />
+                                    {t('fileBrowser.contextMenu.pasteWithCount', { count: clipboard.files.length })}
+                                  </ActionMenuItem>
+                                )}
+                                <ActionMenuSeparator />
+
+                                <ActionMenuItem onClick={() => handleRenameFile(file)}>
+                                  <FileEdit className="mr-2 h-4 w-4" />
+                                  {t('fileBrowser.contextMenu.rename')}
+                                </ActionMenuItem>
+                                <ActionMenuItem onClick={() => handleDuplicateFile(file)}>
+                                  <Layers className="mr-2 h-4 w-4" />
+                                  {t('fileBrowser.contextMenu.duplicate')}
+                                </ActionMenuItem>
+                                <ActionMenuSeparator />
+                              </>
+                            )}
+
+                            {/* Download for files */}
+                            {file.type === 'file' && (
+                              <>
+                                <ActionMenuItem onClick={() => handleDownload(file)}>
+                                  <Download className="mr-2 h-4 w-4" />
+                                  {t('fileBrowser.contextMenu.download')}
+                                </ActionMenuItem>
+                                {selectedFiles.size > 1 && (
+                                  <ActionMenuItem onClick={() => handleDownloadMultiple(files.filter(f => selectedFiles.has(f.name)))}>
+                                    <Download className="mr-2 h-4 w-4" />
+                                    {t('fileBrowser.downloadSelected', { count: selectedFiles.size })}
+                                  </ActionMenuItem>
+                                )}
+                                <ActionMenuSeparator />
+                              </>
+                            )}
+
+                            {/* Information and sharing */}
+                            <ActionMenuItem onClick={() => handleCopyPath(file)}>
+                              <Link className="mr-2 h-4 w-4" />
+                              {t('fileBrowser.contextMenu.copyPath')}
+                            </ActionMenuItem>
+                            <ActionMenuItem onClick={() => handleFileInfo(file)}>
+                              <Info className="mr-2 h-4 w-4" />
+                              {t('fileBrowser.contextMenu.fileInfo')}
+                            </ActionMenuItem>
+
+                            {/* Destructive actions */}
+                            {file.name !== '..' && (
+                              <>
+                                <ActionMenuSeparator />
+                                <ActionMenuItem
+                                  className="text-destructive focus:text-destructive"
+                                  onClick={() => handleDeleteFile(file)}
+                                >
+                                  <Trash2 className="mr-2 h-4 w-4" />
+                                  {t('fileBrowser.contextMenu.delete')}
+                                </ActionMenuItem>
+                              </>
+                            )}
+                          </>
+                        );
+
                         return (
-                        <ContextMenu key={index} onOpenChange={(open) => {
-                          // Clear the right-click selection when the context menu closes (loses focus)
-                          if (!open) {
-                            setSelectedFiles(new Set());
-                          }
-                        }}>
-                          <ContextMenuTrigger asChild>
+                        <ActionMenu
+                          key={index}
+                          menuContent={rowMenuContent}
+                          contentClassName="w-64"
+                          onOpenChange={(open) => {
+                            if (open) {
+                              if (!selectedFiles.has(file.name)) {
+                                setSelectedFiles(new Set([file.name]));
+                              }
+                            } else {
+                              setSelectedFiles(new Set());
+                            }
+                          }}
+                        >
+                          <ActionMenuContextArea>
                             <div
                               role="row"
                               tabIndex={rowProps.tabIndex}
@@ -1921,7 +2098,7 @@ export function IntegratedFileBrowser({ connectionId, host: _host, isConnected, 
                               ref={rowProps.ref}
                               onFocus={rowProps.onFocus}
                               onKeyDown={rowProps.onKeyDown}
-                              className={`flex items-center px-2 py-1 cursor-pointer transition-colors duration-100 rounded-md mx-1 my-px focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset ${
+                              className={`group flex items-center px-2 py-1 cursor-pointer transition-colors duration-100 rounded-md mx-1 my-px focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset ${
                                 isSel
                                   ? 'bg-accent/80 ring-1 ring-inset ring-accent-foreground/10'
                                   : isParent
@@ -1955,7 +2132,14 @@ export function IntegratedFileBrowser({ connectionId, host: _host, isConnected, 
                           className="text-sm h-6 px-1"
                         />
                       ) : (
-                        <span className={`text-[13px] truncate ${isDir ? 'font-medium' : ''}`}>{file.name}</span>
+                        <>
+                          <span className={`text-[13px] truncate ${isDir ? 'font-medium' : ''}`}>{file.name}</span>
+                          <ActionMenuTriggerButton
+                            aria-label={t('fileBrowser.a11y.actionsForItem', { name: file.name })}
+                            tabIndex={rowProps.tabIndex}
+                            className="ml-auto h-5 w-5 p-0 shrink-0"
+                          />
+                        </>
                       )}
                     </div>
                     <div role="gridcell" className="text-[11px] font-mono text-muted-foreground truncate text-right pr-2" style={{ width: `${columnWidths.size}px` }}>
@@ -1964,174 +2148,19 @@ export function IntegratedFileBrowser({ connectionId, host: _host, isConnected, 
                     <div role="gridcell" className="text-[11px] text-muted-foreground truncate px-2" style={{ width: `${columnWidths.modified}px` }}>
                       {!isParent ? formatRelativeDate(file.modified) : ''}
                     </div>
-                    <div role="gridcell" className="text-[10px] font-mono text-muted-foreground/70 truncate px-2" style={{ width: `${columnWidths.permissions}px` }}>
+                    <div role="gridcell" className="text-[10px] font-mono text-muted-foreground truncate px-2" style={{ width: `${columnWidths.permissions}px` }}>
                       {isParent ? '' : file.permissions}
                     </div>
                     <div role="gridcell" className="text-[11px] text-muted-foreground truncate px-2" style={{ width: `${columnWidths.owner}px` }}>
                       {isParent ? '' : `${file.owner}:${file.group}`}
                     </div>
                             </div>
-                          </ContextMenuTrigger>
-
-                          <ContextMenuContent className="w-64">
-                  {/* File-specific actions */}
-                  {file.type === 'file' && (
-                    <>
-                      <ContextMenuItem onClick={() => handleFileDoubleClick(file)}>
-                        <Eye className="mr-2 h-4 w-4" />
-                        {t('fileBrowser.contextMenu.open')}
-                      </ContextMenuItem>
-                      <ContextMenuItem onClick={() => handleFileDoubleClick(file)}>
-                        <Edit className="mr-2 h-4 w-4" />
-                        {t('fileBrowser.contextMenu.edit')}
-                      </ContextMenuItem>
-                      {onOpenInLogMonitor && (
-                        <ContextMenuItem onClick={() => {
-                          onOpenInLogMonitor(file.path);
-                        }}>
-                          <ScrollText className="mr-2 h-4 w-4" />
-                          {t('fileBrowser.contextMenu.openInLogMonitor')}
-                        </ContextMenuItem>
-                      )}
-                      <ContextMenuSeparator />
-                    </>
-                  )}
-                  
-                  {/* Directory-specific actions */}
-                  {file.type === 'directory' && file.name !== '..' && (
-                    <>
-                      <ContextMenuItem onClick={() => handleFileDoubleClick(file)}>
-                        <Folder className="mr-2 h-4 w-4" />
-                        {t('fileBrowser.contextMenu.openFolder')}
-                      </ContextMenuItem>
-                      <ContextMenuItem onClick={() => handleDownloadDirectory(file)}>
-                        <FolderDown className="mr-2 h-4 w-4" />
-                        {t('fileBrowser.contextMenu.downloadDirectory')}
-                      </ContextMenuItem>
-                      <ContextMenuSeparator />
-                    </>
-                  )}
-
-                  {/* Common actions */}
-                  {file.name !== '..' && (
-                    <>
-                      <ContextMenuItem onClick={() => handleCopyFiles([file])}>
-                        <Copy className="mr-2 h-4 w-4" />
-                        {t('fileBrowser.contextMenu.copy')}
-                      </ContextMenuItem>
-                      <ContextMenuItem onClick={() => handleCutFiles([file])}>
-                        <Scissors className="mr-2 h-4 w-4" />
-                        {t('fileBrowser.contextMenu.cut')}
-                      </ContextMenuItem>
-                      {clipboard && (
-                        <ContextMenuItem onClick={handlePasteFiles}>
-                          <ClipboardPaste className="mr-2 h-4 w-4" />
-                          {t('fileBrowser.contextMenu.pasteWithCount', { count: clipboard.files.length })}
-                        </ContextMenuItem>
-                      )}
-                      <ContextMenuSeparator />
-                      
-                      <ContextMenuItem onClick={() => handleRenameFile(file)}>
-                        <FileEdit className="mr-2 h-4 w-4" />
-                        {t('fileBrowser.contextMenu.rename')}
-                      </ContextMenuItem>
-                      <ContextMenuItem onClick={() => handleDuplicateFile(file)}>
-                        <Layers className="mr-2 h-4 w-4" />
-                        {t('fileBrowser.contextMenu.duplicate')}
-                      </ContextMenuItem>
-                      <ContextMenuSeparator />
-                    </>
-                  )}
-
-                  {/* Download for files */}
-                  {file.type === 'file' && (
-                    <>
-                      <ContextMenuItem onClick={() => handleDownload(file)}>
-                        <Download className="mr-2 h-4 w-4" />
-                        {t('fileBrowser.contextMenu.download')}
-                      </ContextMenuItem>
-                      {selectedFiles.size > 1 && (
-                        <ContextMenuItem onClick={() => handleDownloadMultiple(files.filter(f => selectedFiles.has(f.name)))}>
-                          <Download className="mr-2 h-4 w-4" />
-                          {t('fileBrowser.downloadSelected', { count: selectedFiles.size })}
-                        </ContextMenuItem>
-                      )}
-                      <ContextMenuSeparator />
-                    </>
-                  )}
-
-                  {/* Information and sharing */}
-                  <ContextMenuItem onClick={() => handleCopyPath(file)}>
-                    <Link className="mr-2 h-4 w-4" />
-                    {t('fileBrowser.contextMenu.copyPath')}
-                  </ContextMenuItem>
-                  <ContextMenuItem onClick={() => handleFileInfo(file)}>
-                    <Info className="mr-2 h-4 w-4" />
-                    {t('fileBrowser.contextMenu.fileInfo')}
-                  </ContextMenuItem>
-
-                  {/* Destructive actions */}
-                  {file.name !== '..' && (
-                    <>
-                      <ContextMenuSeparator />
-                      <ContextMenuItem 
-                        className="text-destructive focus:text-destructive"
-                        onClick={() => handleDeleteFile(file)}
-                      >
-                        <Trash2 className="mr-2 h-4 w-4" />
-                        {t('fileBrowser.contextMenu.delete')}
-                      </ContextMenuItem>
-                    </>
-                  )}
-                          </ContextMenuContent>
-                        </ContextMenu>
+                          </ActionMenuContextArea>
+                        </ActionMenu>
                       );
                       })}
                     </div>
-                  </ContextMenuTrigger>
-
-                  {/* Empty space context menu */}
-                  <ContextMenuContent className="w-48">
-              <ContextMenuItem onClick={handleNewFile}>
-                <File className="mr-2 h-4 w-4" />
-                {t('fileBrowser.contextMenu.newFile')}
-              </ContextMenuItem>
-              <ContextMenuItem onClick={handleCreateFolder}>
-                <FolderPlus className="mr-2 h-4 w-4" />
-                {t('fileBrowser.contextMenu.newFolder')}
-              </ContextMenuItem>
-              <ContextMenuSeparator />
-              
-              {clipboard && (
-                <>
-                  <ContextMenuItem onClick={handlePasteFiles}>
-                    <ClipboardPaste className="mr-2 h-4 w-4" />
-                    {t('fileBrowser.contextMenu.paste')} {clipboard.files.length} item(s)
-                  </ContextMenuItem>
-                  <ContextMenuSeparator />
-                </>
-              )}
-              
-              <ContextMenuItem onClick={handleUpload}>
-                <Upload className="mr-2 h-4 w-4" />
-                {t('fileBrowser.contextMenu.upload')}
-              </ContextMenuItem>
-              <ContextMenuItem onClick={handleUploadFolder}>
-                <FolderUp className="mr-2 h-4 w-4" />
-                {t('fileBrowser.contextMenu.uploadFolder')}
-              </ContextMenuItem>
-              <ContextMenuItem onClick={() => loadFiles()}>
-                <RefreshCw className="mr-2 h-4 w-4" />
-                {t('fileBrowser.contextMenuRefresh')}
-              </ContextMenuItem>
-              <ContextMenuSeparator />
-              
-              <ContextMenuItem onClick={() => setSelectedFiles(new Set())}>
-                <X className="mr-2 h-4 w-4" />
-                {t('fileBrowser.clearSelection')}
-              </ContextMenuItem>
-                  </ContextMenuContent>
-                </ContextMenu>
+                </ActionMenuContextArea>
               </ScrollArea>
 
               {/* Status footer */}
@@ -2149,6 +2178,7 @@ export function IntegratedFileBrowser({ connectionId, host: _host, isConnected, 
           </ResizablePanel>
         </ResizablePanelGroup>
       </div>
+      </ActionMenu>
 
       {/* Transfer Queue */}
       <TransferQueue
