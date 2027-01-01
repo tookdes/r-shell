@@ -250,6 +250,7 @@ impl OsInfo {
         match self.family {
             OsFamily::MacOS => {
                 r#"(
+export LC_ALL=C
 printf '\n===RSHELL_STATS_CPU===\n'
 top -l2 -s1 -n0 2>/dev/null | awk '/CPU usage/{gsub(/%/,""); c=$7} END{if(c!="") print 100-c}'
 printf '\n===RSHELL_STATS_MEM===\n'
@@ -269,14 +270,15 @@ printf '\n===RSHELL_STATS_END===\n'
             }
             OsFamily::Bsd => {
                 r#"(
+export LC_ALL=C
 printf '\n===RSHELL_STATS_CPU===\n'
 top -b 2>/dev/null | awk '/^CPU:/{if(match($0, /[0-9.]+% idle/)) {s=substr($0, RSTART, RLENGTH); gsub(/[^0-9.]/,"",s); print 100 - s; exit}}'
 _free=$(free -m 2>/dev/null)
 if [ -n "$_free" ]; then
   printf '\n===RSHELL_STATS_MEM===\n'
-  printf '%s\n' "$_free" | awk 'NR==2{printf "%s %s %s %s\n", $2,$3,$4,$7}'
+  printf '%s\n' "$_free" | awk '$1=="Mem:"{printf "%s %s %s %s\n", $2,$3,$4,$7}'
   printf '\n===RSHELL_STATS_SWAP===\n'
-  printf '%s\n' "$_free" | awk 'NR==3{printf "%s %s %s\n", $2,$3,$4}'
+  printf '%s\n' "$_free" | awk '$1=="Swap:"{printf "%s %s %s\n", $2,$3,$4}'
 else
   printf '\n===RSHELL_STATS_MEM===\n'
   _ps=$(sysctl -n vm.stats.vm.v_page_size 2>/dev/null)
@@ -287,7 +289,7 @@ else
     awk -v ps="$_ps" -v tot="$_tot" -v fr="$_fr" -v inact="$_in" 'BEGIN{t=int(tot/1048576); f=int(fr*ps/1048576); a=int((fr+inact)*ps/1048576); u=t-a; if(u<0) u=0; printf "%d %d %d %d\n", t, u, f, a}'
   fi
   printf '\n===RSHELL_STATS_SWAP===\n'
-  swapinfo -m 2>/dev/null | awk 'NR>1{t+=$2; u+=$3; f+=$4} END{if(NR>1) printf "%d %d %d\n", t, u, f}'
+  swapinfo -m 2>/dev/null | awk 'NR>1 && $1!="Total"{t+=$2; u+=$3; f+=$4} END{if(NR>1) printf "%d %d %d\n", t, u, f}'
 fi
 printf '\n===RSHELL_STATS_DISK===\n'
 df -h / 2>/dev/null | awk 'NR==2{printf "%s %s %s %s\n", $2,$3,$4,$5}'
@@ -301,6 +303,7 @@ printf '\n===RSHELL_STATS_END===\n'
             }
             OsFamily::Alpine if !self.has_procps_top => {
                 r#"(
+export LC_ALL=C
 printf '\n===RSHELL_STATS_CPU===\n'
 _cpu=$(top -bn1 2>/dev/null | awk '/^CPU:/{gsub(/%/,""); for(i=1;i<=NF;i++) if($(i+1)=="idle") {print 100-$i; exit}}')
 if [ -n "$_cpu" ]; then
@@ -311,9 +314,9 @@ fi
 _free=$(free -m 2>/dev/null)
 if [ -n "$_free" ]; then
   printf '\n===RSHELL_STATS_MEM===\n'
-  printf '%s\n' "$_free" | awk 'NR==2{printf "%s %s %s %s\n", $2,$3,$4,$7}'
+  printf '%s\n' "$_free" | awk '$1=="Mem:"{printf "%s %s %s %s\n", $2,$3,$4,$7}'
   printf '\n===RSHELL_STATS_SWAP===\n'
-  printf '%s\n' "$_free" | awk 'NR==3{printf "%s %s %s\n", $2,$3,$4}'
+  printf '%s\n' "$_free" | awk '$1=="Swap:"{printf "%s %s %s\n", $2,$3,$4}'
 elif [ -r /proc/meminfo ]; then
   awk '/^MemTotal:/{mt=$2} /^MemFree:/{mf=$2} /^MemAvailable:/{ma=$2} /^Buffers:/{mb=$2} /^Cached:/{mc=$2} /^SwapTotal:/{st=$2} /^SwapFree:/{sf=$2} END{mu=mt-mf-mb-mc; if(mu<0) mu=0; printf "\n===RSHELL_STATS_MEM===\n%d %d %d %d\n\n===RSHELL_STATS_SWAP===\n%d %d %d\n", mt/1024, mu/1024, mf/1024, ma/1024, st/1024, (st-sf)/1024, sf/1024}' /proc/meminfo
 else
@@ -342,6 +345,7 @@ printf '\n===RSHELL_STATS_END===\n'
             }
             _ => {
                 r#"(
+export LC_ALL=C
 printf '\n===RSHELL_STATS_CPU===\n'
 _cpu=$(top -bn1 2>/dev/null | awk '/Cpu\(s\)/{if(match($0, /[0-9.]+%? *id/)) {s=substr($0, RSTART, RLENGTH); gsub(/[^0-9.]/,"",s); print 100 - s; exit}}')
 if [ -n "$_cpu" ]; then
@@ -352,9 +356,9 @@ fi
 _free=$(free -m 2>/dev/null)
 if [ -n "$_free" ]; then
   printf '\n===RSHELL_STATS_MEM===\n'
-  printf '%s\n' "$_free" | awk 'NR==2{printf "%s %s %s %s\n", $2,$3,$4,$7}'
+  printf '%s\n' "$_free" | awk '$1=="Mem:"{printf "%s %s %s %s\n", $2,$3,$4,$7}'
   printf '\n===RSHELL_STATS_SWAP===\n'
-  printf '%s\n' "$_free" | awk 'NR==3{printf "%s %s %s\n", $2,$3,$4}'
+  printf '%s\n' "$_free" | awk '$1=="Swap:"{printf "%s %s %s\n", $2,$3,$4}'
 elif [ -r /proc/meminfo ]; then
   awk '/^MemTotal:/{mt=$2} /^MemFree:/{mf=$2} /^MemAvailable:/{ma=$2} /^Buffers:/{mb=$2} /^Cached:/{mc=$2} /^SwapTotal:/{st=$2} /^SwapFree:/{sf=$2} END{mu=mt-mf-mb-mc; if(mu<0) mu=0; printf "\n===RSHELL_STATS_MEM===\n%d %d %d %d\n\n===RSHELL_STATS_SWAP===\n%d %d %d\n", mt/1024, mu/1024, mf/1024, ma/1024, st/1024, (st-sf)/1024, sf/1024}' /proc/meminfo
 else
@@ -995,6 +999,37 @@ mod tests {
         assert!(cmd.contains("/^Pages free/"));
         // macOS `uptime` runs once and feeds both uptime and load average.
         assert_eq!(cmd.matches("$(uptime").count(), 1);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn system_stats_command_parses_multi_swap_and_old_free_without_double_counting() {
+        let info = OsInfo {
+            family: OsFamily::Bsd,
+            ..Default::default()
+        };
+        let run = |free_fn: &str| {
+            let script = format!(
+                r#"{free_fn}
+top() {{ :; }}
+sysctl() {{ :; }}
+df() {{ :; }}
+uptime() {{ :; }}
+swapinfo() {{ printf '%s\n' 'Device 1M-blocks Used Avail Capacity' '/dev/a 10 1 9 10%' '/dev/b 20 2 18 10%' 'Total 30 3 27 10%'; }}
+{}"#,
+                info.system_stats_cmd()
+            );
+            let out = std::process::Command::new("sh")
+                .args(["-c", &script])
+                .output()
+                .unwrap();
+            assert!(out.status.success());
+            String::from_utf8(out.stdout).unwrap()
+        };
+        let old_free = run("free() { printf '%s\\n' 'total used free' 'Mem: 90 10 80' '-/+ buffers/cache: 4 86' 'Swap: 30 3 27'; }");
+        for output in [old_free, run("free() { return 1; }")] {
+            assert!(output.contains("===RSHELL_STATS_SWAP===\n30 3 27\n"));
+        }
     }
 
     #[test]

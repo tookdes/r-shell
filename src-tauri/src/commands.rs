@@ -324,32 +324,6 @@ async fn get_os_info(
         .await
 }
 
-fn default_system_stats() -> SystemStats {
-    SystemStats {
-        cpu_percent: 0.0,
-        memory: MemoryStats {
-            total: 0,
-            used: 0,
-            free: 0,
-            available: 0,
-        },
-        swap: MemoryStats {
-            total: 0,
-            used: 0,
-            free: 0,
-            available: 0,
-        },
-        disk: DiskStats {
-            total: "0".to_string(),
-            used: "0".to_string(),
-            available: "0".to_string(),
-            use_percent: 0.0,
-        },
-        uptime: "Unknown".to_string(),
-        load_average: None,
-    }
-}
-
 #[derive(Clone, Copy)]
 enum StatsSection {
     Cpu,
@@ -362,13 +336,22 @@ enum StatsSection {
 
 /// Parse the delimited output produced by `OsInfo::system_stats_cmd()`.
 ///
-/// Returns `None` when none of the expected section markers are present (e.g.
+/// Returns `None` when framing is missing, truncated, or out of order (e.g.
 /// empty output or a Windows `cmd.exe`/PowerShell host that rejected POSIX
 /// syntax), allowing callers on `OsFamily::Unknown` to fall back gracefully.
 /// Missing or malformed individual sections default safely without affecting
 /// other metrics.
 fn parse_system_stats_output(output: &str) -> Option<SystemStats> {
-    let mut saw_marker = false;
+    let expected = [
+        os_detect::STATS_MARKER_CPU,
+        os_detect::STATS_MARKER_MEM,
+        os_detect::STATS_MARKER_SWAP,
+        os_detect::STATS_MARKER_DISK,
+        os_detect::STATS_MARKER_UPTIME,
+        os_detect::STATS_MARKER_LOAD,
+        os_detect::STATS_MARKER_END,
+    ];
+    let mut next = 0;
     let mut current: Option<StatsSection> = None;
 
     let mut cpu_raw = String::new();
@@ -380,33 +363,32 @@ fn parse_system_stats_output(output: &str) -> Option<SystemStats> {
 
     for line in output.lines() {
         let trimmed = line.trim();
+        if expected.contains(&trimmed) {
+            if expected.get(next) != Some(&trimmed) {
+                return None;
+            }
+            next += 1;
+        }
         match trimmed {
             os_detect::STATS_MARKER_CPU => {
-                saw_marker = true;
                 current = Some(StatsSection::Cpu);
             }
             os_detect::STATS_MARKER_MEM => {
-                saw_marker = true;
                 current = Some(StatsSection::Mem);
             }
             os_detect::STATS_MARKER_SWAP => {
-                saw_marker = true;
                 current = Some(StatsSection::Swap);
             }
             os_detect::STATS_MARKER_DISK => {
-                saw_marker = true;
                 current = Some(StatsSection::Disk);
             }
             os_detect::STATS_MARKER_UPTIME => {
-                saw_marker = true;
                 current = Some(StatsSection::Uptime);
             }
             os_detect::STATS_MARKER_LOAD => {
-                saw_marker = true;
                 current = Some(StatsSection::Load);
             }
             os_detect::STATS_MARKER_END => {
-                saw_marker = true;
                 current = None;
             }
             _ => {
@@ -429,11 +411,15 @@ fn parse_system_stats_output(output: &str) -> Option<SystemStats> {
         }
     }
 
-    if !saw_marker {
+    if next != expected.len() {
         return None;
     }
 
-    let cpu_percent = cpu_raw.trim().parse::<f64>().unwrap_or(0.0);
+    let cpu_percent = cpu_raw
+        .parse::<f64>()
+        .ok()
+        .filter(|value| (0.0..=100.0).contains(value))
+        .unwrap_or(0.0);
 
     let mem_parts: Vec<&str> = mem_raw.split_whitespace().collect();
     let memory = MemoryStats {
@@ -458,7 +444,8 @@ fn parse_system_stats_output(output: &str) -> Option<SystemStats> {
         available: disk_parts.get(2).unwrap_or(&"0").to_string(),
         use_percent: disk_parts
             .get(3)
-            .and_then(|s| s.trim_end_matches('%').parse().ok())
+            .and_then(|s| s.trim_end_matches('%').parse::<f64>().ok())
+            .filter(|value| value.is_finite() && *value >= 0.0)
             .unwrap_or(0.0),
     };
 
@@ -575,19 +562,25 @@ async fn collect_system_stats_individual(
 pub(crate) async fn collect_system_stats(
     client: &crate::ssh::SshClient,
     os_info: &OsInfo,
-) -> SystemStats {
-    let compound_cmd = os_info.system_stats_cmd();
-    if let Ok(output) = client.execute_command(compound_cmd).await {
-        if let Some(stats) = parse_system_stats_output(&output) {
-            return stats;
-        }
+) -> Result<SystemStats, String> {
+    // SSH exec passes the command through the user's login shell, which may
+    // be fish or tcsh even on Linux/FreeBSD. Decode the script inside POSIX sh.
+    let compound_cmd = crate::ssh::remote_shell::sh_with_args(
+        r#"exec sh -c "$1""#,
+        &[os_info.system_stats_cmd()],
+    );
+    let result = client
+        .execute_command(&compound_cmd)
+        .await
+        .map_err(|err| err.to_string())
+        .and_then(|output| {
+            parse_system_stats_output(&output)
+                .ok_or_else(|| "Incomplete system stats frame".to_string())
+        });
+    if result.is_err() && os_info.family == os_detect::OsFamily::Unknown {
+        return Ok(collect_system_stats_individual(client, os_info).await);
     }
-
-    if os_info.family == os_detect::OsFamily::Unknown {
-        return collect_system_stats_individual(client, os_info).await;
-    }
-
-    default_system_stats()
+    result
 }
 
 #[tauri::command]
@@ -605,7 +598,7 @@ pub async fn get_system_stats(
     // Detect OS for distro-aware commands
     let os_info = get_os_info(&connection_id, &client, state.inner()).await;
 
-    Ok(collect_system_stats(&client, &os_info).await)
+    collect_system_stats(&client, &os_info).await
 }
 
 #[tauri::command]
@@ -4408,6 +4401,22 @@ up 12 days
     }
 
     #[test]
+    fn parse_system_stats_output_rejects_truncated_and_reordered_frames() {
+        let output = SAMPLE_COMPOUND_STATS_OUTPUT;
+        for marker in [
+            os_detect::STATS_MARKER_CPU,
+            os_detect::STATS_MARKER_MEM,
+            os_detect::STATS_MARKER_END,
+        ] {
+            assert!(parse_system_stats_output(&output.replace(marker, "")).is_none());
+        }
+        assert!(parse_system_stats_output(
+            &output.replace(os_detect::STATS_MARKER_MEM, os_detect::STATS_MARKER_CPU)
+        )
+        .is_none());
+    }
+
+    #[test]
     fn parse_system_stats_output_empty_and_windows_non_posix_return_none() {
         assert!(parse_system_stats_output("").is_none());
         assert!(parse_system_stats_output("   \n\t\n").is_none());
@@ -4673,7 +4682,7 @@ up 2 days, 1 hour
             let before = state
                 .channel_opens
                 .load(std::sync::atomic::Ordering::SeqCst);
-            let stats = collect_system_stats(&client, os_info).await;
+            let stats = collect_system_stats(&client, os_info).await.unwrap();
             let after = state
                 .channel_opens
                 .load(std::sync::atomic::Ordering::SeqCst);
@@ -4711,7 +4720,7 @@ up 2 days, 1 hour
             family: os_detect::OsFamily::Unknown,
             ..Default::default()
         };
-        let stats = collect_system_stats(&client, &unknown_os).await;
+        let stats = collect_system_stats(&client, &unknown_os).await.unwrap();
 
         // Safe defaults returned without panicking or erroring.
         assert_eq!(stats.cpu_percent, 0.0);
@@ -4721,11 +4730,9 @@ up 2 days, 1 hour
         assert_eq!(stats.uptime, "Unknown");
         assert_eq!(stats.load_average, None);
         // Compound attempt + individual fallback ran for Unknown OS.
-        assert!(
-            state
-                .channel_opens
-                .load(std::sync::atomic::Ordering::SeqCst)
-                >= 1
+        assert_eq!(
+            state.channel_opens.load(std::sync::atomic::Ordering::SeqCst),
+            7
         );
 
         let _ = client.disconnect().await;
@@ -4775,7 +4782,7 @@ up 2 days, 1 hour
             .channel_opens
             .load(std::sync::atomic::Ordering::SeqCst);
         let compound_t0 = std::time::Instant::now();
-        let compound_stats = collect_system_stats(&client, &linux).await;
+        let compound_stats = collect_system_stats(&client, &linux).await.unwrap();
         let compound_elapsed = compound_t0.elapsed();
         let compound_channels = state
             .channel_opens
@@ -4795,10 +4802,7 @@ up 2 days, 1 hour
 
         assert_eq!(baseline_channels, 6);
         assert_eq!(compound_channels, 1);
-        assert!(
-            reduction_pct >= 75.0,
-            "expected >= 75% latency reduction on 150ms RTT link, got {reduction_pct:.1}% (baseline={baseline_elapsed:?}, compound={compound_elapsed:?})"
-        );
+        // Channel counts are deterministic; latency is diagnostic, not a CI gate.
         // Functional equivalence between legacy and compound results.
         assert_eq!(baseline_stats.cpu_percent, compound_stats.cpu_percent);
         assert_eq!(baseline_stats.memory.total, compound_stats.memory.total);

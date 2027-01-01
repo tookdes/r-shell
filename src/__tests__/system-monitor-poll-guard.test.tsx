@@ -160,6 +160,27 @@ describe('SystemMonitor get_system_stats overlap guard', () => {
     });
   });
 
+  it('holds the same host guard across hide/show but starts a different host immediately', async () => {
+    const oldPoll = createDeferred<typeof SAMPLE_STATS>();
+    const newPoll = createDeferred<typeof SAMPLE_STATS>();
+    setupInvokeQueue([() => oldPoll.promise, () => newPoll.promise]);
+    const view = render(<SystemMonitor connectionId="old" active />);
+    view.rerender(<SystemMonitor connectionId="old" active={false} />);
+    view.rerender(<SystemMonitor connectionId="old" active />);
+    expect(statsCallCount()).toBe(1);
+
+    view.rerender(<SystemMonitor connectionId="new" active />);
+    expect(statsCallCount()).toBe(2);
+    await act(async () => {
+      newPoll.resolve({ ...SAMPLE_STATS, cpu_percent: 79.1 });
+    });
+    await act(async () => {
+      oldPoll.resolve({ ...SAMPLE_STATS, cpu_percent: 83.2 });
+    });
+    expect(view.queryAllByText('83.2%')).toHaveLength(0);
+    expect(view.queryAllByText('79.1%').length).toBeGreaterThan(0);
+  });
+
   it('resumes polling cleanly after an in-flight get_system_stats poll rejects', async () => {
     const firstPoll = createDeferred<typeof SAMPLE_STATS>();
     const secondPoll = createDeferred<typeof SAMPLE_STATS>();

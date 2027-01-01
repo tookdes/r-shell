@@ -278,6 +278,10 @@ export function SystemMonitor({ connectionId, active = true }: SystemMonitorProp
     setProcessToKill(null);
   };
 
+  // The effect may restart for the same host when visibility or sort changes.
+  // Keep that host's in-flight request locked until it actually settles.
+  const pendingStatsConnections = useRef(new Set<string>());
+
   // Poll system stats every 5 s and processes every 10 s.
   // The initial fetch uses withRetry (up to 2 extra attempts, 1 s / 2 s backoff)
   // to survive transient SSH unavailability right after session restore.
@@ -293,15 +297,15 @@ export function SystemMonitor({ connectionId, active = true }: SystemMonitorProp
     if (!active) return;
 
     let cancelled = false;
-    let statsInFlight = false;
+    const pending = pendingStatsConnections.current;
 
     const pollSystemStats = async (): Promise<void> => {
-      if (cancelled || statsInFlight) return;
-      statsInFlight = true;
+      if (cancelled || pending.has(connectionId)) return;
+      pending.add(connectionId);
       try {
         await fetchSystemStats(() => cancelled);
       } finally {
-        statsInFlight = false;
+        pending.delete(connectionId);
       }
     };
 
