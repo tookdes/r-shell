@@ -15,6 +15,7 @@ interface UseClickWithoutDragOptions {
 
 interface PressState {
   source: "pointer" | "mouse";
+  pointerId?: number;
   startX: number;
   startY: number;
   dragged: boolean;
@@ -70,7 +71,7 @@ export function useClickWithoutDrag({
   }, [clearSkipTimer]);
 
   const beginPress = React.useCallback(
-    (source: "pointer" | "mouse", clientX: number, clientY: number) => {
+    (source: "pointer" | "mouse", clientX: number, clientY: number, pointerId?: number) => {
       if (disabled) return;
       // When a real browser fires pointerdown followed by mousedown for the same
       // interaction, ignore the secondary mousedown while pointer tracking is active.
@@ -82,6 +83,7 @@ export function useClickWithoutDrag({
 
       const state: PressState = {
         source,
+        pointerId,
         startX: clientX,
         startY: clientY,
         dragged: false,
@@ -93,8 +95,9 @@ export function useClickWithoutDrag({
       const upEvent = source === "pointer" ? "pointerup" : "mouseup";
       const cancelEvent = source === "pointer" ? "pointercancel" : null;
 
+      const matches = (ev: MouseEvent) => pointerId === undefined || (ev as PointerEvent).pointerId === pointerId;
       const handleMove = (ev: MouseEvent) => {
-        if (!pressRef.current) return;
+        if (!pressRef.current || !matches(ev)) return;
         const dist = Math.hypot(
           ev.clientX - pressRef.current.startX,
           ev.clientY - pressRef.current.startY,
@@ -129,8 +132,8 @@ export function useClickWithoutDrag({
         }
       };
 
-      const handleUp = (ev: MouseEvent) => finish(ev, false);
-      const handleCancel = () => finish(null, true);
+      const handleUp = (ev: MouseEvent) => { if (matches(ev)) finish(ev, false); };
+      const handleCancel = (ev: MouseEvent) => { if (matches(ev)) finish(null, true); };
 
       window.addEventListener(moveEvent, handleMove, true);
       window.addEventListener(upEvent, handleUp, true);
@@ -150,9 +153,9 @@ export function useClickWithoutDrag({
   );
 
   const handlePointerDown = React.useCallback(
-    (e: { button: number; clientX: number; clientY: number }) => {
-      if (e.button !== 0) return;
-      beginPress("pointer", e.clientX, e.clientY);
+    (e: { button: number; clientX: number; clientY: number; pointerId?: number; isPrimary?: boolean; pointerType?: string }) => {
+      if (e.button !== 0 || (e.pointerType === "touch" && e.isPrimary === false)) return;
+      beginPress("pointer", e.clientX, e.clientY, e.pointerId);
     },
     [beginPress],
   );
@@ -165,8 +168,10 @@ export function useClickWithoutDrag({
     [beginPress],
   );
 
-  const handleClick = React.useCallback(() => {
-    if (disabled) return;
+  const handleClick = React.useCallback((detail: number) => {
+    // The corresponding primary pointer/mouse release already handled real
+    // clicks. Late compatibility clicks must not reopen after a drag or cancel.
+    if (disabled || detail > 0) return;
     if (skipNextClickRef.current) {
       skipNextClickRef.current = false;
       return;

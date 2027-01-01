@@ -59,6 +59,9 @@ export function SortableColumnHeader({
   const [resizePopoverOpen, setResizePopoverOpen] = React.useState(false);
   const separatorRef = React.useRef<HTMLDivElement | null>(null);
 
+  const interactedOutside = React.useRef(false);
+  const openPopover = () => { interactedOutside.current = false; setResizePopoverOpen(true); };
+
   const canOpenResizePopover = Boolean(resizable && onResizeStep);
 
   const {
@@ -66,7 +69,7 @@ export function SortableColumnHeader({
     handleMouseDown,
     handleClick,
   } = useClickWithoutDrag({
-    onSingleClick: () => setResizePopoverOpen(true),
+    onSingleClick: openPopover,
     disabled: !canOpenResizePopover,
     isOpen: resizePopoverOpen,
   });
@@ -82,7 +85,11 @@ export function SortableColumnHeader({
   const handleResizeKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     if (!onResizeStep) return;
     const step = e.shiftKey ? resizeStep * 2 : resizeStep;
-    if (e.key === 'ArrowLeft') {
+    if (e.key === ' ' && !e.repeat) {
+      e.preventDefault();
+      e.stopPropagation();
+      openPopover();
+    } else if (e.key === 'ArrowLeft') {
       e.preventDefault();
       e.stopPropagation();
       onResizeStep(-step);
@@ -133,6 +140,7 @@ export function SortableColumnHeader({
           <div
             ref={separatorRef}
             role="separator"
+            aria-keyshortcuts={canOpenResizePopover ? 'Space' : undefined}
             aria-orientation="vertical"
             aria-label={resizeLabel}
             aria-valuenow={resizeValueNow}
@@ -142,6 +150,7 @@ export function SortableColumnHeader({
             tabIndex={0}
             className={cn(
               'cursor-col-resize focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:bg-primary/40',
+              '[@media(pointer:coarse)]:after:absolute [@media(pointer:coarse)]:after:inset-y-0 [@media(pointer:coarse)]:after:-inset-x-[9px]',
               resizeHandleClassName,
             )}
             onPointerDown={(e) => {
@@ -153,7 +162,7 @@ export function SortableColumnHeader({
             }}
             onClick={(e) => {
               e.stopPropagation();
-              handleClick();
+              handleClick(e.detail);
             }}
             onKeyDown={handleResizeKeyDown}
           >
@@ -167,9 +176,10 @@ export function SortableColumnHeader({
               aria-label={popoverTitle}
               className="w-auto min-w-[200px] p-2.5"
               onClick={(e) => e.stopPropagation()}
+              onInteractOutside={() => { interactedOutside.current = true; }}
               onCloseAutoFocus={(event) => {
                 event.preventDefault();
-                separatorRef.current?.focus();
+                if (!interactedOutside.current) separatorRef.current?.focus();
               }}
             >
               <div className="flex flex-col gap-2">

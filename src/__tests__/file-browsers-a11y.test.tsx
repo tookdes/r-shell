@@ -112,6 +112,9 @@ describe('SortableColumnHeader', () => {
     expect(onResizeStep).toHaveBeenCalledWith(10);
     fireEvent.keyDown(separator, { key: 'ArrowLeft' });
     expect(onResizeStep).toHaveBeenCalledWith(-10);
+    fireEvent.keyDown(separator, { key: ' ' });
+    expect(screen.getByRole('dialog', {name:'Resize Name column'})).toBeTruthy();
+    expect(onSort).toHaveBeenCalledTimes(1);
   });
 
   it('opens click-triggered resize popover, steps width, resets, suppresses drag, and restores focus on Escape', async () => {

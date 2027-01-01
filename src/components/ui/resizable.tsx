@@ -23,7 +23,7 @@ import {
   RESIZE_POPOVER_BUTTON_CLASS,
   useClickWithoutDrag,
 } from "./resize-popover";
-import { cn } from "./utils";
+import { cn, FOCUS_VISIBLE_RING_CLASS } from "./utils";
 
 // Library injects `*{cursor: ew-resize !important}` (and e/w/move variants) while the
 // pointer is within hit-area margins. That makes the cursor flip twice when crossing a
@@ -54,10 +54,29 @@ function ResizablePanelGroup({
   onLayout,
   direction,
   keyboardResizeBy,
+  id,
   ...props
 }: React.ComponentProps<typeof ResizablePrimitivePanelGroup>) {
   const groupRef = React.useRef<ImperativePanelGroupHandle | null>(null);
-  const initialLayoutRef = React.useRef<number[] | null>(null);
+  const generatedId = React.useId();
+  const groupId = id ?? generatedId;
+  const initialLayoutRef = React.useRef<{ key: string; sizes: number[] } | null>(null);
+  const groupElement = React.useRef<HTMLElement | null>(null);
+
+  const rememberLayout = React.useCallback((sizes: number[]) => {
+    if (!sizes.length) return;
+    // Panel identities can change while panel count stays constant (e.g. swap
+    // the left sidebar for the right). Never reset the new pair to the old one's ratio.
+    if (!groupElement.current?.isConnected || groupElement.current.id !== groupId) {
+      groupElement.current = document.getElementById(groupId);
+    }
+    if (!groupElement.current) return;
+    const ids = Array.from(groupElement.current.children)
+      .filter(node => node.hasAttribute("data-panel")).map(node => node.getAttribute("data-panel-id"));
+    if (ids.length !== sizes.length) return;
+    const key = JSON.stringify(ids);
+    if (initialLayoutRef.current?.key !== key) initialLayoutRef.current = {key, sizes: [...sizes]};
+  }, [groupId]);
 
   const composedRef = React.useCallback(
     (instance: ImperativePanelGroupHandle | null) => {
@@ -72,33 +91,14 @@ function ResizablePanelGroup({
   );
 
   React.useEffect(() => {
-    const current =
-      typeof groupRef.current?.getLayout === "function"
-        ? groupRef.current.getLayout()
-        : undefined;
-    if (
-      current &&
-      current.length > 0 &&
-      (initialLayoutRef.current === null ||
-        initialLayoutRef.current.length !== current.length)
-    ) {
-      initialLayoutRef.current = [...current];
-    }
+    const sizes = groupRef.current?.getLayout?.();
+    if (sizes) rememberLayout(sizes);
   });
 
-  const handleLayout = React.useCallback(
-    (sizes: number[]) => {
-      if (
-        sizes.length > 0 &&
-        (initialLayoutRef.current === null ||
-          initialLayoutRef.current.length !== sizes.length)
-      ) {
-        initialLayoutRef.current = [...sizes];
-      }
-      onLayout?.(sizes);
-    },
-    [onLayout],
-  );
+  const handleLayout = React.useCallback((sizes: number[]) => {
+    rememberLayout(sizes);
+    onLayout?.(sizes);
+  }, [onLayout, rememberLayout]);
 
   const contextValue = React.useMemo<ResizablePanelGroupContextValue>(
     () => ({
@@ -113,7 +113,7 @@ function ResizablePanelGroup({
         }
       },
       getInitialLayout: () =>
-        initialLayoutRef.current ? [...initialLayoutRef.current] : null,
+        initialLayoutRef.current ? [...initialLayoutRef.current.sizes] : null,
       step:
         typeof keyboardResizeBy === "number" && keyboardResizeBy > 0
           ? keyboardResizeBy
@@ -125,6 +125,7 @@ function ResizablePanelGroup({
   return (
     <ResizablePanelGroupContext.Provider value={contextValue}>
       <ResizablePrimitivePanelGroup
+        id={groupId}
         ref={composedRef}
         data-slot="resizable-panel-group"
         direction={direction}
@@ -143,7 +144,9 @@ function ResizablePanelGroup({
 function ResizablePanel({
   ...props
 }: React.ComponentProps<typeof ResizablePrimitivePanel>) {
-  return <ResizablePrimitivePanel data-slot="resizable-panel" {...props} />;
+  return <ResizablePrimitivePanel data-slot="resizable-panel"
+    data-resize-min={props.minSize ?? 0} data-resize-max={props.maxSize ?? 100}
+    {...props} />;
 }
 
 function ResizableHandle({
@@ -154,6 +157,8 @@ function ResizableHandle({
   onMouseDown,
   onPointerDownCapture,
   onClickCapture,
+  onKeyDown,
+  "aria-label": ariaLabel,
   onReset,
   resizeStep,
   ...props
@@ -170,6 +175,8 @@ function ResizableHandle({
   >(null);
   const handleElementRef = React.useRef<HTMLElement | null>(null);
 
+  const interactedOutside = React.useRef(false);
+
   const direction = groupContext?.direction ?? "horizontal";
   const step = resizeStep ?? groupContext?.step ?? DEFAULT_PANEL_RESIZE_STEP;
 
@@ -179,22 +186,25 @@ function ResizableHandle({
     if (layout.length < 2) return null;
 
     const el = handleElementRef.current;
-    let handleIndex = 0;
-    if (el) {
-      const groupId = el.getAttribute("data-panel-group-id");
-      if (groupId) {
-        const handles = Array.from(
-          document.querySelectorAll<HTMLElement>("[data-resize-handle]"),
-        ).filter((node) => node.getAttribute("data-panel-group-id") === groupId);
-        const foundIndex = handles.indexOf(el);
-        if (foundIndex >= 0) {
-          handleIndex = foundIndex;
-        }
-      }
-    }
-
-    if (handleIndex + 1 >= layout.length) return null;
+    if (!el) return null;
+    const group = el.closest("[data-panel-group]");
+    if (!group) return null;
+    // Scope to this group, not a nested split terminal or another mounted view.
+    const children = Array.from(group.children);
+    const handles = children.filter(node => node.hasAttribute("data-resize-handle"));
+    const panels = children.filter(node => node.hasAttribute("data-panel"));
+    const handleIndex = handles.indexOf(el);
+    if (handleIndex < 0 || panels.length !== layout.length || handleIndex + 1 >= layout.length) return null;
+    const leading = panels[handleIndex];
+    const trailing = panels[handleIndex + 1];
+    const pairTotal = layout[handleIndex] + layout[handleIndex + 1];
+    const min = Math.max(Number(leading.getAttribute("data-resize-min") ?? 0),
+      pairTotal - Number(trailing.getAttribute("data-resize-max") ?? 100));
+    const max = Math.min(Number(leading.getAttribute("data-resize-max") ?? 100),
+      pairTotal - Number(trailing.getAttribute("data-resize-min") ?? 0));
+    if (min > max) return null;
     return {
+      min, max,
       layout,
       leadingIndex: handleIndex,
       trailingIndex: handleIndex + 1,
@@ -225,8 +235,11 @@ function ResizableHandle({
       if (!pair) return;
 
       const nextLayout = [...pair.layout];
-      nextLayout[pair.leadingIndex] = nextLeading;
-      nextLayout[pair.trailingIndex] = nextTrailing;
+      // setLayout would otherwise spill a constrained pair's excess into
+      // unrelated panels, including the auto-saved left sidebar.
+      const clamped = Math.min(pair.max, Math.max(pair.min, nextLeading));
+      nextLayout[pair.leadingIndex] = clamped;
+      nextLayout[pair.trailingIndex] = nextLeading + nextTrailing - clamped;
       groupContext.setLayout(nextLayout);
       syncCurrentSplit();
     },
@@ -288,6 +301,7 @@ function ResizableHandle({
 
   const openPopover = React.useCallback(() => {
     if (disabled || !groupContext) return;
+    interactedOutside.current = false;
     syncCurrentSplit();
     setOpen(true);
   }, [disabled, groupContext, syncCurrentSplit]);
@@ -319,13 +333,20 @@ function ResizableHandle({
       <ResizablePrimitivePanelResizeHandle
         data-slot="resizable-handle"
         disabled={disabled}
+        aria-label={ariaLabel ?? t("resizePopover.panelTitle")}
+        aria-keyshortcuts="Space"
         // Keep mouse activation inside the visible gutter so adjacent scrollbars,
         // terminal selections and edge buttons retain their own pointer events.
         // Touch gets a 30px hit target without widening the 6px visual separator.
         hitAreaMargins={{ fine: 0, coarse: 12 }}
         className={cn(
           // Physical hit box = cursor zone (one change only). Paint a 1px rule in the center.
-          "relative z-10 flex shrink-0 items-center justify-center outline-hidden",
+          "relative z-10 flex shrink-0 items-center justify-center rounded-xs",
+          FOCUS_VISIBLE_RING_CLASS,
+          // Let a coarse tap reach the same physical target as a coarse drag.
+          // No generated hit-area exists for a fine pointer.
+          "[@media(pointer:coarse)]:after:absolute [@media(pointer:coarse)]:after:inset-y-0 [@media(pointer:coarse)]:after:-inset-x-[12px]",
+          "[@media(pointer:coarse)]:data-[panel-group-direction=vertical]:after:inset-x-0 [@media(pointer:coarse)]:data-[panel-group-direction=vertical]:after:-inset-y-[12px]",
           "bg-transparent",
           // Horizontal panel groups → vertical separator
           "w-1.5 cursor-col-resize",
@@ -344,6 +365,17 @@ function ResizableHandle({
           "[&[data-panel-group-direction=vertical]>div]:rotate-90",
           className,
         )}
+        onKeyDown={(event) => {
+          onKeyDown?.(event);
+          if (!event.defaultPrevented && event.key === " " && !event.repeat && !disabled) {
+            event.preventDefault();
+            event.stopPropagation();
+            const element: unknown = event.currentTarget;
+            if (!(element instanceof HTMLElement)) return;
+            handleElementRef.current = element;
+            openPopover();
+          }
+        }}
         onPointerDownCapture={(e) => {
           handleElementRef.current = e.currentTarget as unknown as HTMLElement;
           handlePointerDown(e);
@@ -356,7 +388,7 @@ function ResizableHandle({
         }}
         onClickCapture={(e) => {
           handleElementRef.current = e.currentTarget as unknown as HTMLElement;
-          handleClick();
+          handleClick(e.detail);
           onClickCapture?.(e);
         }}
         onDoubleClick={(e) => {
@@ -380,9 +412,10 @@ function ResizableHandle({
           aria-label={t("resizePopover.panelTitle")}
           className="w-auto min-w-[216px] p-2.5"
           onClick={(e) => e.stopPropagation()}
+          onInteractOutside={() => { interactedOutside.current = true; }}
           onCloseAutoFocus={(event) => {
             event.preventDefault();
-            handleElementRef.current?.focus();
+            if (!interactedOutside.current) handleElementRef.current?.focus();
           }}
         >
           <div className="flex flex-col gap-2">

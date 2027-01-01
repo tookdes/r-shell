@@ -151,6 +151,57 @@ describe('ResizableHandle click-triggered resize popover', () => {
     expect(onLayout).toHaveBeenLastCalledWith([20, 55, 25]);
   });
 
+  it('clamps both adjacent bounds without reallocating a saved sidebar', async () => {
+    const onLayout = vi.fn();
+    render(<ResizablePanelGroup direction="horizontal" onLayout={onLayout}>
+      <ResizablePanel id="left" order={1} minSize={12} maxSize={30} defaultSize={20}/>
+      <ResizableHandle/>
+      <ResizablePanel id="center" order={2} minSize={30} defaultSize={60}/>
+      <ResizableHandle/>
+      <ResizablePanel id="right" order={3} minSize={15} maxSize={30} defaultSize={20}/>
+    </ResizablePanelGroup>);
+    fireEvent.click(screen.getAllByRole('separator')[1]);
+    fireEvent.click(await screen.findByRole('button', {name:'Set split to 25% / 75%'}));
+    expect(onLayout).toHaveBeenLastCalledWith([20,50,30]);
+    fireEvent.click(screen.getByRole('button', {name:'Shrink left panel'}));
+    expect(onLayout).toHaveBeenLastCalledWith([20,50,30]);
+  });
+
+  it('Space opens without changing splitter arrow/Enter shortcuts; outside focus is not stolen', async () => {
+    render(<><ResizablePanelGroup direction="horizontal">
+      <ResizablePanel defaultSize={50}/><ResizableHandle/><ResizablePanel defaultSize={50}/>
+    </ResizablePanelGroup><button>Outside</button></>);
+    const handle = screen.getByRole('separator');
+    handle.focus();
+    fireEvent.keyDown(handle, {key:' '});
+    await screen.findByRole('dialog');
+    const outside = screen.getByRole('button',{name:'Outside'});
+    outside.focus();
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(document.activeElement).toBe(outside);
+  });
+
+  it('ignores another touch contact and late compatibility clicks after a cancelled press', async () => {
+    render(<ResizablePanelGroup direction="horizontal">
+      <ResizablePanel defaultSize={50}/><ResizableHandle/><ResizablePanel defaultSize={50}/>
+    </ResizablePanelGroup>);
+    const handle = screen.getByRole('separator');
+    const send = (type: string, target: EventTarget, id: number, primary: boolean) =>
+      fireEvent(target as HTMLElement, new PointerEvent(type, { bubbles:true, button:0,
+        pointerType:'touch', pointerId:id, isPrimary:primary, clientX:20, clientY:20 }));
+    send('pointerdown', handle, 1, true);
+    send('pointerdown', handle, 2, false);
+    send('pointerup', handle, 2, false);
+    expect(screen.queryByRole('dialog')).toBeNull();
+    send('pointercancel', handle, 1, true);
+    await new Promise(resolve => setTimeout(resolve, 10));
+    fireEvent.click(handle, {detail:1});
+    expect(screen.queryByRole('dialog')).toBeNull();
+    send('pointerdown', handle, 3, true);
+    send('pointerup', handle, 3, true);
+    expect(await screen.findByRole('dialog')).toBeTruthy();
+  });
+
   it('does not open the popover when the user drags past the 4px threshold', () => {
     render(
       <div style={{ width: 800, height: 400 }}>
