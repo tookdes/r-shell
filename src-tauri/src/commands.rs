@@ -565,10 +565,8 @@ pub(crate) async fn collect_system_stats(
 ) -> Result<SystemStats, String> {
     // SSH exec passes the command through the user's login shell, which may
     // be fish or tcsh even on Linux/FreeBSD. Decode the script inside POSIX sh.
-    let compound_cmd = crate::ssh::remote_shell::sh_with_args(
-        r#"exec sh -c "$1""#,
-        &[os_info.system_stats_cmd()],
-    );
+    let compound_cmd =
+        crate::ssh::remote_shell::sh_with_args(r#"exec sh -c "$1""#, &[os_info.system_stats_cmd()]);
     let result = client
         .execute_command(&compound_cmd)
         .await
@@ -4731,7 +4729,9 @@ up 2 days, 1 hour
         assert_eq!(stats.load_average, None);
         // Compound attempt + individual fallback ran for Unknown OS.
         assert_eq!(
-            state.channel_opens.load(std::sync::atomic::Ordering::SeqCst),
+            state
+                .channel_opens
+                .load(std::sync::atomic::Ordering::SeqCst),
             7
         );
 
