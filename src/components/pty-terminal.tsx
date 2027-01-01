@@ -408,6 +408,11 @@ export function PtyTerminal({
         return true;
       }
 
+      // Prevent the ContextMenu key from sending unintended sequences to the remote PTY.
+      if (event.key === 'ContextMenu') {
+        return false;
+      }
+
       const isMac = navigator.platform.toUpperCase().indexOf('MAC') >= 0;
       const modKey = isMac ? event.metaKey : event.ctrlKey;
       const key = event.key.toLowerCase();
@@ -1629,7 +1634,7 @@ export function PtyTerminal({
       onClick={(e) => {
         // Don't refocus terminal if clicking on search bar or other interactive elements
         const target = e.target as HTMLElement;
-        if (target.closest('[data-search-bar]')) {
+        if (target.closest('[data-search-bar]') || target.closest('[data-terminal-actions]')) {
           return;
         }
         xtermRef.current?.focus();

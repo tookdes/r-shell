@@ -547,7 +547,8 @@
     "searchFiles": "搜索文件...",
     "a11y": {
       "directoryPath": "目录路径",
-      "renameFile": "重命名 {{name}}"
+      "renameFile": "重命名 {{name}}",
+      "actionsForItem": "{{name}} 的操作"
     },
     "items": "{{count}} 项",
     "local": "本地",
@@ -650,7 +651,8 @@
       "delete": "删除",
       "syncDirectories": "同步目录（Ctrl+Shift+S）",
       "editPath": "编辑路径",
-      "pathInput": "当前路径"
+      "pathInput": "当前路径",
+      "directoryActions": "目录操作"
     },
     "selected": "已选择 {{count}} 项",
     "loading": "加载中…",
@@ -719,7 +721,9 @@
     "closeAllTabs": "关闭全部标签页",
     "moveTabLeft": "左移标签页",
     "moveTabRight": "右移标签页",
-    "closeTabNamed": "关闭 {{name}}"
+    "closeTabNamed": "关闭 {{name}}",
+    "actionsForTab": "{{name}} 的操作",
+    "terminalActions": "终端操作"
   },
   "updateChecker": {
     "checkForUpdates": "检查更新",
@@ -923,7 +927,8 @@
     "moveDown": "下移",
     "moveToFolder": "移动到文件夹",
     "announceMovedPosition": "{{name}} 已移动到第 {{position}} / {{total}} 位",
-    "announceMovedToFolder": "{{name}} 已移动到 {{folder}}"
+    "announceMovedToFolder": "{{name}} 已移动到 {{folder}}",
+    "actionsForItem": "{{name}} 的操作"
   },
   "filePanel": {
     "selectDirectory": "选择目录以查看其内容",
@@ -943,7 +948,11 @@
       "refresh": "刷新",
       "filter": "筛选…",
       "filterFiles": "筛选文件",
-      "newFolder": "新建文件夹"
+      "newFolder": "新建文件夹",
+      "directoryActions": "目录操作"
+    },
+    "a11y": {
+      "actionsForItem": "{{name}} 的操作"
     },
     "empty": {
       "noMatches": "无匹配",
@@ -1327,6 +1336,7 @@
     "closeAllTabs": "关闭所有标签页",
     "tabList": "连接标签页",
     "closeTabNamed": "关闭 {{name}}",
+    "actionsForTab": "{{name}} 的操作",
     "newTab": "新建标签页"
   },
   "networkMonitor": {
