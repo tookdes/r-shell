@@ -663,12 +663,11 @@ export function SyncDialog({
               >
                 {t('syncDialog.deselectAll')}
               </Button>
-              <div className="flex items-center gap-1 ml-auto">
+              <div className="flex items-center gap-1.5 ml-auto">
                 <Checkbox
                   id="show-skipped"
                   checked={showSkipped}
                   onCheckedChange={(v) => setShowSkipped(v === true)}
-                  className="h-3.5 w-3.5"
                 />
                 <Label
                   htmlFor="show-skipped"
@@ -713,7 +712,7 @@ export function SyncDialog({
                     return (
                       <tr
                         key={entry.relativePath}
-                        className={`border-b border-border/40 ${
+                        className={`h-6 border-b border-border/40 ${
                           entry.action === "delete-remote"
                             ? "bg-destructive/5"
                             : entry.action === "skip"
@@ -721,18 +720,18 @@ export function SyncDialog({
                               : ""
                         }`}
                       >
-                        <td className="px-1 py-0.5 text-center">
+                        <td className="px-1 py-1 text-center align-middle">
                           {entry.action !== "skip" && (
                             <Checkbox
                               checked={entry.checked}
                               onCheckedChange={() => toggleEntry(realIdx)}
                               aria-label={t('syncDialog.selectEntry', { path: entry.relativePath })}
-                              className="h-3.5 w-3.5"
+                              className="align-middle"
                               disabled={isBusy}
                             />
                           )}
                         </td>
-                        <td className="px-2 py-0.5 truncate">
+                        <td className="px-2 py-1 truncate">
                           <div className="flex items-center gap-1 min-w-0">
                             {entry.isDirectory ? (
                               <FolderPlus className="h-3 w-3 text-yellow-500 shrink-0" />
@@ -747,7 +746,7 @@ export function SyncDialog({
                             </span>
                           </div>
                         </td>
-                        <td className="px-1 py-0.5">
+                        <td className="px-1 py-1">
                           <div className="flex items-center justify-center gap-1">
                             {actionIcon(entry.action)}
                             <span className="text-[10px]">
@@ -755,12 +754,12 @@ export function SyncDialog({
                             </span>
                           </div>
                         </td>
-                        <td className="text-right px-2 py-0.5 text-muted-foreground">
+                        <td className="text-right px-2 py-1 text-muted-foreground">
                           {entry.localSize != null
                             ? formatSize(entry.localSize)
                             : "—"}
                         </td>
-                        <td className="text-right px-2 py-0.5 text-muted-foreground">
+                        <td className="text-right px-2 py-1 text-muted-foreground">
                           {entry.remoteSize != null
                             ? formatSize(entry.remoteSize)
                             : "—"}

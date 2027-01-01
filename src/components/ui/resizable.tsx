@@ -72,7 +72,10 @@ function ResizablePanelGroup({
   );
 
   React.useEffect(() => {
-    const current = groupRef.current?.getLayout();
+    const current =
+      typeof groupRef.current?.getLayout === "function"
+        ? groupRef.current.getLayout()
+        : undefined;
     if (
       current &&
       current.length > 0 &&
@@ -100,9 +103,14 @@ function ResizablePanelGroup({
   const contextValue = React.useMemo<ResizablePanelGroupContextValue>(
     () => ({
       direction,
-      getLayout: () => groupRef.current?.getLayout() ?? [],
+      getLayout: () =>
+        typeof groupRef.current?.getLayout === "function"
+          ? groupRef.current.getLayout()
+          : [],
       setLayout: (layout: number[]) => {
-        groupRef.current?.setLayout(layout);
+        if (typeof groupRef.current?.setLayout === "function") {
+          groupRef.current.setLayout(layout);
+        }
       },
       getInitialLayout: () =>
         initialLayoutRef.current ? [...initialLayoutRef.current] : null,
@@ -311,9 +319,10 @@ function ResizableHandle({
       <ResizablePrimitivePanelResizeHandle
         data-slot="resizable-handle"
         disabled={disabled}
-        // No invisible hover band outside the handle: default fine margin is 5px and
-        // causes cursor change before the pointer reaches the visible line.
-        hitAreaMargins={{ fine: 0, coarse: 4 }}
+        // Keep mouse activation inside the visible gutter so adjacent scrollbars,
+        // terminal selections and edge buttons retain their own pointer events.
+        // Touch gets a 30px hit target without widening the 6px visual separator.
+        hitAreaMargins={{ fine: 0, coarse: 12 }}
         className={cn(
           // Physical hit box = cursor zone (one change only). Paint a 1px rule in the center.
           "relative z-10 flex shrink-0 items-center justify-center outline-hidden",
