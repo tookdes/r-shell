@@ -1377,5 +1377,25 @@
     "accept": "信任并继续",
     "reject": "拒绝",
     "acceptReplace": "替换密钥并继续"
+  },
+  "resizePopover": {
+    "panelTitle": "调整面板大小",
+    "columnTitle": "调整列宽",
+    "currentSplit": "{{leading}}% / {{trailing}}%",
+    "currentWidth": "{{width}} px",
+    "shrink": "缩小",
+    "expand": "扩大",
+    "narrower": "变窄",
+    "wider": "变宽",
+    "reset": "重置",
+    "shrinkLeftPanel": "缩小左侧面板",
+    "expandLeftPanel": "扩大左侧面板",
+    "shrinkTopPanel": "缩小上方面板",
+    "expandTopPanel": "扩大上方面板",
+    "setSplitPreset": "设置比例为 {{leading}}% / {{trailing}}%",
+    "resetPanels": "重置面板大小",
+    "narrowColumn": "变窄（{{label}}）",
+    "widenColumn": "变宽（{{label}}）",
+    "resetColumn": "重置宽度（{{label}}）"
   }
 }

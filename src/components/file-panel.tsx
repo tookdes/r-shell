@@ -141,11 +141,12 @@ export const FilePanel = forwardRef<FilePanelRef, FilePanelProps>(
       "name" | "size" | "modified"
     >("name");
     const [sortDirection, setSortDirection] = useState<"asc" | "desc">("asc");
-    const [colWidths, setColWidths] = useState({
+    const defaultColWidths = {
       size: 70,
       modified: 140,
       permissions: 85,
-    });
+    };
+    const [colWidths, setColWidths] = useState(defaultColWidths);
     const containerRef = useRef<HTMLDivElement>(null);
 
     // OS-native file drop — enabled only on the remote panel when the parent
@@ -302,6 +303,21 @@ export const FilePanel = forwardRef<FilePanelRef, FilePanelProps>(
             40,
             Math.min(400, inverted ? prev[column] - delta : prev[column] + delta),
           ),
+        }));
+      },
+      [],
+    );
+
+    const handleColumnResizeReset = useCallback(
+      (column: "size" | "modified" | "permissions") => {
+        const defaults = {
+          size: 70,
+          modified: 140,
+          permissions: 85,
+        };
+        setColWidths((prev) => ({
+          ...prev,
+          [column]: defaults[column],
         }));
       },
       [],
@@ -718,8 +734,10 @@ export const FilePanel = forwardRef<FilePanelRef, FilePanelProps>(
                         resizeValueNow={colWidths.size}
                         resizeValueMin={40}
                         resizeValueMax={400}
+                        resizeInverted
                         onResizeMouseDown={(e) => handleColumnResize(e, "size", true)}
                         onResizeStep={(delta) => handleColumnResizeStep("size", delta, true)}
+                        onResizeReset={() => handleColumnResizeReset("size")}
                         resizeHandleClassName="absolute right-0 top-0 bottom-0 w-1.5 hover:bg-primary/40 z-20"
                       />
                       <SortableColumnHeader
@@ -735,8 +753,10 @@ export const FilePanel = forwardRef<FilePanelRef, FilePanelProps>(
                         resizeValueNow={colWidths.modified}
                         resizeValueMin={40}
                         resizeValueMax={400}
+                        resizeInverted
                         onResizeMouseDown={(e) => handleColumnResize(e, "modified", true)}
                         onResizeStep={(delta) => handleColumnResizeStep("modified", delta, true)}
+                        onResizeReset={() => handleColumnResizeReset("modified")}
                         resizeHandleClassName="absolute right-0 top-0 bottom-0 w-1.5 hover:bg-primary/40 z-20"
                       />
                       <SortableColumnHeader
@@ -751,8 +771,10 @@ export const FilePanel = forwardRef<FilePanelRef, FilePanelProps>(
                         resizeValueNow={colWidths.permissions}
                         resizeValueMin={40}
                         resizeValueMax={400}
+                        resizeInverted
                         onResizeMouseDown={(e) => handleColumnResize(e, "permissions", true)}
                         onResizeStep={(delta) => handleColumnResizeStep("permissions", delta, true)}
+                        onResizeReset={() => handleColumnResizeReset("permissions")}
                         resizeHandleClassName="absolute right-0 top-0 bottom-0 w-1.5 hover:bg-primary/40 z-20"
                       />
                       {showPermissions && (

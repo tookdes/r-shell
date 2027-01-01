@@ -592,6 +592,23 @@ export function IntegratedFileBrowser({ connectionId, host: _host, isConnected, 
     [],
   );
 
+  const handleColumnResizeReset = useCallback(
+    (columnName: 'name' | 'size' | 'modified' | 'permissions' | 'owner') => {
+      const defaults = {
+        name: 300,
+        size: 80,
+        modified: 140,
+        permissions: 100,
+        owner: 110,
+      };
+      setColumnWidths((prev) => ({
+        ...prev,
+        [columnName]: defaults[columnName],
+      }));
+    },
+    [],
+  );
+
   /** SSH-specific directory loader for the DirectoryTree component. */
   const loadSSHDirectories = useCallback(async (path: string): Promise<string[]> => {
     if (!connectionId || !isConnected) return [];
@@ -1829,6 +1846,7 @@ export function IntegratedFileBrowser({ connectionId, host: _host, isConnected, 
                   resizeValueMax={800}
                   onResizeMouseDown={(e) => handleResizeStart('name', e)}
                   onResizeStep={(delta) => handleColumnResizeStep('name', delta)}
+                  onResizeReset={() => handleColumnResizeReset('name')}
                   resizeHandleClassName="absolute right-[-4px] top-0 bottom-0 w-2 hover:bg-accent/50 group flex items-center justify-center"
                   resizeHandleChildren={<GripVertical className="h-3 w-3 opacity-0 group-hover:opacity-70" />}
                 />
@@ -1853,6 +1871,7 @@ export function IntegratedFileBrowser({ connectionId, host: _host, isConnected, 
                   resizeValueMax={800}
                   onResizeMouseDown={(e) => handleResizeStart('size', e)}
                   onResizeStep={(delta) => handleColumnResizeStep('size', delta)}
+                  onResizeReset={() => handleColumnResizeReset('size')}
                   resizeHandleClassName="absolute right-[-4px] top-0 bottom-0 w-2 hover:bg-accent/50 group flex items-center justify-center"
                   resizeHandleChildren={<GripVertical className="h-3 w-3 opacity-0 group-hover:opacity-70" />}
                 />
@@ -1876,6 +1895,7 @@ export function IntegratedFileBrowser({ connectionId, host: _host, isConnected, 
                   resizeValueMax={800}
                   onResizeMouseDown={(e) => handleResizeStart('modified', e)}
                   onResizeStep={(delta) => handleColumnResizeStep('modified', delta)}
+                  onResizeReset={() => handleColumnResizeReset('modified')}
                   resizeHandleClassName="absolute right-[-4px] top-0 bottom-0 w-2 hover:bg-accent/50 group flex items-center justify-center"
                   resizeHandleChildren={<GripVertical className="h-3 w-3 opacity-0 group-hover:opacity-70" />}
                 />
@@ -1899,6 +1919,7 @@ export function IntegratedFileBrowser({ connectionId, host: _host, isConnected, 
                   resizeValueMax={800}
                   onResizeMouseDown={(e) => handleResizeStart('permissions', e)}
                   onResizeStep={(delta) => handleColumnResizeStep('permissions', delta)}
+                  onResizeReset={() => handleColumnResizeReset('permissions')}
                   resizeHandleClassName="absolute right-[-4px] top-0 bottom-0 w-2 hover:bg-accent/50 group flex items-center justify-center"
                   resizeHandleChildren={<GripVertical className="h-3 w-3 opacity-0 group-hover:opacity-70" />}
                 />

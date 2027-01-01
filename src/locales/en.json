@@ -1377,5 +1377,25 @@
     "accept": "Trust and Continue",
     "reject": "Reject",
     "acceptReplace": "Replace Key and Continue"
+  },
+  "resizePopover": {
+    "panelTitle": "Resize panels",
+    "columnTitle": "Resize column",
+    "currentSplit": "{{leading}}% / {{trailing}}%",
+    "currentWidth": "{{width}} px",
+    "shrink": "Shrink",
+    "expand": "Expand",
+    "narrower": "Narrower",
+    "wider": "Wider",
+    "reset": "Reset",
+    "shrinkLeftPanel": "Shrink left panel",
+    "expandLeftPanel": "Expand left panel",
+    "shrinkTopPanel": "Shrink top panel",
+    "expandTopPanel": "Expand top panel",
+    "setSplitPreset": "Set split to {{leading}}% / {{trailing}}%",
+    "resetPanels": "Reset panel sizes",
+    "narrowColumn": "Narrower ({{label}})",
+    "widenColumn": "Wider ({{label}})",
+    "resetColumn": "Reset width ({{label}})"
   }
 }
