@@ -146,6 +146,28 @@ describe('ActionMenu shared primitive', () => {
     expect(onRun).toHaveBeenCalledTimes(1);
   });
 
+  it.each(['F10', 'ContextMenu'])('opens directly on a focused action button with %s and isolates portal input', async (key) => {
+    const rowPointer = vi.fn(), rowClick = vi.fn(), rowKey = vi.fn(), run = vi.fn();
+    render(<ActionMenu menuContent={<ActionMenuItem onClick={run}>Run</ActionMenuItem>}>
+      <ActionMenuContextArea>
+        <div onPointerDown={rowPointer} onClick={rowClick} onKeyDown={rowKey}>
+          <ActionMenuTriggerButton aria-label="Row actions" />
+        </div>
+      </ActionMenuContextArea>
+    </ActionMenu>);
+    const button = screen.getByRole('button', { name: 'Row actions' });
+    button.focus();
+    fireEvent.keyDown(button, { key, shiftKey: key === 'F10' });
+    const item = await screen.findByRole('menuitem', { name: 'Run' });
+    fireEvent.pointerDown(item);
+    fireEvent.keyDown(item, { key: 'ArrowDown' });
+    fireEvent.click(item);
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(rowClick).not.toHaveBeenCalled();
+    expect(rowKey).not.toHaveBeenCalled();
+    expect(rowPointer).not.toHaveBeenCalled();
+  });
+
   it('opens via Shift+F10 and ContextMenu key on focused target and returns focus to that exact target on Escape', async () => {
     const onRun = vi.fn();
     render(
@@ -396,6 +418,36 @@ describe('ConnectionManager keyboard ActionMenu', () => {
 });
 
 describe('FilePanel keyboard ActionMenu', () => {
+  it.each(['button', 'context'] as const)('transfers the intended file and keeps selection through the %s menu', async (kind) => {
+    const entries: FileEntry[] = ['a.txt', 'b.txt'].map(name => ({
+      name, size: 1, file_type: 'File', modified: null, permissions: null,
+    }));
+    const transfer = vi.fn();
+    render(<FilePanel mode="remote" label="Remote" initialPath="/home" isActive
+      onFocus={vi.fn()} onLoadDirectory={async () => entries} onTransferToOther={transfer} />);
+    const a = (await screen.findByText('a.txt')).closest('tr')!;
+    const b = screen.getByText('b.txt').closest('tr')!;
+    const performTransfer = async () => {
+      if (kind === 'button') {
+        openDropdownByKeyboard(screen.getByRole('button', { name: 'Actions for b.txt' }));
+      } else {
+        fireEvent.contextMenu(b, { button: 2, clientX: 10, clientY: 10 });
+      }
+      fireEvent.click(await screen.findByRole('menuitem', { name: /Download to Local/i }));
+      await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
+    };
+    fireEvent.click(a);
+    await performTransfer();
+    expect(transfer).toHaveBeenLastCalledWith([entries[1]], '/home');
+    expect(a.getAttribute('aria-selected')).toBe('true');
+    expect(b.getAttribute('aria-selected')).toBe('false');
+    fireEvent.click(b, { ctrlKey: true });
+    await performTransfer();
+    expect(transfer).toHaveBeenLastCalledWith(entries, '/home');
+    expect(a.getAttribute('aria-selected')).toBe('true');
+    expect(b.getAttribute('aria-selected')).toBe('true');
+  });
+
   it('opens row menu without bubbling to empty-space menu and exposes toolbar directory actions', async () => {
     const entries: FileEntry[] = [
       { name: 'notes.txt', size: 42, modified: '2026-01-02', permissions: '-rw-r--r--', file_type: 'File' },

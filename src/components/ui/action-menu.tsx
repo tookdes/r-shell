@@ -216,9 +216,18 @@ function ActionMenu({
   );
 }
 
+// Menu portals are DOM siblings but React still bubbles events through the owner row.
+const stopMenuEvent = (event: React.SyntheticEvent) => event.stopPropagation();
+const menuEventBoundary = {
+  onClick: stopMenuEvent,
+  onDoubleClick: stopMenuEvent,
+  onKeyDown: stopMenuEvent,
+};
+
 export interface ActionMenuContextAreaProps {
   children: React.ReactElement<{
     onKeyDown?: React.KeyboardEventHandler<HTMLElement>;
+    onPointerDown?: React.PointerEventHandler<HTMLElement>;
   }>;
   disabled?: boolean;
 }
@@ -238,6 +247,13 @@ function ActionMenuContextArea({
   const existingOnKeyDown = child.props.onKeyDown;
 
   const clonedChild = React.cloneElement(child, {
+    onPointerDown: (event: React.PointerEvent<HTMLElement>) => {
+      // Ignore clicks in a portal for row drag handlers, but let Radix observe
+      // pointerdown at the document so outside-click dismissal still works.
+      if (event.target instanceof Node && event.currentTarget.contains(event.target)) {
+        child.props.onPointerDown?.(event);
+      }
+    },
     onKeyDown: (event: React.KeyboardEvent<HTMLElement>) => {
       if (
         !disabled &&
@@ -265,7 +281,7 @@ function ActionMenuContextArea({
       <ContextMenuTrigger asChild disabled={disabled}>
         {clonedChild}
       </ContextMenuTrigger>
-      <ContextMenuContent className={contentClassName}>
+      <ContextMenuContent className={contentClassName} {...menuEventBoundary}>
         <ActionMenuKindContext.Provider value="context">
           {menuContent}
         </ActionMenuKindContext.Provider>
@@ -300,6 +316,7 @@ function ActionMenuTriggerButton<TLabel extends string = string>({
     align,
     side,
     dropdownOpen,
+    openFromKeyboard,
     handleDropdownOpenChange,
     markClosedByEscape,
     handleCloseAutoFocus,
@@ -330,6 +347,15 @@ function ActionMenuTriggerButton<TLabel extends string = string>({
             onPointerDown?.(event);
           }}
           onKeyDown={(event) => {
+            if (isContextMenuShortcut(event)) {
+              onKeyDown?.(event);
+              if (!event.defaultPrevented && !event.nativeEvent.isComposing && event.keyCode !== 229) {
+                event.preventDefault();
+                event.stopPropagation();
+                openFromKeyboard(event.currentTarget);
+              }
+              return;
+            }
             if (
               event.key === "Enter" ||
               event.key === " " ||
@@ -337,8 +363,7 @@ function ActionMenuTriggerButton<TLabel extends string = string>({
               event.key === "ArrowUp" ||
               event.key === "Home" ||
               event.key === "End" ||
-              event.key === "Backspace" ||
-              isContextMenuShortcut(event)
+              event.key === "Backspace"
             ) {
               event.stopPropagation();
             }
@@ -350,6 +375,7 @@ function ActionMenuTriggerButton<TLabel extends string = string>({
         </IconButton>
       </DropdownMenuTrigger>
       <DropdownMenuContent
+        {...menuEventBoundary}
         align={align}
         side={side}
         className={contentClassName}

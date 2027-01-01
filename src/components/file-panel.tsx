@@ -430,10 +430,11 @@ export const FilePanel = forwardRef<FilePanelRef, FilePanelProps>(
       });
     };
 
-    const handleTransfer = () => {
+    const handleTransfer = (entry: FileEntry) => {
       if (!onTransferToOther) return;
-      const selected = entries.filter((e) => selectedNames.has(e.name));
-      if (selected.length === 0) return;
+      const selected = selectedNames.has(entry.name)
+        ? entries.filter((candidate) => selectedNames.has(candidate.name))
+        : [entry];
       onTransferToOther(selected, currentPath);
     };
 
@@ -799,7 +800,7 @@ export const FilePanel = forwardRef<FilePanelRef, FilePanelProps>(
                       const rowMenuContent = (
                         <>
                           {onTransferToOther && (
-                            <ActionMenuItem onClick={handleTransfer}>
+                            <ActionMenuItem onClick={() => handleTransfer(entry)}>
                               {mode === "local" ? (
                                 <Upload className="h-3.5 w-3.5 mr-2" />
                               ) : (
