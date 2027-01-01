@@ -37,15 +37,15 @@ import {
 import { ConnectionStorageManager } from '../lib/connection-storage';
 import { applyCollapsedState, collectCollapsedFolderIds, loadCollapsedFolderIds, saveCollapsedFolderIds } from '../lib/folder-expansion';
 import {
-  ContextMenu,
-  ContextMenuContent,
-  ContextMenuItem,
-  ContextMenuSeparator,
-  ContextMenuSub,
-  ContextMenuSubContent,
-  ContextMenuSubTrigger,
-  ContextMenuTrigger,
-} from './ui/context-menu';
+  ActionMenu,
+  ActionMenuContextArea,
+  ActionMenuItem,
+  ActionMenuSeparator,
+  ActionMenuSub,
+  ActionMenuSubContent,
+  ActionMenuSubTrigger,
+  ActionMenuTriggerButton,
+} from './ui/action-menu';
 import { toast } from 'sonner';
 import { DEFAULT_APP_KEYBOARD_SHORTCUTS, formatKeyboardShortcut } from '../lib/keyboard-shortcuts';
 import { announce } from '../lib/live-announcer';
@@ -860,7 +860,7 @@ export function ConnectionManager({
         onFocus={itemProps?.onFocus}
         onKeyDown={itemProps?.onKeyDown}
         data-conn-node-id={node.id}
-        className={`relative flex items-center gap-2 px-2 py-1 hover:bg-accent cursor-pointer select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset ${
+        className={`group relative flex items-center gap-2 px-2 py-1 hover:bg-accent cursor-pointer select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset ${
           isSelected ? 'bg-accent' : ''
         } ${isDragging ? 'opacity-50' : ''} ${isDropInside ? 'bg-accent/60 ring-1 ring-primary/50 rounded-sm' : ''}`}
         style={{ paddingLeft: `${level * 16 + 8}px` }}
@@ -908,180 +908,197 @@ export function ConnectionManager({
             <div className="absolute -bottom-0.5 -right-0.5 w-2 h-2 bg-green-500 rounded-full border border-card" />
           )}
         </div>
-        <span className="text-sm flex-1">{node.name}</span>
+        <span className="text-sm flex-1 truncate">{node.name}</span>
+        <ActionMenuTriggerButton
+          aria-label={t('connectionManager.actionsForItem', { name: node.name })}
+          tabIndex={itemProps?.tabIndex ?? -1}
+          className="h-6 w-6 p-0 shrink-0"
+        />
       </div>
+    );
+
+    const connectionMenuContent = (
+      <>
+        <ActionMenuItem
+          onClick={() => {
+            if (onConnectionConnect) {
+              onConnectionConnect(node);
+            } else {
+              onConnectionSelect(node);
+            }
+          }}
+        >
+          {isConnected ? t('connectionManager.switchToConnection') : t('connectionManager.connect')}
+        </ActionMenuItem>
+        {onEditConnection && (
+          <ActionMenuItem
+            onClick={() => onEditConnection(node)}
+          >
+            <Pencil className="w-4 h-4 mr-2" />
+            {t('connectionManager.edit')}
+          </ActionMenuItem>
+        )}
+        <ActionMenuItem
+          onClick={() => handleDuplicate(node)}
+        >
+          <Copy className="w-4 h-4 mr-2" />
+          {t('connectionManager.duplicate')}
+        </ActionMenuItem>
+        {(canMoveUp || canMoveDown || moveFolderTargets.length > 0) && (
+          <>
+            <ActionMenuSeparator />
+            {canMoveUp && (
+              <ActionMenuItem onClick={() => handleMoveSibling(node, 'up')}>
+                <ArrowUp className="w-4 h-4 mr-2" />
+                {t('connectionManager.moveUp')}
+              </ActionMenuItem>
+            )}
+            {canMoveDown && (
+              <ActionMenuItem onClick={() => handleMoveSibling(node, 'down')}>
+                <ArrowDown className="w-4 h-4 mr-2" />
+                {t('connectionManager.moveDown')}
+              </ActionMenuItem>
+            )}
+            {moveFolderTargets.length > 0 && (
+              <ActionMenuSub>
+                <ActionMenuSubTrigger>
+                  <FolderInput className="w-4 h-4 mr-2" />
+                  {t('connectionManager.moveToFolder')}
+                </ActionMenuSubTrigger>
+                <ActionMenuSubContent>
+                  {moveFolderTargets.map(target => (
+                    <ActionMenuItem
+                      key={target.path ?? '__root__'}
+                      onClick={() => handleMoveToFolder(node, target.path, target.label)}
+                    >
+                      <Folder className="w-4 h-4 mr-2" />
+                      {target.label}
+                    </ActionMenuItem>
+                  ))}
+                </ActionMenuSubContent>
+              </ActionMenuSub>
+            )}
+          </>
+        )}
+        <ActionMenuSeparator />
+        <ActionMenuItem
+          onClick={() => handleDelete(node.id)}
+          className="text-destructive"
+        >
+          <Trash2 className="w-4 h-4 mr-2" />
+          {t('connectionManager.delete')}
+        </ActionMenuItem>
+      </>
+    );
+
+    const folderMenuContent = (
+      <>
+        <ActionMenuItem
+          onClick={() => onNewConnection?.(node.path)}
+        >
+          <Plus className="w-4 h-4 mr-2" />
+          {t('connectionManager.newConnection')}
+        </ActionMenuItem>
+        <ActionMenuSeparator />
+        <ActionMenuItem
+          onClick={() => openNewFolderDialog(node.path)}
+        >
+          <FolderPlus className="w-4 h-4 mr-2" />
+          {t('connectionManager.newSubfolder')}
+        </ActionMenuItem>
+        {node.path !== 'All Connections' && (
+          <>
+            <ActionMenuItem
+              onClick={() => {
+                const folders = ConnectionStorageManager.getFolders();
+                const folder = folders.find(f => f.path === node.path);
+                openRenameFolderDialog(node.path!, node.name, folder?.parentPath);
+              }}
+            >
+              <FolderEdit className="w-4 h-4 mr-2" />
+              {t('connectionManager.folder.renameFolder')}
+            </ActionMenuItem>
+            {(canMoveUp || canMoveDown || moveFolderTargets.length > 0) && (
+              <>
+                <ActionMenuSeparator />
+                {canMoveUp && (
+                  <ActionMenuItem onClick={() => handleMoveSibling(node, 'up')}>
+                    <ArrowUp className="w-4 h-4 mr-2" />
+                    {t('connectionManager.moveUp')}
+                  </ActionMenuItem>
+                )}
+                {canMoveDown && (
+                  <ActionMenuItem onClick={() => handleMoveSibling(node, 'down')}>
+                    <ArrowDown className="w-4 h-4 mr-2" />
+                    {t('connectionManager.moveDown')}
+                  </ActionMenuItem>
+                )}
+                {moveFolderTargets.length > 0 && (
+                  <ActionMenuSub>
+                    <ActionMenuSubTrigger>
+                      <FolderInput className="w-4 h-4 mr-2" />
+                      {t('connectionManager.moveToFolder')}
+                    </ActionMenuSubTrigger>
+                    <ActionMenuSubContent>
+                      {moveFolderTargets.map(target => (
+                        <ActionMenuItem
+                          key={target.path ?? '__root__'}
+                          onClick={() => handleMoveToFolder(node, target.path, target.label)}
+                        >
+                          <Folder className="w-4 h-4 mr-2" />
+                          {target.label}
+                        </ActionMenuItem>
+                      ))}
+                    </ActionMenuSubContent>
+                  </ActionMenuSub>
+                )}
+              </>
+            )}
+            <ActionMenuSeparator />
+            <ActionMenuItem
+              onClick={() => openDeleteFolderDialog(node.path!, node.name)}
+              className="text-destructive"
+            >
+              <Trash2 className="w-4 h-4 mr-2" />
+              {t('connectionManager.folder.deleteFolder')}
+            </ActionMenuItem>
+          </>
+        )}
+      </>
     );
 
     return (
       <div key={node.id}>
         {node.type === 'connection' ? (
-          <ContextMenu onOpenChange={(open) => {
-            setMenuNodeId(current => open ? node.id : current === node.id ? null : current);
-            if (open) {
-              // Select the connection when context menu opens (right-click)
-              onConnectionSelect(node);
-            }
-          }}>
-            <ContextMenuTrigger asChild>
+          <ActionMenu
+            menuContent={connectionMenuContent}
+            onOpenChange={(open) => {
+              setMenuNodeId(current => open ? node.id : current === node.id ? null : current);
+              if (open) {
+                // Select the connection when action menu opens
+                onConnectionSelect(node);
+              }
+            }}
+          >
+            <ActionMenuContextArea>
               {nodeContent}
-            </ContextMenuTrigger>
-            <ContextMenuContent>
-              <ContextMenuItem
-                onClick={() => {
-                  if (onConnectionConnect) {
-                    onConnectionConnect(node);
-                  } else {
-                    onConnectionSelect(node);
-                  }
-                }}
-              >
-                {isConnected ? t('connectionManager.switchToConnection') : t('connectionManager.connect')}
-              </ContextMenuItem>
-              {onEditConnection && (
-                <ContextMenuItem
-                  onClick={() => onEditConnection(node)}
-                >
-                  <Pencil className="w-4 h-4 mr-2" />
-                  {t('connectionManager.edit')}
-                </ContextMenuItem>
-              )}
-              <ContextMenuItem
-                onClick={() => handleDuplicate(node)}
-              >
-                <Copy className="w-4 h-4 mr-2" />
-                {t('connectionManager.duplicate')}
-              </ContextMenuItem>
-              {(canMoveUp || canMoveDown || moveFolderTargets.length > 0) && (
-                <>
-                  <ContextMenuSeparator />
-                  {canMoveUp && (
-                    <ContextMenuItem onClick={() => handleMoveSibling(node, 'up')}>
-                      <ArrowUp className="w-4 h-4 mr-2" />
-                      {t('connectionManager.moveUp')}
-                    </ContextMenuItem>
-                  )}
-                  {canMoveDown && (
-                    <ContextMenuItem onClick={() => handleMoveSibling(node, 'down')}>
-                      <ArrowDown className="w-4 h-4 mr-2" />
-                      {t('connectionManager.moveDown')}
-                    </ContextMenuItem>
-                  )}
-                  {moveFolderTargets.length > 0 && (
-                    <ContextMenuSub>
-                      <ContextMenuSubTrigger>
-                        <FolderInput className="w-4 h-4 mr-2" />
-                        {t('connectionManager.moveToFolder')}
-                      </ContextMenuSubTrigger>
-                      <ContextMenuSubContent>
-                        {moveFolderTargets.map(target => (
-                          <ContextMenuItem
-                            key={target.path ?? '__root__'}
-                            onClick={() => handleMoveToFolder(node, target.path, target.label)}
-                          >
-                            <Folder className="w-4 h-4 mr-2" />
-                            {target.label}
-                          </ContextMenuItem>
-                        ))}
-                      </ContextMenuSubContent>
-                    </ContextMenuSub>
-                  )}
-                </>
-              )}
-              <ContextMenuSeparator />
-              <ContextMenuItem
-                onClick={() => handleDelete(node.id)}
-                className="text-destructive"
-              >
-                <Trash2 className="w-4 h-4 mr-2" />
-                {t('connectionManager.delete')}
-              </ContextMenuItem>
-            </ContextMenuContent>
-          </ContextMenu>
+            </ActionMenuContextArea>
+          </ActionMenu>
         ) : node.type === 'folder' ? (
-          <ContextMenu onOpenChange={(open) => {
-            setMenuNodeId(current => open ? node.id : current === node.id ? null : current);
-            if (open && node.type === 'folder') {
-              // Select the folder when context menu opens (right-click)
-              onConnectionSelect(node);
-            }
-          }}>
-            <ContextMenuTrigger asChild>
+          <ActionMenu
+            menuContent={folderMenuContent}
+            onOpenChange={(open) => {
+              setMenuNodeId(current => open ? node.id : current === node.id ? null : current);
+              if (open && node.type === 'folder') {
+                // Select the folder when action menu opens
+                onConnectionSelect(node);
+              }
+            }}
+          >
+            <ActionMenuContextArea>
               {nodeContent}
-            </ContextMenuTrigger>
-            <ContextMenuContent>
-              <ContextMenuItem
-                onClick={() => onNewConnection?.(node.path)}
-              >
-                <Plus className="w-4 h-4 mr-2" />
-                {t('connectionManager.newConnection')}
-              </ContextMenuItem>
-              <ContextMenuSeparator />
-              <ContextMenuItem
-                onClick={() => openNewFolderDialog(node.path)}
-              >
-                <FolderPlus className="w-4 h-4 mr-2" />
-                {t('connectionManager.newSubfolder')}
-              </ContextMenuItem>
-              {node.path !== 'All Connections' && (
-                <>
-                  <ContextMenuItem
-                    onClick={() => {
-                      const folders = ConnectionStorageManager.getFolders();
-                      const folder = folders.find(f => f.path === node.path);
-                      openRenameFolderDialog(node.path!, node.name, folder?.parentPath);
-                    }}
-                  >
-                    <FolderEdit className="w-4 h-4 mr-2" />
-                    {t('connectionManager.folder.renameFolder')}
-                  </ContextMenuItem>
-                  {(canMoveUp || canMoveDown || moveFolderTargets.length > 0) && (
-                    <>
-                      <ContextMenuSeparator />
-                      {canMoveUp && (
-                        <ContextMenuItem onClick={() => handleMoveSibling(node, 'up')}>
-                          <ArrowUp className="w-4 h-4 mr-2" />
-                          {t('connectionManager.moveUp')}
-                        </ContextMenuItem>
-                      )}
-                      {canMoveDown && (
-                        <ContextMenuItem onClick={() => handleMoveSibling(node, 'down')}>
-                          <ArrowDown className="w-4 h-4 mr-2" />
-                          {t('connectionManager.moveDown')}
-                        </ContextMenuItem>
-                      )}
-                      {moveFolderTargets.length > 0 && (
-                        <ContextMenuSub>
-                          <ContextMenuSubTrigger>
-                            <FolderInput className="w-4 h-4 mr-2" />
-                            {t('connectionManager.moveToFolder')}
-                          </ContextMenuSubTrigger>
-                          <ContextMenuSubContent>
-                            {moveFolderTargets.map(target => (
-                              <ContextMenuItem
-                                key={target.path ?? '__root__'}
-                                onClick={() => handleMoveToFolder(node, target.path, target.label)}
-                              >
-                                <Folder className="w-4 h-4 mr-2" />
-                                {target.label}
-                              </ContextMenuItem>
-                            ))}
-                          </ContextMenuSubContent>
-                        </ContextMenuSub>
-                      )}
-                    </>
-                  )}
-                  <ContextMenuSeparator />
-                  <ContextMenuItem
-                    onClick={() => openDeleteFolderDialog(node.path!, node.name)}
-                    className="text-destructive"
-                  >
-                    <Trash2 className="w-4 h-4 mr-2" />
-                    {t('connectionManager.folder.deleteFolder')}
-                  </ContextMenuItem>
-                </>
-              )}
-            </ContextMenuContent>
-          </ContextMenu>
+            </ActionMenuContextArea>
+          </ActionMenu>
         ) : (
           nodeContent
         )}

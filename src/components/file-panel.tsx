@@ -12,12 +12,12 @@ import { writeText as writeClipboardText } from '@tauri-apps/plugin-clipboard-ma
 import { IconButton } from "./ui/icon-button";
 import { Badge } from "./ui/badge";
 import {
-  ContextMenu,
-  ContextMenuContent,
-  ContextMenuItem,
-  ContextMenuSeparator,
-  ContextMenuTrigger,
-} from "./ui/context-menu";
+  ActionMenu,
+  ActionMenuContextArea,
+  ActionMenuItem,
+  ActionMenuSeparator,
+  ActionMenuTriggerButton,
+} from "./ui/action-menu";
 import {
   Upload,
   Download,
@@ -430,10 +430,11 @@ export const FilePanel = forwardRef<FilePanelRef, FilePanelProps>(
       });
     };
 
-    const handleTransfer = () => {
+    const handleTransfer = (entry: FileEntry) => {
       if (!onTransferToOther) return;
-      const selected = entries.filter((e) => selectedNames.has(e.name));
-      if (selected.length === 0) return;
+      const selected = selectedNames.has(entry.name)
+        ? entries.filter((candidate) => selectedNames.has(candidate.name))
+        : [entry];
       onTransferToOther(selected, currentPath);
     };
 
@@ -573,6 +574,20 @@ export const FilePanel = forwardRef<FilePanelRef, FilePanelProps>(
     );
     const gridLabel = t('filePanel.gridLabel', { mode: panelModeLabel });
 
+    const directoryMenuContent = (
+      <>
+        <ActionMenuItem onClick={handleCreateDir}>
+          <FolderPlus className="h-3.5 w-3.5 mr-2" />
+          {t('filePanel.contextMenu.createDirectory')}
+        </ActionMenuItem>
+        <ActionMenuSeparator />
+        <ActionMenuItem onClick={() => loadDirectory(currentPath)}>
+          <RefreshCw className="h-3.5 w-3.5 mr-2" />
+          {t('filePanel.contextMenu.refresh')}
+        </ActionMenuItem>
+      </>
+    );
+
     return (
       <section
         ref={containerRef}
@@ -597,6 +612,8 @@ export const FilePanel = forwardRef<FilePanelRef, FilePanelProps>(
           </span>
         </div>
 
+        {/* Toolbar + File list sharing directory actions menu */}
+        <ActionMenu menuContent={directoryMenuContent}>
         {/* Toolbar */}
         <div className="flex items-center gap-0.5 px-1 py-0.5 border-b border-border bg-muted/30 shrink-0">
           <IconButton
@@ -681,11 +698,19 @@ export const FilePanel = forwardRef<FilePanelRef, FilePanelProps>(
           >
             <FolderPlus className="h-3.5 w-3.5" />
           </IconButton>
+          <ActionMenuTriggerButton
+            variant="ghost"
+            size="icon"
+            className="h-6 w-6"
+            aria-label={t('filePanel.toolbar.directoryActions')}
+            title={t('filePanel.toolbar.directoryActions')}
+            revealOnHover={false}
+            disabled={disabled}
+          />
         </div>
 
         {/* File list */}
-        <ContextMenu>
-          <ContextMenuTrigger asChild>
+        <ActionMenuContextArea>
             <div className={`flex-1 min-h-0 overflow-y-auto transition-opacity duration-150 ${showOverlay && entries.length > 0 ? "opacity-40" : ""}`}>
               {loading && entries.length === 0 ? (
                 <div className="flex flex-col items-center justify-center h-40 gap-2">
@@ -773,12 +798,86 @@ export const FilePanel = forwardRef<FilePanelRef, FilePanelProps>(
                     {filteredEntries.map((entry, idx) => {
                       const isSelected = selectedNames.has(entry.name);
                       const rowProps = getRowProps(idx, isSelected);
+                      const rowMenuContent = (
+                        <>
+                          {onTransferToOther && (
+                            <ActionMenuItem onClick={() => handleTransfer(entry)}>
+                              {mode === "local" ? (
+                                <Upload className="h-3.5 w-3.5 mr-2" />
+                              ) : (
+                                <Download className="h-3.5 w-3.5 mr-2" />
+                              )}
+                              {mode === "local"
+                                ? t('filePanel.contextMenu.uploadToRemote')
+                                : t('filePanel.contextMenu.downloadToLocal')}
+                            </ActionMenuItem>
+                          )}
+                          {entry.file_type === "Directory" &&
+                            onTransferDirectoryToOther && (
+                              <ActionMenuItem
+                                onClick={() =>
+                                  onTransferDirectoryToOther(
+                                    entry.name,
+                                    currentPath,
+                                  )
+                                }
+                              >
+                                {mode === "local" ? (
+                                  <FolderUp className="h-3.5 w-3.5 mr-2" />
+                                ) : (
+                                  <FolderDown className="h-3.5 w-3.5 mr-2" />
+                                )}
+                                {mode === "local"
+                                  ? t('filePanel.contextMenu.uploadDirToRemote')
+                                  : t('filePanel.contextMenu.downloadDirToLocal')}
+                              </ActionMenuItem>
+                            )}
+                          {mode === "local" && onOpenInOS && (
+                            <ActionMenuItem
+                              onClick={() =>
+                                onOpenInOS(
+                                  pathJoin(currentPath, entry.name),
+                                )
+                              }
+                            >
+                              <ExternalLink className="h-3.5 w-3.5 mr-2" />
+                              {t('filePanel.contextMenu.openInOS')}
+                            </ActionMenuItem>
+                          )}
+                          <ActionMenuItem
+                            onClick={() => handleRename(entry.name)}
+                          >
+                            <Pencil className="h-3.5 w-3.5 mr-2" />
+                            {t('filePanel.contextMenu.rename')}
+                          </ActionMenuItem>
+                          <ActionMenuItem
+                            onClick={() => handleCopyPath(entry.name)}
+                          >
+                            <Copy className="h-3.5 w-3.5 mr-2" />
+                            {t('filePanel.contextMenu.copyPath')}
+                          </ActionMenuItem>
+                          <ActionMenuSeparator />
+                          <ActionMenuItem
+                            className="text-destructive"
+                            onClick={() =>
+                              handleDelete(
+                                entry.name,
+                                entry.file_type === "Directory",
+                              )
+                            }
+                          >
+                            <Trash2 className="h-3.5 w-3.5 mr-2" />
+                            {t('filePanel.contextMenu.delete')}
+                          </ActionMenuItem>
+                        </>
+                      );
+
                       return (
-                        <ContextMenu key={entry.name}>
-                          <ContextMenuTrigger asChild>
+                        <ActionMenu key={entry.name} menuContent={rowMenuContent}>
+                          <ActionMenuContextArea>
                             <tr
                               {...rowProps}
-                              className={`border-b border-border cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset ${isSelected ? `${selectedBg} font-medium` : "hover:bg-muted/40"}`}
+                              className={`group border-b border-border cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset ${isSelected ? `${selectedBg} font-medium` : "hover:bg-muted/40"}`}
                               onClick={(e) => {
                                 onFocus();
                                 handleRowClick(idx, e);
@@ -790,7 +889,12 @@ export const FilePanel = forwardRef<FilePanelRef, FilePanelProps>(
                               <td className="px-2 py-0.5 overflow-hidden">
                                 <div className="flex items-center gap-1.5 min-w-0">
                                   {getFileIcon(entry)}
-                                  <span className="truncate">{entry.name}</span>
+                                  <span className="truncate flex-1">{entry.name}</span>
+                                  <ActionMenuTriggerButton
+                                    aria-label={t('filePanel.a11y.actionsForItem', { name: entry.name })}
+                                    tabIndex={rowProps.tabIndex}
+                                    className="h-5 w-5 p-0 shrink-0"
+                                  />
                                 </div>
                               </td>
                               <td className="text-right px-2 py-0.5 text-muted-foreground overflow-hidden whitespace-nowrap">
@@ -807,99 +911,16 @@ export const FilePanel = forwardRef<FilePanelRef, FilePanelProps>(
                                 </td>
                               )}
                             </tr>
-                          </ContextMenuTrigger>
-                          <ContextMenuContent>
-                            {onTransferToOther && (
-                              <ContextMenuItem onClick={handleTransfer}>
-                                {mode === "local" ? (
-                                  <Upload className="h-3.5 w-3.5 mr-2" />
-                                ) : (
-                                  <Download className="h-3.5 w-3.5 mr-2" />
-                                )}
-                                {mode === "local"
-                                  ? t('filePanel.contextMenu.uploadToRemote')
-                                  : t('filePanel.contextMenu.downloadToLocal')}
-                              </ContextMenuItem>
-                            )}
-                            {entry.file_type === "Directory" &&
-                              onTransferDirectoryToOther && (
-                                <ContextMenuItem
-                                  onClick={() =>
-                                    onTransferDirectoryToOther(
-                                      entry.name,
-                                      currentPath,
-                                    )
-                                  }
-                                >
-                                  {mode === "local" ? (
-                                    <FolderUp className="h-3.5 w-3.5 mr-2" />
-                                  ) : (
-                                    <FolderDown className="h-3.5 w-3.5 mr-2" />
-                                  )}
-                                  {mode === "local"
-                                    ? t('filePanel.contextMenu.uploadDirToRemote')
-                                    : t('filePanel.contextMenu.downloadDirToLocal')}
-                                </ContextMenuItem>
-                              )}
-                            {mode === "local" && onOpenInOS && (
-                              <ContextMenuItem
-                                onClick={() =>
-                                  onOpenInOS(
-                                    pathJoin(currentPath, entry.name),
-                                  )
-                                }
-                              >
-                                <ExternalLink className="h-3.5 w-3.5 mr-2" />
-                                {t('filePanel.contextMenu.openInOS')}
-                              </ContextMenuItem>
-                            )}
-                            <ContextMenuItem
-                              onClick={() => handleRename(entry.name)}
-                            >
-                              <Pencil className="h-3.5 w-3.5 mr-2" />
-                              {t('filePanel.contextMenu.rename')}
-                            </ContextMenuItem>
-                            <ContextMenuItem
-                              onClick={() => handleCopyPath(entry.name)}
-                            >
-                              <Copy className="h-3.5 w-3.5 mr-2" />
-                              {t('filePanel.contextMenu.copyPath')}
-                            </ContextMenuItem>
-                            <ContextMenuSeparator />
-                            <ContextMenuItem
-                              className="text-destructive"
-                              onClick={() =>
-                                handleDelete(
-                                  entry.name,
-                                  entry.file_type === "Directory",
-                                )
-                              }
-                            >
-                              <Trash2 className="h-3.5 w-3.5 mr-2" />
-                              {t('filePanel.contextMenu.delete')}
-                            </ContextMenuItem>
-                          </ContextMenuContent>
-                        </ContextMenu>
+                          </ActionMenuContextArea>
+                        </ActionMenu>
                       );
                     })}
                   </tbody>
                 </table>
               )}
             </div>
-          </ContextMenuTrigger>
-          {/* Background context menu */}
-          <ContextMenuContent>
-            <ContextMenuItem onClick={handleCreateDir}>
-              <FolderPlus className="h-3.5 w-3.5 mr-2" />
-              {t('filePanel.contextMenu.createDirectory')}
-            </ContextMenuItem>
-            <ContextMenuSeparator />
-            <ContextMenuItem onClick={() => loadDirectory(currentPath)}>
-              <RefreshCw className="h-3.5 w-3.5 mr-2" />
-              {t('filePanel.contextMenu.refresh')}
-            </ContextMenuItem>
-          </ContextMenuContent>
-        </ContextMenu>
+        </ActionMenuContextArea>
+        </ActionMenu>
 
         {/* Loading overlay — at panel root to avoid ContextMenu stacking issues */}
         {showOverlay && entries.length > 0 && (

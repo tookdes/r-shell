@@ -555,7 +555,8 @@
       "directoryPath": "Directory path",
       "renameFile": "Rename {{name}}",
       "resizeLocalRemotePanels": "Resize local and remote file panels",
-      "resizeDirectoryTree": "Resize directory tree and file list"
+      "resizeDirectoryTree": "Resize directory tree and file list",
+      "actionsForItem": "Actions for {{name}}"
     },
     "items": "{{count}} item(s)",
     "local": "Local",
@@ -658,7 +659,8 @@
       "delete": "Delete",
       "syncDirectories": "Sync directories (Ctrl+Shift+S)",
       "editPath": "Edit path",
-      "pathInput": "Current path"
+      "pathInput": "Current path",
+      "directoryActions": "Directory actions"
     },
     "selected": "{{count}} selected",
     "loading": "Loading…",
@@ -727,7 +729,9 @@
     "closeAllTabs": "Close All Tabs",
     "moveTabLeft": "Move Tab Left",
     "moveTabRight": "Move Tab Right",
-    "closeTabNamed": "Close {{name}}"
+    "closeTabNamed": "Close {{name}}",
+    "actionsForTab": "Actions for {{name}}",
+    "terminalActions": "Terminal actions"
   },
   "updateChecker": {
     "checkForUpdates": "Check for Updates",
@@ -931,7 +935,8 @@
     "moveDown": "Move Down",
     "moveToFolder": "Move to Folder",
     "announceMovedPosition": "{{name}} moved to position {{position}} of {{total}}",
-    "announceMovedToFolder": "{{name}} moved to {{folder}}"
+    "announceMovedToFolder": "{{name}} moved to {{folder}}",
+    "actionsForItem": "Actions for {{name}}"
   },
   "filePanel": {
     "selectDirectory": "Select a directory to view its contents",
@@ -951,7 +956,11 @@
       "refresh": "Refresh",
       "filter": "Filter…",
       "filterFiles": "Filter files",
-      "newFolder": "New folder"
+      "newFolder": "New folder",
+      "directoryActions": "Directory actions"
+    },
+    "a11y": {
+      "actionsForItem": "Actions for {{name}}"
     },
     "empty": {
       "noMatches": "No matches",
@@ -1348,6 +1357,7 @@
     "closeAllTabs": "Close All Tabs",
     "tabList": "Connection tabs",
     "closeTabNamed": "Close {{name}}",
+    "actionsForTab": "Actions for {{name}}",
     "newTab": "New tab"
   },
   "networkMonitor": {
