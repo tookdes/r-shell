@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { ChevronRight, Folder, Loader2 } from "lucide-react";
@@ -87,6 +87,7 @@ export function DirectoryTree({
   initialScrollTop,
 }: DirectoryTreeProps) {
   const { t } = useTranslation();
+  const headingId = useId();
   const [nodes, setNodes] = useState<Map<string, TreeNode[]>>(new Map());
   const [expanded, setExpanded] = useState<Set<string>>(new Set(["/"]));
   const [loading, setLoading] = useState<Set<string>>(new Set());
@@ -275,10 +276,25 @@ export function DirectoryTree({
     [loadChildren],
   );
 
+  const activeFocusPath = useMemo(() => {
+    if (visibleRows.some((row) => row.path === focusPath)) {
+      return focusPath;
+    }
+    return visibleRows[0]?.path ?? "/";
+  }, [visibleRows, focusPath]);
+
+  const focusRow = useCallback((path: string) => {
+    setFocusPath(path);
+    const target = rowRefs.current.get(path);
+    if (target) {
+      target.focus();
+    }
+  }, []);
+
   const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     if (visibleRows.length === 0) return;
 
-    const activePath = normalizePath(focusPath || currentPath || "/");
+    const activePath = normalizePath(activeFocusPath || currentPath || "/");
     const currentIndex = visibleRows.findIndex((row) => row.path === activePath);
     const safeIndex = currentIndex >= 0 ? currentIndex : 0;
     const row = visibleRows[safeIndex];
@@ -287,14 +303,28 @@ export function DirectoryTree({
     if (e.key === "ArrowDown") {
       e.preventDefault();
       const next = visibleRows[Math.min(safeIndex + 1, visibleRows.length - 1)];
-      if (next) setFocusPath(next.path);
+      if (next) focusRow(next.path);
       return;
     }
 
     if (e.key === "ArrowUp") {
       e.preventDefault();
       const prev = visibleRows[Math.max(safeIndex - 1, 0)];
-      if (prev) setFocusPath(prev.path);
+      if (prev) focusRow(prev.path);
+      return;
+    }
+
+    if (e.key === "Home") {
+      e.preventDefault();
+      const first = visibleRows[0];
+      if (first) focusRow(first.path);
+      return;
+    }
+
+    if (e.key === "End") {
+      e.preventDefault();
+      const last = visibleRows[visibleRows.length - 1];
+      if (last) focusRow(last.path);
       return;
     }
 
@@ -317,9 +347,9 @@ export function DirectoryTree({
           return next;
         });
       } else if (row.parent) {
-        setFocusPath(row.parent);
+        focusRow(row.parent);
       } else if (row.path !== "/") {
-        setFocusPath(parentPath(row.path));
+        focusRow(parentPath(row.path));
       }
       return;
     }
@@ -334,18 +364,18 @@ export function DirectoryTree({
 
   return (
     <div className="h-full w-full flex flex-col overflow-hidden rounded-lg border border-border bg-background/80 shadow-sm">
-      <div className="px-2 py-1 flex items-center border-b border-border bg-muted/30 text-xs font-medium text-muted-foreground backdrop-blur-sm supports-[backdrop-filter]:bg-background/55">
+      <div
+        id={headingId}
+        className="px-2 py-1 flex items-center border-b border-border bg-muted/30 text-xs font-medium text-muted-foreground backdrop-blur-sm supports-[backdrop-filter]:bg-background/55"
+      >
         {t('directoryTree.directories')}
       </div>
+      {/* eslint-disable-next-line jsx-a11y/interactive-supports-focus -- WAI-ARIA roving tabindex places tabIndex={0} on the active role="treeitem" */}
       <div
         ref={scrollContainerRef}
-        className={cn(
-          "flex-1 min-h-0 overflow-auto p-1.5 outline-none [scrollbar-gutter:stable]",
-          FOCUS_VISIBLE_RING_CLASS,
-          "focus-visible:ring-inset",
-        )}
+        className="flex-1 min-h-0 overflow-auto p-1.5 [scrollbar-gutter:stable]"
         role="tree"
-        tabIndex={0}
+        aria-labelledby={headingId}
         onKeyDown={handleKeyDown}
         data-testid="directory-tree"
       >
@@ -355,11 +385,32 @@ export function DirectoryTree({
           const isExpanded = expanded.has(row.path);
           const isLoading = loading.has(row.path);
           const isSelected = row.path === selectedPath;
-          const isFocused = row.path === focusPath;
+          const isFocused = row.path === activeFocusPath;
           const canExpand = row.path === "/" || !hasLoadedChildren || childCount > 0;
 
           return (
-            <div key={row.path} role="treeitem" aria-selected={isSelected} aria-expanded={canExpand ? isExpanded : undefined}>
+            <div
+              key={row.path}
+              role="treeitem"
+              tabIndex={isFocused ? 0 : -1}
+              aria-label={row.name}
+              aria-level={row.depth + 1}
+              aria-selected={isSelected}
+              aria-expanded={canExpand ? isExpanded : undefined}
+              onFocus={() => setFocusPath(row.path)}
+              ref={(element) => {
+                if (element) {
+                  rowRefs.current.set(row.path, element);
+                } else {
+                  rowRefs.current.delete(row.path);
+                }
+              }}
+              className={cn(
+                "rounded-sm",
+                FOCUS_VISIBLE_RING_CLASS,
+                "focus-visible:ring-inset",
+              )}
+            >
               <div
                 className={`group flex items-center rounded-sm ${
                   isSelected
@@ -370,14 +421,13 @@ export function DirectoryTree({
                 }`}
                 style={{ paddingLeft: `${row.depth * 14 + 4}px` }}
                 data-testid={`tree-row-${row.path}`}
-                  ref={(element) => {
-                    rowRefs.current.set(row.path, element);
-                  }}
               >
                 <Button
                   variant="ghost"
                   size="icon"
-                    className="h-6 w-6 shrink-0"
+                  tabIndex={-1}
+                  aria-hidden="true"
+                  className="h-6 w-6 shrink-0"
                   onClick={(e) => {
                     e.stopPropagation();
                     if (canExpand) {
@@ -395,6 +445,8 @@ export function DirectoryTree({
 
                 <button
                   type="button"
+                  tabIndex={-1}
+                  aria-hidden="true"
                   className="flex-1 min-w-0 h-6 pr-2 text-left text-sm flex items-center gap-2"
                   onClick={() => {
                     setFocusPath(row.path);

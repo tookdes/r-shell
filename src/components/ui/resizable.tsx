@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import { useTranslation } from "react-i18next";
 import { GripVerticalIcon } from "lucide-react";
 import {
   PanelGroup as ResizablePrimitivePanelGroup,
@@ -9,7 +10,7 @@ import {
   disableGlobalCursorStyles,
 } from "react-resizable-panels";
 
-import { cn } from "./utils";
+import { cn, FOCUS_VISIBLE_RING_CLASS } from "./utils";
 
 // Library injects `*{cursor: ew-resize !important}` (and e/w/move variants) while the
 // pointer is within hit-area margins. That makes the cursor flip twice when crossing a
@@ -41,19 +42,24 @@ function ResizablePanel({
 function ResizableHandle({
   withHandle,
   className,
+  "aria-label": ariaLabel,
   ...props
 }: React.ComponentProps<typeof ResizablePrimitivePanelResizeHandle> & {
   withHandle?: boolean;
 }) {
+  const { t } = useTranslation();
+
   return (
     <ResizablePrimitivePanelResizeHandle
       data-slot="resizable-handle"
+      aria-label={ariaLabel ?? t("common.resizePanels")}
       // No invisible hover band outside the handle: default fine margin is 5px and
       // causes cursor change before the pointer reaches the visible line.
       hitAreaMargins={{ fine: 0, coarse: 4 }}
       className={cn(
         // Physical hit box = cursor zone (one change only). Paint a 1px rule in the center.
-        "relative z-10 flex shrink-0 items-center justify-center outline-hidden",
+        "relative z-10 flex shrink-0 items-center justify-center rounded-xs",
+        FOCUS_VISIBLE_RING_CLASS,
         "bg-transparent",
         // Horizontal panel groups → vertical separator
         "w-1.5 cursor-col-resize",

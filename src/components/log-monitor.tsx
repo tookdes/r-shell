@@ -40,7 +40,9 @@ import {
 } from "lucide-react";
 import { Button } from "./ui/button";
 import { IconButton } from "./ui/icon-button";
+import { IconToggle } from "./ui/icon-toggle";
 import { Input } from "./ui/input";
+import { FOCUS_VISIBLE_RING_CLASS } from "./ui/utils";
 
 import {
   Select,
@@ -51,7 +53,6 @@ import {
   SelectTrigger,
   SelectValue,
 } from "./ui/select";
-import { Toggle } from "./ui/toggle";
 import { Separator } from "./ui/separator";
 import {
   Tooltip,
@@ -909,26 +910,31 @@ export function LogMonitor({
               className="h-7 text-xs pl-7 pr-7"
             />
             {searchTerm && (
-              <button
-                className="absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+              <IconButton
+                variant="ghost"
+                size="icon"
+                className="absolute right-0.5 top-1/2 -translate-y-1/2 h-6 w-6 text-muted-foreground hover:text-foreground"
+                aria-label={t('logMonitor.a11y.clearSearch')}
+                title={t('logMonitor.a11y.clearSearch')}
                 onClick={() => setSearchTerm("")}
               >
                 <X className="h-3 w-3" />
-              </button>
+              </IconButton>
             )}
           </div>
 
           {/* Regex toggle */}
           <Tooltip>
             <TooltipTrigger asChild>
-              <Toggle
+              <IconToggle
                 size="sm"
                 pressed={isRegex}
                 onPressedChange={setIsRegex}
+                aria-label={t('logMonitor.toggleRegex')}
                 className="h-7 w-7 shrink-0 text-[10px] font-mono data-[state=on]:bg-primary data-[state=on]:text-primary-foreground"
               >
-                .*
-              </Toggle>
+                <span>.*</span>
+              </IconToggle>
             </TooltipTrigger>
             <TooltipContent side="bottom">{t('logMonitor.toggleRegex')}</TooltipContent>
           </Tooltip>
@@ -944,8 +950,11 @@ export function LogMonitor({
               <Tooltip key={level}>
                 <TooltipTrigger asChild>
                   <button
+                    type="button"
+                    aria-pressed={active}
                     className={cn(
                       "h-6 min-w-6 px-1.5 rounded text-[10px] font-semibold border border-border transition-all shrink-0",
+                      FOCUS_VISIBLE_RING_CLASS,
                       active ? colors.badge : "border-transparent text-muted-foreground/50 hover:text-muted-foreground"
                     )}
                     onClick={() => toggleLevel(level)}

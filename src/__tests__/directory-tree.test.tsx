@@ -65,7 +65,7 @@ describe("DirectoryTree", () => {
     expect(onNavigate).toHaveBeenCalledWith("/home");
   });
 
-  it("supports keyboard navigation and enter-to-navigate", async () => {
+  it("supports keyboard navigation, roving tabindex, and enter-to-navigate", async () => {
     const onNavigate = vi.fn();
 
     render(
@@ -78,12 +78,32 @@ describe("DirectoryTree", () => {
 
     await screen.findByLabelText("Navigate to /home");
 
-    const tree = screen.getByTestId("directory-tree");
-    tree.focus();
+    const tree = screen.getByRole("tree", { name: "Directories" });
+    expect(tree.hasAttribute("tabindex")).toBe(false);
 
-    fireEvent.keyDown(tree, { key: "ArrowDown" });
-    fireEvent.keyDown(tree, { key: "Enter" });
+    const items = screen.getAllByRole("treeitem");
+    expect(items).toHaveLength(3);
+    expect(items[0].tabIndex).toBe(0);
+    expect(items[1].tabIndex).toBe(-1);
+    expect(items[2].tabIndex).toBe(-1);
 
+    // Inner pointer-only buttons must not be in the Tab order or accessibility tree
+    const innerButtons = tree.querySelectorAll("button");
+    expect(innerButtons.length).toBeGreaterThan(0);
+    for (const btn of innerButtons) {
+      expect(btn.tabIndex).toBe(-1);
+      expect(btn.getAttribute("aria-hidden")).toBe("true");
+    }
+
+    items[0].focus();
+    expect(document.activeElement).toBe(items[0]);
+
+    fireEvent.keyDown(items[0], { key: "ArrowDown" });
+    expect(document.activeElement).toBe(items[1]);
+    expect(items[0].tabIndex).toBe(-1);
+    expect(items[1].tabIndex).toBe(0);
+
+    fireEvent.keyDown(items[1], { key: "Enter" });
     expect(onNavigate).toHaveBeenCalledWith("/home");
   });
 

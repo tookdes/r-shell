@@ -11,6 +11,7 @@ import { Badge } from './ui/badge';
 import { ScrollArea } from './ui/scroll-area';
 import { LineChart, Line, AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, ReferenceLine } from 'recharts';
 import { IconButton } from './ui/icon-button';
+import { SortableColumnHeader } from './ui/sortable-column-header';
 import {
   AlertDialog,
   AlertDialogAction,
@@ -1207,24 +1208,24 @@ export function SystemMonitor({ connectionId, active = true }: SystemMonitorProp
                   <thead className="[&_tr]:border-b [&_tr]:border-border">
                     <tr className="border-b border-border transition-colors">
                       <th className="sticky top-0 z-10 bg-background text-foreground h-7 px-1 text-left align-middle font-medium whitespace-nowrap text-[11px]">{t('systemMonitor.pid')}</th>
-                      <th 
-                        className="sticky top-0 z-10 bg-background text-foreground h-7 px-1 text-left align-middle font-medium whitespace-nowrap text-[11px] cursor-pointer hover:bg-muted/50 select-none"
-                        onClick={() => setProcessSortBy('cpu')}
-                      >
-                        <div className="flex items-center gap-0.5">
-                        {t('systemMonitor.cpu')}
-                        {processSortBy === 'cpu' && <ArrowDown className="w-2.5 h-2.5" />}
-                      </div>
-                    </th>
-                    <th 
-                      className="sticky top-0 z-10 bg-background text-foreground h-7 px-1 text-left align-middle font-medium whitespace-nowrap text-[11px] cursor-pointer hover:bg-muted/50 select-none"
-                      onClick={() => setProcessSortBy('mem')}
-                    >
-                      <div className="flex items-center gap-0.5">
-                        {t('systemMonitor.mem')}
-                          {processSortBy === 'mem' && <ArrowDown className="w-2.5 h-2.5" />}
-                        </div>
-                      </th>
+                      <SortableColumnHeader
+                        as="th"
+                        label={t('systemMonitor.cpu')}
+                        sortDirection={processSortBy === 'cpu' ? 'desc' : null}
+                        onSort={() => setProcessSortBy('cpu')}
+                        sortIcon={processSortBy === 'cpu' ? <ArrowDown className="w-2.5 h-2.5" aria-hidden="true" /> : undefined}
+                        className="sticky top-0 z-10 bg-background text-foreground h-7 px-1 text-left align-middle font-medium whitespace-nowrap text-[11px] hover:bg-muted/50"
+                        buttonClassName="gap-0.5 h-full"
+                      />
+                      <SortableColumnHeader
+                        as="th"
+                        label={t('systemMonitor.mem')}
+                        sortDirection={processSortBy === 'mem' ? 'desc' : null}
+                        onSort={() => setProcessSortBy('mem')}
+                        sortIcon={processSortBy === 'mem' ? <ArrowDown className="w-2.5 h-2.5" aria-hidden="true" /> : undefined}
+                        className="sticky top-0 z-10 bg-background text-foreground h-7 px-1 text-left align-middle font-medium whitespace-nowrap text-[11px] hover:bg-muted/50"
+                        buttonClassName="gap-0.5 h-full"
+                      />
                       <th className="sticky top-0 z-10 bg-background text-foreground h-7 px-1 text-left align-middle font-medium whitespace-nowrap text-[11px]">{t('systemMonitor.command')}</th>
                       <th className="sticky top-0 z-10 bg-background text-foreground h-7 px-1 text-left align-middle font-medium whitespace-nowrap text-[11px] w-8"></th>
                     </tr>
