@@ -3,13 +3,18 @@ import { useTranslation } from 'react-i18next';
 import { invoke } from '@tauri-apps/api/core';
 import { readText as readClipboardText, writeText as writeClipboardText } from '@tauri-apps/plugin-clipboard-manager';
 import { toast } from 'sonner';
-import { DesktopToolbar } from './desktop-toolbar';
+import { DesktopToolbar, type DesktopToolbarHandle } from './desktop-toolbar';
 import { computeFitScale, translateCoordinates } from '@/lib/desktop-utils';
 import { getWebSocketUrl } from '@/lib/websocket-endpoint';
 import { Monitor, RefreshCw } from 'lucide-react';
 import { Button } from './ui/button';
 import { cn, FOCUS_VISIBLE_RING_CLASS } from './ui/utils';
 import { announce } from '@/lib/live-announcer';
+import {
+  escapeFocusFromView,
+  isFocusEscapeKey,
+  isKeyboardInputModality,
+} from '@/lib/focus-escape';
 
 interface DesktopViewerProps {
   connectionId: string;
@@ -31,7 +36,10 @@ export function DesktopViewer({
   const { t } = useTranslation();
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
+  const toolbarRef = useRef<DesktopToolbarHandle>(null);
   const pressedKeysRef = useRef(new Set<number>());
+  const focusHintId = React.useId();
+  const [showFocusHint, setShowFocusHint] = useState(false);
 
   const [desktopWidth] = useState(1024);
   const [desktopHeight] = useState(768);
@@ -167,9 +175,50 @@ export function DesktopViewer({
   const displayedWidth = desktopWidth * scale;
   const displayedHeight = desktopHeight * scale;
 
+  // Release all held remote keys (used on blur and before escaping focus)
+  const releasePressedKeys = useCallback(() => {
+    for (const keyCode of pressedKeysRef.current) {
+      invoke('desktop_send_key', {
+        connectionId,
+        keyCode,
+        down: false,
+      }).catch(() => {});
+    }
+    pressedKeysRef.current.clear();
+  }, [connectionId]);
+
+  const handleEscapeToHost = useCallback(
+    (reverse: boolean) => {
+      escapeFocusFromView(containerRef.current, {
+        reverse,
+        fallbackTabId: connectionId,
+      });
+    },
+    [connectionId],
+  );
+
+  const handleToolbarDismiss = useCallback(() => {
+    containerRef.current?.focus();
+  }, []);
+
   // Handle keyboard events — forward to backend
   const handleKeyDown = useCallback((e: React.KeyboardEvent) => {
     if (!isConnected || e.target !== e.currentTarget) return;
+
+    // Intercept F6 / Shift+F6 before forwarding keys to the remote guest
+    if (isFocusEscapeKey(e)) {
+      e.preventDefault();
+      e.stopPropagation();
+      releasePressedKeys();
+      if (!e.shiftKey) {
+        const focusedToolbar = toolbarRef.current?.revealAndFocus() ?? false;
+        if (focusedToolbar) {
+          return;
+        }
+      }
+      handleEscapeToHost(e.shiftKey);
+      return;
+    }
 
     // Intercept Ctrl+V for clipboard paste: read local clipboard and send to remote
     if ((e.ctrlKey || e.metaKey) && e.key === 'v') {
@@ -193,10 +242,11 @@ export function DesktopViewer({
       keyCode: e.keyCode,
       down: true,
     }).catch(() => {/* ignore errors for input events */});
-  }, [connectionId, isConnected]);
+  }, [connectionId, isConnected, releasePressedKeys, handleEscapeToHost, t]);
 
   const handleKeyUp = useCallback((e: React.KeyboardEvent) => {
     if (!isConnected || e.target !== e.currentTarget) return;
+    if (isFocusEscapeKey(e)) return;
     e.preventDefault();
     pressedKeysRef.current.delete(e.keyCode);
     invoke('desktop_send_key', {
@@ -208,15 +258,21 @@ export function DesktopViewer({
 
   // Release all keys on blur
   const handleBlur = useCallback(() => {
-    for (const keyCode of pressedKeysRef.current) {
-      invoke('desktop_send_key', {
-        connectionId,
-        keyCode,
-        down: false,
-      }).catch(() => {});
+    releasePressedKeys();
+    setShowFocusHint(false);
+  }, [releasePressedKeys]);
+
+  const handleFocus = useCallback((e: React.FocusEvent<HTMLDivElement>) => {
+    if (e.target !== e.currentTarget) return;
+    if (isKeyboardInputModality()) {
+      setShowFocusHint(true);
+      announce(t('desktopViewer.focusExitHint'), {
+        politeness: 'polite',
+        throttleKey: 'focus-escape:desktop',
+        throttleMs: Number.POSITIVE_INFINITY,
+      });
     }
-    pressedKeysRef.current.clear();
-  }, [connectionId]);
+  }, [t]);
 
   // Handle mouse events
   const getRemoteCoords = useCallback((e: React.MouseEvent) => {
@@ -354,18 +410,22 @@ export function DesktopViewer({
       ref={containerRef}
       role="application"
       aria-label={connectionName}
+      aria-describedby={focusHintId}
       className={cn(
-        'h-full w-full relative bg-black outline-none',
+        'group h-full w-full relative bg-black outline-none',
         FOCUS_VISIBLE_RING_CLASS,
         'focus-visible:ring-inset',
       )}
       // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- Remote desktop viewport requires keyboard focus
       tabIndex={0}
+      onMouseDownCapture={() => setShowFocusHint(false)}
+      onFocus={handleFocus}
       onKeyDown={handleKeyDown}
       onKeyUp={handleKeyUp}
       onBlur={handleBlur}
     >
       <DesktopToolbar
+        ref={toolbarRef}
         protocol={protocol}
         scalingMode={scalingMode}
         isFullScreen={isFullScreen}
@@ -373,7 +433,20 @@ export function DesktopViewer({
         onSendCtrlAltDel={handleSendCtrlAltDel}
         onToggleFullScreen={handleToggleFullScreen}
         onDisconnect={handleDisconnect}
+        onDismiss={handleToolbarDismiss}
+        onFocusEscape={handleEscapeToHost}
       />
+
+      <div
+        id={focusHintId}
+        data-focus-escape-hint="desktop"
+        className={cn(
+          'pointer-events-none absolute bottom-2 right-2 z-30 rounded border border-border bg-background/95 px-2 py-0.5 text-[11px] font-medium text-foreground shadow-sm transition-opacity duration-150',
+          showFocusHint ? 'opacity-100' : 'opacity-0 group-focus-visible:opacity-100',
+        )}
+      >
+        {t('desktopViewer.focusExitHint')}
+      </div>
 
       {/* Loading overlay */}
       {isLoading && (
