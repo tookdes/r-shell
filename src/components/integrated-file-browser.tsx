@@ -1571,7 +1571,7 @@ export function IntegratedFileBrowser({ connectionId, host: _host, isConnected, 
           </IconButton>
 
           {/* Breadcrumb / Editable address bar */}
-          <div className={`mx-1 flex h-6 min-w-0 flex-1 items-center rounded-md border border-border bg-muted/50 px-1.5 shadow-inner hover:border-border ${isEditingPath ? 'focus-within:border-ring focus-within:ring-ring/50 focus-within:ring-[3px]' : ''}`}>
+          <div className={`mx-1 flex min-h-6 min-w-0 flex-1 items-center rounded-md border border-border bg-muted/50 px-1.5 shadow-inner hover:border-border ${isEditingPath ? 'focus-within:border-ring focus-within:ring-ring/50 focus-within:ring-[3px]' : ''}`}>
             {isEditingPath ? (
               <input
                 ref={pathInputRef}
@@ -1599,11 +1599,11 @@ export function IntegratedFileBrowser({ connectionId, host: _host, isConnected, 
                     )}
                     <button
                       type="button"
-                      className="max-w-[120px] truncate rounded px-0.5 text-[11px] text-muted-foreground transition hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      className="inline-flex min-h-6 min-w-6 max-w-[120px] items-center justify-center rounded px-1.5 text-[11px] text-muted-foreground transition hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                       onClick={() => navigateTo(seg.path)}
                       title={seg.path}
                     >
-                      {seg.label}
+                      <span className="truncate">{seg.label}</span>
                     </button>
                   </React.Fragment>
                 ))}
