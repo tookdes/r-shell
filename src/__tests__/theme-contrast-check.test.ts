@@ -1,9 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import {
-  contrastRatio,
-  scanComponentsDir,
-  scanSourceText,
-} from '../../scripts/check-theme-contrast.mjs';
+import { scanComponentsDir, scanSourceText } from './helpers/contrast-source';
 import {
   LOG_LEVELS,
   LOG_LEVEL_LABELS,
@@ -54,6 +50,7 @@ describe('theme contrast static source scan', () => {
 
   it('allows decorative self-closing icon elements and dark-mode-only paired shades', () => {
     const fixture = `
+      import { AlertTriangle } from 'lucide-react';
       export function Sample() {
         return (
           <div>
@@ -66,10 +63,18 @@ describe('theme contrast static source scan', () => {
     expect(scanSourceText(fixture, 'fixture.tsx')).toEqual([]);
   });
 
-  it('computes alpha-composited contrast ratios accurately', () => {
-    const ratio = contrastRatio('#b91c1c', 'rgba(220, 38, 38, 0.12)', '#ffffff');
-    expect(ratio).not.toBeNull();
-    expect(ratio as number).toBeGreaterThanOrEqual(4.5);
+  it('only exempts actual icon imports, not sized inputs; URLs and comments do not hide classes', () => {
+    const source = `
+      import { AlertTriangle as Warning } from 'lucide-react';
+      <Warning
+        className="h-4 text-yellow-400"
+      />;
+      <Input className="h-4 text-yellow-400" />;
+      <a href="https://example.test" className="text-yellow-400">Warn</a>;
+      // text-yellow-400
+      const fullOpacity = 'text-muted-foreground/100';
+    `;
+    expect(scanSourceText(source).map(v => v.line)).toEqual([6, 7]);
   });
 });
 

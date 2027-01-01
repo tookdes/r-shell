@@ -2,25 +2,22 @@
 
 /**
  * Checks WCAG 2.2 Level AA contrast ratios for light (:root) and dark (.dark)
- * semantic theme tokens in src/styles/globals.css, and runs a static source scan
- * over src/components/ to reject uncalibrated Tailwind text shades (-200..-500)
- * and opacity-reduced text-muted-foreground utilities on text elements.
+ * semantic theme tokens in src/styles/globals.css. Component source-policy
+ * checks use the TypeScript parser in the frontend test suite.
  *
  * - Normal text pairs (SC 1.4.3): minimum 4.5:1
  * - Non-text UI pairs (SC 1.4.11): minimum 3.0:1
  *
- * Exits with code 1 if any token is missing/invalid, any pair fails, or any
- * disallowed utility class is found on a text element.
+ * Exits with code 1 if any token is missing/invalid, any pair fails.
  */
 
-import { readdirSync, readFileSync } from 'fs';
-import { resolve, dirname, relative, join } from 'path';
+import { readFileSync } from 'fs';
+import { resolve, dirname } from 'path';
 import { fileURLToPath } from 'url';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(__dirname, '..');
 const cssPath = resolve(repoRoot, 'src', 'styles', 'globals.css');
-const componentsDir = resolve(repoRoot, 'src', 'components');
 
 export const TEXT_MIN_RATIO = 4.5;
 export const NON_TEXT_MIN_RATIO = 3.0;
@@ -98,21 +95,6 @@ export const NON_TEXT_PAIRS = [
     [`--status-${role}-border`, '--card'],
   ]),
 ];
-
-const TAILWIND_PALETTE_PATTERN =
-  'red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|rose|slate|gray|zinc|neutral|stone';
-
-const DISALLOWED_TEXT_PATTERNS = [
-  new RegExp(
-    `(?<!dark:)(?<![\\w-])text-(?:${TAILWIND_PALETTE_PATTERN})-(?:200|300|400|500)\\b`,
-    'g',
-  ),
-  /(?<![\w-])text-muted-foreground\/\d+\b/g,
-];
-
-const SELF_CLOSING_COMPONENT_REGEX = /<[A-Z][A-Za-z0-9]*\b[^>]*\/>/g;
-const ICON_SIZE_REGEX = /\b(?:h|w|size)-(?:\d+(?:\.\d+)?|\[[^\]]+\])\b/;
-const TEXT_SIZE_REGEX = /\btext-(?:xs|sm|base|lg|xl|\d*xl|\[[^\]]+\])\b/;
 
 export function stripCssComments(css) {
   return css.replace(/\/\*[\s\S]*?\*\//g, '');
@@ -199,7 +181,7 @@ export function contrastRatio(colorA, colorB, baseColor = null) {
   let effectiveBg = parsedB;
   if (baseColor !== null) {
     const parsedBase = typeof baseColor === 'string' ? parseColor(baseColor) : baseColor;
-    if (!parsedBase) {
+    if (!parsedBase || parsedBase[3] !== 1) {
       return null;
     }
     effectiveBg = parsedB[3] < 1 ? compositeOver(parsedB, parsedBase) : parsedB;
@@ -262,115 +244,6 @@ export function evaluateTheme(themeName, tokens) {
   return failures;
 }
 
-function isInsideDecorativeIcon(line, matchIndex) {
-  for (const tagMatch of line.matchAll(SELF_CLOSING_COMPONENT_REGEX)) {
-    const start = tagMatch.index;
-    const end = start + tagMatch[0].length;
-    if (matchIndex >= start && matchIndex < end) {
-      const tagText = tagMatch[0];
-      if (ICON_SIZE_REGEX.test(tagText) && !TEXT_SIZE_REGEX.test(tagText)) {
-        return true;
-      }
-    }
-  }
-  return false;
-}
-
-function stripLineComments(line, state) {
-  let result = '';
-  let i = 0;
-  while (i < line.length) {
-    if (state.inBlockComment) {
-      const endIdx = line.indexOf('*/', i);
-      if (endIdx === -1) {
-        return result;
-      }
-      state.inBlockComment = false;
-      i = endIdx + 2;
-      continue;
-    }
-
-    if (line[i] === '/' && line[i + 1] === '/') {
-      break;
-    }
-
-    if (line[i] === '/' && line[i + 1] === '*') {
-      state.inBlockComment = true;
-      i += 2;
-      continue;
-    }
-
-    result += line[i];
-    i += 1;
-  }
-  return result;
-}
-
-/**
- * Scans a TSX/TS source string for disallowed uncalibrated Tailwind text shades
- * (-200 through -500) and opacity-reduced text-muted-foreground/* classes on
- * non-icon elements.
- */
-export function scanSourceText(source, filePath = '<inline>') {
-  const violations = [];
-  const lines = source.split(/\r?\n/);
-  const commentState = { inBlockComment: false };
-
-  for (let lineIdx = 0; lineIdx < lines.length; lineIdx += 1) {
-    const rawLine = lines[lineIdx];
-    const codeLine = stripLineComments(rawLine, commentState);
-    if (!codeLine.trim()) continue;
-
-    for (const pattern of DISALLOWED_TEXT_PATTERNS) {
-      pattern.lastIndex = 0;
-      for (const match of codeLine.matchAll(pattern)) {
-        const matchIndex = match.index ?? 0;
-        if (isInsideDecorativeIcon(codeLine, matchIndex)) {
-          continue;
-        }
-        violations.push({
-          filePath,
-          line: lineIdx + 1,
-          column: matchIndex + 1,
-          token: match[0],
-          lineText: rawLine.trim(),
-        });
-      }
-    }
-  }
-
-  return violations;
-}
-
-function collectSourceFiles(dir) {
-  const files = [];
-  for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    const fullPath = join(dir, entry.name);
-    if (entry.isDirectory()) {
-      if (entry.name === '__tests__') continue;
-      files.push(...collectSourceFiles(fullPath));
-    } else if (
-      (entry.name.endsWith('.tsx') || entry.name.endsWith('.ts')) &&
-      !entry.name.endsWith('.test.ts') &&
-      !entry.name.endsWith('.test.tsx')
-    ) {
-      files.push(fullPath);
-    }
-  }
-  return files;
-}
-
-export function scanComponentsDir(dir = componentsDir) {
-  const files = collectSourceFiles(dir);
-  const violations = [];
-  for (const file of files) {
-    const content = readFileSync(file, 'utf-8');
-    const relPath = relative(repoRoot, file).replace(/\\/g, '/');
-    violations.push(...scanSourceText(content, relPath));
-  }
-  return { fileCount: files.length, violations };
-}
-
 function runCli() {
   const css = stripCssComments(readFileSync(cssPath, 'utf-8'));
   const themes = [
@@ -379,10 +252,9 @@ function runCli() {
   ];
 
   const tokenFailures = themes.flatMap(({ name, tokens }) => evaluateTheme(name, tokens));
-  const { fileCount, violations: sourceViolations } = scanComponentsDir(componentsDir);
   const totalChecksPerTheme = TEXT_PAIRS.length + NON_TEXT_PAIRS.length;
 
-  const totalFailures = tokenFailures.length + sourceViolations.length;
+  const totalFailures = tokenFailures.length;
   if (totalFailures > 0) {
     console.error(
       `Theme contrast check failed (${totalFailures} failure${totalFailures === 1 ? '' : 's'}):`,
@@ -390,16 +262,11 @@ function runCli() {
     for (const failure of tokenFailures) {
       console.error(`  ✗ ${failure}`);
     }
-    for (const violation of sourceViolations) {
-      console.error(
-        `  ✗ [source] ${violation.filePath}:${violation.line}:${violation.column}: disallowed low-contrast text utility "${violation.token}"`,
-      );
-    }
     process.exit(1);
   }
 
   console.log(
-    `✓ Theme contrast check passed (${TEXT_PAIRS.length} text pairs >= ${TEXT_MIN_RATIO}:1 and ${NON_TEXT_PAIRS.length} non-text UI pairs >= ${NON_TEXT_MIN_RATIO}:1 in both :root and .dark; ${totalChecksPerTheme * themes.length} token checks; ${fileCount} component files scanned with 0 violations).`,
+    `✓ Theme contrast check passed (${TEXT_PAIRS.length} text pairs >= ${TEXT_MIN_RATIO}:1 and ${NON_TEXT_PAIRS.length} non-text UI pairs >= ${NON_TEXT_MIN_RATIO}:1 in both :root and .dark; ${totalChecksPerTheme * themes.length} token checks).`,
   );
   process.exit(0);
 }
