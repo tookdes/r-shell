@@ -584,6 +584,9 @@ export function FileBrowserView({
     return () => clearInterval(interval);
   }, []);
 
+  const handleFocusLocal = useCallback(() => setActivePanel("local"), []);
+  const handleFocusRemote = useCallback(() => setActivePanel("remote"), []);
+
   // ------ Disconnected overlay ------
   if (!isConnected) {
     return (
@@ -636,7 +639,7 @@ export function FileBrowserView({
               onOpenInOS={openInOS}
               onTransferToOther={enqueueUpload}
               onTransferDirectoryToOther={handleUploadDirectory}
-              onFocus={() => setActivePanel("local")}
+              onFocus={handleFocusLocal}
               showPermissions={false}
             />
           </ResizablePanel>
@@ -683,7 +686,7 @@ export function FileBrowserView({
               onCreateDirectory={createRemoteDirectory}
               onTransferToOther={enqueueDownload}
               onTransferDirectoryToOther={handleDownloadDirectory}
-              onFocus={() => setActivePanel("remote")}
+              onFocus={handleFocusRemote}
               showPermissions={true}
               disabled={!isConnected}
               onOsFilesDropped={handleOsFilesDropped}

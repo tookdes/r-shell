@@ -291,6 +291,7 @@ describe('IntegratedFileBrowser directory download', () => {
       />,
     );
 
+    fireEvent.contextMenu(await screen.findByText('release files'));
     fireEvent.click(await screen.findByRole('button', { name: 'Download directory' }));
 
     expect(mocks.open).toHaveBeenCalledWith({ directory: true });
