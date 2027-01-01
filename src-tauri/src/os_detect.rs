@@ -227,7 +227,167 @@ fn classify_family(id: &str, id_like: &str, uname: &str) -> OsFamily {
 
 // ─── Distro-aware command builders ───────────────────────────────────────────
 
+/// Section markers emitted by `OsInfo::system_stats_cmd()` so the backend
+/// parser can unambiguously extract each metric from a single SSH round-trip.
+pub const STATS_MARKER_CPU: &str = "===RSHELL_STATS_CPU===";
+pub const STATS_MARKER_MEM: &str = "===RSHELL_STATS_MEM===";
+pub const STATS_MARKER_SWAP: &str = "===RSHELL_STATS_SWAP===";
+pub const STATS_MARKER_DISK: &str = "===RSHELL_STATS_DISK===";
+pub const STATS_MARKER_UPTIME: &str = "===RSHELL_STATS_UPTIME===";
+pub const STATS_MARKER_LOAD: &str = "===RSHELL_STATS_LOAD===";
+pub const STATS_MARKER_END: &str = "===RSHELL_STATS_END===";
+
 impl OsInfo {
+    /// Single-round-trip compound command that collects CPU, memory, swap,
+    /// disk, uptime, and load average in clearly delimited tagged sections.
+    ///
+    /// Deduplicates remote utility calls (`free -m` / `/proc/meminfo` once for
+    /// memory + swap; `uptime` / `/proc/loadavg` once for uptime + load
+    /// average), isolates each section so a missing tool only defaults that
+    /// metric, and avoids bash-only constructs so it runs cleanly under `sh`,
+    /// BusyBox `ash`, and macOS `zsh`.
+    pub fn system_stats_cmd(&self) -> &'static str {
+        match self.family {
+            OsFamily::MacOS => {
+                r#"(
+printf '\n===RSHELL_STATS_CPU===\n'
+top -l2 -s1 -n0 2>/dev/null | awk '/CPU usage/{gsub(/%/,""); c=$7} END{if(c!="") print 100-c}'
+printf '\n===RSHELL_STATS_MEM===\n'
+_mem=$(sysctl -n hw.memsize 2>/dev/null || echo 0)
+vm_stat 2>/dev/null | awk -v mem="$_mem" 'NR==1{gsub(/[^0-9]/,"");p=$0} /^Pages free/{gsub(/\./,"");fr=$NF} /^Pages (active|wired down|occupied by compressor)/{gsub(/\./,"");u+=$NF} END{if(p>0 && mem>0){t=mem/1048576; used=u*p/1048576; free=fr*p/1048576; printf "%d %d %d %d\n", t, used, free, free}}'
+printf '\n===RSHELL_STATS_SWAP===\n'
+sysctl vm.swapusage 2>/dev/null | awk '{gsub(/M/,""); printf "%d %d %d\n", $4, $7, $10}'
+printf '\n===RSHELL_STATS_DISK===\n'
+df -h / 2>/dev/null | awk 'NR==2{printf "%s %s %s %s\n", $2,$3,$4,$5}'
+_u=$(uptime 2>/dev/null)
+printf '\n===RSHELL_STATS_UPTIME===\n'
+printf '%s\n' "$_u" | sed 's/.*up /up /' | sed 's/,.*//'
+printf '\n===RSHELL_STATS_LOAD===\n'
+printf '%s\n' "$_u" | awk -F'load averages?:' 'NF>1{gsub(/^[ \t]+|[ \t]+$/,"",$2); print $2}'
+printf '\n===RSHELL_STATS_END===\n'
+)"#
+            }
+            OsFamily::Bsd => {
+                r#"(
+printf '\n===RSHELL_STATS_CPU===\n'
+top -b 2>/dev/null | awk '/^CPU:/{if(match($0, /[0-9.]+% idle/)) {s=substr($0, RSTART, RLENGTH); gsub(/[^0-9.]/,"",s); print 100 - s; exit}}'
+_free=$(free -m 2>/dev/null)
+if [ -n "$_free" ]; then
+  printf '\n===RSHELL_STATS_MEM===\n'
+  printf '%s\n' "$_free" | awk 'NR==2{printf "%s %s %s %s\n", $2,$3,$4,$7}'
+  printf '\n===RSHELL_STATS_SWAP===\n'
+  printf '%s\n' "$_free" | awk 'NR==3{printf "%s %s %s\n", $2,$3,$4}'
+else
+  printf '\n===RSHELL_STATS_MEM===\n'
+  _ps=$(sysctl -n vm.stats.vm.v_page_size 2>/dev/null)
+  _tot=$(sysctl -n hw.physmem 2>/dev/null)
+  _fr=$(sysctl -n vm.stats.vm.v_free_count 2>/dev/null)
+  _in=$(sysctl -n vm.stats.vm.v_inactive_count 2>/dev/null || echo 0)
+  if [ -n "$_ps" ] && [ -n "$_tot" ] && [ -n "$_fr" ]; then
+    awk -v ps="$_ps" -v tot="$_tot" -v fr="$_fr" -v inact="$_in" 'BEGIN{t=int(tot/1048576); f=int(fr*ps/1048576); a=int((fr+inact)*ps/1048576); u=t-a; if(u<0) u=0; printf "%d %d %d %d\n", t, u, f, a}'
+  fi
+  printf '\n===RSHELL_STATS_SWAP===\n'
+  swapinfo -m 2>/dev/null | awk 'NR>1{t+=$2; u+=$3; f+=$4} END{if(NR>1) printf "%d %d %d\n", t, u, f}'
+fi
+printf '\n===RSHELL_STATS_DISK===\n'
+df -h / 2>/dev/null | awk 'NR==2{printf "%s %s %s %s\n", $2,$3,$4,$5}'
+_u=$(uptime 2>/dev/null)
+printf '\n===RSHELL_STATS_UPTIME===\n'
+printf '%s\n' "$_u" | sed 's/.*up /up /' | sed 's/,.*//'
+printf '\n===RSHELL_STATS_LOAD===\n'
+printf '%s\n' "$_u" | awk -F'load averages?:' 'NF>1{gsub(/^[ \t]+|[ \t]+$/,"",$2); print $2}'
+printf '\n===RSHELL_STATS_END===\n'
+)"#
+            }
+            OsFamily::Alpine if !self.has_procps_top => {
+                r#"(
+printf '\n===RSHELL_STATS_CPU===\n'
+_cpu=$(top -bn1 2>/dev/null | awk '/^CPU:/{gsub(/%/,""); for(i=1;i<=NF;i++) if($(i+1)=="idle") {print 100-$i; exit}}')
+if [ -n "$_cpu" ]; then
+  printf '%s\n' "$_cpu"
+elif [ -r /proc/stat ]; then
+  awk '/^cpu /{u=$2+$4; t=$2+$3+$4+$5+$6+$7+$8; if(t>0) printf "%.1f\n", u*100/t}' /proc/stat
+fi
+_free=$(free -m 2>/dev/null)
+if [ -n "$_free" ]; then
+  printf '\n===RSHELL_STATS_MEM===\n'
+  printf '%s\n' "$_free" | awk 'NR==2{printf "%s %s %s %s\n", $2,$3,$4,$7}'
+  printf '\n===RSHELL_STATS_SWAP===\n'
+  printf '%s\n' "$_free" | awk 'NR==3{printf "%s %s %s\n", $2,$3,$4}'
+elif [ -r /proc/meminfo ]; then
+  awk '/^MemTotal:/{mt=$2} /^MemFree:/{mf=$2} /^MemAvailable:/{ma=$2} /^Buffers:/{mb=$2} /^Cached:/{mc=$2} /^SwapTotal:/{st=$2} /^SwapFree:/{sf=$2} END{mu=mt-mf-mb-mc; if(mu<0) mu=0; printf "\n===RSHELL_STATS_MEM===\n%d %d %d %d\n\n===RSHELL_STATS_SWAP===\n%d %d %d\n", mt/1024, mu/1024, mf/1024, ma/1024, st/1024, (st-sf)/1024, sf/1024}' /proc/meminfo
+else
+  printf '\n===RSHELL_STATS_MEM===\n'
+  printf '\n===RSHELL_STATS_SWAP===\n'
+fi
+printf '\n===RSHELL_STATS_DISK===\n'
+df -h / 2>/dev/null | awk 'NR==2{printf "%s %s %s %s\n", $2,$3,$4,$5}'
+_u=""
+printf '\n===RSHELL_STATS_UPTIME===\n'
+if [ -r /proc/uptime ]; then
+  awk '{d=int($1/86400); h=int($1%86400/3600); m=int($1%3600/60); if(d>0) printf "up %d day(s), %d:%02d\n", d, h, m; else printf "up %d:%02d\n", h, m}' /proc/uptime
+else
+  _u=$(uptime 2>/dev/null)
+  printf '%s\n' "$_u" | sed 's/.*up /up /' | sed 's/,.*//'
+fi
+printf '\n===RSHELL_STATS_LOAD===\n'
+if [ -r /proc/loadavg ]; then
+  awk '{printf "%s, %s, %s\n", $1,$2,$3}' /proc/loadavg
+else
+  [ -n "$_u" ] || _u=$(uptime 2>/dev/null)
+  printf '%s\n' "$_u" | awk -F'load averages?:' 'NF>1{gsub(/^[ \t]+|[ \t]+$/,"",$2); print $2}'
+fi
+printf '\n===RSHELL_STATS_END===\n'
+)"#
+            }
+            _ => {
+                r#"(
+printf '\n===RSHELL_STATS_CPU===\n'
+_cpu=$(top -bn1 2>/dev/null | awk '/Cpu\(s\)/{if(match($0, /[0-9.]+%? *id/)) {s=substr($0, RSTART, RLENGTH); gsub(/[^0-9.]/,"",s); print 100 - s; exit}}')
+if [ -n "$_cpu" ]; then
+  printf '%s\n' "$_cpu"
+elif [ -r /proc/stat ]; then
+  awk '/^cpu /{u=$2+$4; t=$2+$3+$4+$5+$6+$7+$8; if(t>0) printf "%.1f\n", u*100/t}' /proc/stat
+fi
+_free=$(free -m 2>/dev/null)
+if [ -n "$_free" ]; then
+  printf '\n===RSHELL_STATS_MEM===\n'
+  printf '%s\n' "$_free" | awk 'NR==2{printf "%s %s %s %s\n", $2,$3,$4,$7}'
+  printf '\n===RSHELL_STATS_SWAP===\n'
+  printf '%s\n' "$_free" | awk 'NR==3{printf "%s %s %s\n", $2,$3,$4}'
+elif [ -r /proc/meminfo ]; then
+  awk '/^MemTotal:/{mt=$2} /^MemFree:/{mf=$2} /^MemAvailable:/{ma=$2} /^Buffers:/{mb=$2} /^Cached:/{mc=$2} /^SwapTotal:/{st=$2} /^SwapFree:/{sf=$2} END{mu=mt-mf-mb-mc; if(mu<0) mu=0; printf "\n===RSHELL_STATS_MEM===\n%d %d %d %d\n\n===RSHELL_STATS_SWAP===\n%d %d %d\n", mt/1024, mu/1024, mf/1024, ma/1024, st/1024, (st-sf)/1024, sf/1024}' /proc/meminfo
+else
+  printf '\n===RSHELL_STATS_MEM===\n'
+  printf '\n===RSHELL_STATS_SWAP===\n'
+fi
+printf '\n===RSHELL_STATS_DISK===\n'
+df -h / 2>/dev/null | awk 'NR==2{printf "%s %s %s %s\n", $2,$3,$4,$5}'
+_up=$(uptime -p 2>/dev/null)
+_u=""
+if [ -z "$_up" ]; then
+  if [ -r /proc/uptime ]; then
+    _up=$(awk '{d=int($1/86400); h=int($1%86400/3600); m=int($1%3600/60); if(d>0) printf "up %d day(s), %d:%02d", d, h, m; else printf "up %d:%02d", h, m}' /proc/uptime)
+  else
+    _u=$(uptime 2>/dev/null)
+    _up=$(printf '%s\n' "$_u" | sed 's/.*up /up /' | sed 's/,.*//')
+  fi
+fi
+printf '\n===RSHELL_STATS_UPTIME===\n'
+printf '%s\n' "$_up"
+printf '\n===RSHELL_STATS_LOAD===\n'
+if [ -r /proc/loadavg ]; then
+  awk '{printf "%s, %s, %s\n", $1,$2,$3}' /proc/loadavg
+else
+  [ -n "$_u" ] || _u=$(uptime 2>/dev/null)
+  printf '%s\n' "$_u" | awk -F'load averages?:' 'NF>1{gsub(/^[ \t]+|[ \t]+$/,"",$2); print $2}'
+fi
+printf '\n===RSHELL_STATS_END===\n'
+)"#
+            }
+        }
+    }
+
     /// CPU usage percentage command.
     ///
     /// procps `top` (Debian/RHEL/Arch/SUSE) outputs `%Cpu(s): … id …`
@@ -704,5 +864,163 @@ mod tests {
                 "{family:?} would diff against an unset baseline"
             );
         }
+    }
+
+    #[test]
+    fn test_system_stats_cmd_contains_all_markers_for_all_os_families() {
+        let families = [
+            OsInfo {
+                family: OsFamily::Debian,
+                ..Default::default()
+            },
+            OsInfo {
+                family: OsFamily::RedHat,
+                ..Default::default()
+            },
+            OsInfo {
+                family: OsFamily::Alpine,
+                has_procps_top: false,
+                has_gnu_coreutils: false,
+                ..Default::default()
+            },
+            OsInfo {
+                family: OsFamily::Suse,
+                ..Default::default()
+            },
+            OsInfo {
+                family: OsFamily::Arch,
+                ..Default::default()
+            },
+            OsInfo {
+                family: OsFamily::GenericLinux,
+                ..Default::default()
+            },
+            OsInfo {
+                family: OsFamily::MacOS,
+                ..Default::default()
+            },
+            OsInfo {
+                family: OsFamily::Bsd,
+                ..Default::default()
+            },
+            OsInfo {
+                family: OsFamily::Unknown,
+                ..Default::default()
+            },
+        ];
+
+        for info in &families {
+            let cmd = info.system_stats_cmd();
+            for marker in [
+                STATS_MARKER_CPU,
+                STATS_MARKER_MEM,
+                STATS_MARKER_SWAP,
+                STATS_MARKER_DISK,
+                STATS_MARKER_UPTIME,
+                STATS_MARKER_LOAD,
+                STATS_MARKER_END,
+            ] {
+                assert!(
+                    cmd.contains(marker),
+                    "{:?} compound command missing marker {marker}",
+                    info.family
+                );
+            }
+            // Must remain POSIX/zsh/ash-safe: no bash-only [[ ... ]] or unquoted word splitting loops.
+            assert!(
+                !cmd.contains("[["),
+                "{:?} compound command contains bash-only [[",
+                info.family
+            );
+            assert!(
+                !cmd.contains("for iface in $"),
+                "{:?} compound command relies on unquoted word splitting",
+                info.family
+            );
+        }
+    }
+
+    #[test]
+    fn test_system_stats_cmd_linux_deduplicates_free_and_uptime() {
+        for info in [
+            OsInfo {
+                family: OsFamily::Debian,
+                ..Default::default()
+            },
+            OsInfo {
+                family: OsFamily::Alpine,
+                has_procps_top: false,
+                has_gnu_coreutils: false,
+                ..Default::default()
+            },
+        ] {
+            let cmd = info.system_stats_cmd();
+            // `free -m` must be invoked only once for both memory and swap.
+            assert_eq!(
+                cmd.matches("free -m").count(),
+                1,
+                "{:?} should run `free -m` once, got:\n{cmd}",
+                info.family
+            );
+            // `/proc/meminfo` fallback must also appear only once for both memory and swap.
+            assert_eq!(
+                cmd.matches("/proc/meminfo").count(),
+                2, // `[ -r /proc/meminfo ]` check + single awk read
+                "{:?} should read `/proc/meminfo` once",
+                info.family
+            );
+            // Load average reads `/proc/loadavg` directly and only falls back to cached `$_u`.
+            assert!(
+                cmd.contains("/proc/loadavg"),
+                "{:?} should read /proc/loadavg to avoid duplicate uptime call",
+                info.family
+            );
+        }
+    }
+
+    #[test]
+    fn test_system_stats_cmd_macos_preserves_top_l2_and_activity_monitor_buckets() {
+        let info = OsInfo {
+            family: OsFamily::MacOS,
+            ..Default::default()
+        };
+        let cmd = info.system_stats_cmd();
+        assert!(cmd.contains("top -l2 -s1 -n0"));
+        assert!(!cmd.contains("-l1"));
+        assert!(cmd.contains("vm_stat"));
+        assert!(cmd.contains("sysctl -n hw.memsize"));
+        assert!(cmd.contains("occupied by compressor"));
+        assert!(cmd.contains("NR==1"));
+        assert!(!cmd.contains("4096"));
+        assert!(cmd.contains("/^Pages free/"));
+        // macOS `uptime` runs once and feeds both uptime and load average.
+        assert_eq!(cmd.matches("$(uptime").count(), 1);
+    }
+
+    #[test]
+    fn test_system_stats_cmd_bsd_uses_bsd_tools_and_single_uptime() {
+        let info = OsInfo {
+            family: OsFamily::Bsd,
+            ..Default::default()
+        };
+        let cmd = info.system_stats_cmd();
+        assert!(cmd.contains("top -b"));
+        assert!(cmd.contains("hw.physmem"));
+        assert!(cmd.contains("swapinfo -m"));
+        assert_eq!(cmd.matches("$(uptime").count(), 1);
+    }
+
+    #[test]
+    fn test_system_stats_cmd_alpine_busybox_uses_busybox_top_and_proc_uptime() {
+        let info = OsInfo {
+            family: OsFamily::Alpine,
+            has_procps_top: false,
+            has_gnu_coreutils: false,
+            ..Default::default()
+        };
+        let cmd = info.system_stats_cmd();
+        assert!(cmd.contains("/^CPU:/"));
+        assert!(!cmd.contains("uptime -p"));
+        assert!(cmd.contains("/proc/uptime"));
     }
 }

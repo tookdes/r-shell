@@ -324,6 +324,272 @@ async fn get_os_info(
         .await
 }
 
+fn default_system_stats() -> SystemStats {
+    SystemStats {
+        cpu_percent: 0.0,
+        memory: MemoryStats {
+            total: 0,
+            used: 0,
+            free: 0,
+            available: 0,
+        },
+        swap: MemoryStats {
+            total: 0,
+            used: 0,
+            free: 0,
+            available: 0,
+        },
+        disk: DiskStats {
+            total: "0".to_string(),
+            used: "0".to_string(),
+            available: "0".to_string(),
+            use_percent: 0.0,
+        },
+        uptime: "Unknown".to_string(),
+        load_average: None,
+    }
+}
+
+#[derive(Clone, Copy)]
+enum StatsSection {
+    Cpu,
+    Mem,
+    Swap,
+    Disk,
+    Uptime,
+    Load,
+}
+
+/// Parse the delimited output produced by `OsInfo::system_stats_cmd()`.
+///
+/// Returns `None` when none of the expected section markers are present (e.g.
+/// empty output or a Windows `cmd.exe`/PowerShell host that rejected POSIX
+/// syntax), allowing callers on `OsFamily::Unknown` to fall back gracefully.
+/// Missing or malformed individual sections default safely without affecting
+/// other metrics.
+fn parse_system_stats_output(output: &str) -> Option<SystemStats> {
+    let mut saw_marker = false;
+    let mut current: Option<StatsSection> = None;
+
+    let mut cpu_raw = String::new();
+    let mut mem_raw = String::new();
+    let mut swap_raw = String::new();
+    let mut disk_raw = String::new();
+    let mut uptime_raw = String::new();
+    let mut load_raw = String::new();
+
+    for line in output.lines() {
+        let trimmed = line.trim();
+        match trimmed {
+            os_detect::STATS_MARKER_CPU => {
+                saw_marker = true;
+                current = Some(StatsSection::Cpu);
+            }
+            os_detect::STATS_MARKER_MEM => {
+                saw_marker = true;
+                current = Some(StatsSection::Mem);
+            }
+            os_detect::STATS_MARKER_SWAP => {
+                saw_marker = true;
+                current = Some(StatsSection::Swap);
+            }
+            os_detect::STATS_MARKER_DISK => {
+                saw_marker = true;
+                current = Some(StatsSection::Disk);
+            }
+            os_detect::STATS_MARKER_UPTIME => {
+                saw_marker = true;
+                current = Some(StatsSection::Uptime);
+            }
+            os_detect::STATS_MARKER_LOAD => {
+                saw_marker = true;
+                current = Some(StatsSection::Load);
+            }
+            os_detect::STATS_MARKER_END => {
+                saw_marker = true;
+                current = None;
+            }
+            _ => {
+                if trimmed.is_empty() {
+                    continue;
+                }
+                let target = match current {
+                    Some(StatsSection::Cpu) => &mut cpu_raw,
+                    Some(StatsSection::Mem) => &mut mem_raw,
+                    Some(StatsSection::Swap) => &mut swap_raw,
+                    Some(StatsSection::Disk) => &mut disk_raw,
+                    Some(StatsSection::Uptime) => &mut uptime_raw,
+                    Some(StatsSection::Load) => &mut load_raw,
+                    None => continue,
+                };
+                if target.is_empty() {
+                    target.push_str(trimmed);
+                }
+            }
+        }
+    }
+
+    if !saw_marker {
+        return None;
+    }
+
+    let cpu_percent = cpu_raw.trim().parse::<f64>().unwrap_or(0.0);
+
+    let mem_parts: Vec<&str> = mem_raw.split_whitespace().collect();
+    let memory = MemoryStats {
+        total: mem_parts.first().and_then(|s| s.parse().ok()).unwrap_or(0),
+        used: mem_parts.get(1).and_then(|s| s.parse().ok()).unwrap_or(0),
+        free: mem_parts.get(2).and_then(|s| s.parse().ok()).unwrap_or(0),
+        available: mem_parts.get(3).and_then(|s| s.parse().ok()).unwrap_or(0),
+    };
+
+    let swap_parts: Vec<&str> = swap_raw.split_whitespace().collect();
+    let swap = MemoryStats {
+        total: swap_parts.first().and_then(|s| s.parse().ok()).unwrap_or(0),
+        used: swap_parts.get(1).and_then(|s| s.parse().ok()).unwrap_or(0),
+        free: swap_parts.get(2).and_then(|s| s.parse().ok()).unwrap_or(0),
+        available: 0, // Swap doesn't have 'available' concept
+    };
+
+    let disk_parts: Vec<&str> = disk_raw.split_whitespace().collect();
+    let disk = DiskStats {
+        total: disk_parts.first().unwrap_or(&"0").to_string(),
+        used: disk_parts.get(1).unwrap_or(&"0").to_string(),
+        available: disk_parts.get(2).unwrap_or(&"0").to_string(),
+        use_percent: disk_parts
+            .get(3)
+            .and_then(|s| s.trim_end_matches('%').parse().ok())
+            .unwrap_or(0.0),
+    };
+
+    let uptime = if uptime_raw.is_empty() {
+        "Unknown".to_string()
+    } else {
+        uptime_raw
+    };
+
+    let load_average = if load_raw.is_empty() {
+        None
+    } else {
+        Some(load_raw)
+    };
+
+    Some(SystemStats {
+        cpu_percent,
+        memory,
+        swap,
+        disk,
+        uptime,
+        load_average,
+    })
+}
+
+/// Legacy 6-command sequential fallback used only when `OsFamily::Unknown`
+/// (e.g. Windows OpenSSH with `cmd.exe` or PowerShell) rejects the POSIX
+/// compound command.
+async fn collect_system_stats_individual(
+    client: &crate::ssh::SshClient,
+    os_info: &OsInfo,
+) -> SystemStats {
+    let cpu_percent = client
+        .execute_command(os_info.cpu_cmd())
+        .await
+        .ok()
+        .and_then(|s| s.trim().parse::<f64>().ok())
+        .unwrap_or(0.0);
+
+    let mem_output = client
+        .execute_command(os_info.memory_cmd())
+        .await
+        .unwrap_or_default();
+    let mem_parts: Vec<&str> = mem_output.split_whitespace().collect();
+    let memory = MemoryStats {
+        total: mem_parts.first().and_then(|s| s.parse().ok()).unwrap_or(0),
+        used: mem_parts.get(1).and_then(|s| s.parse().ok()).unwrap_or(0),
+        free: mem_parts.get(2).and_then(|s| s.parse().ok()).unwrap_or(0),
+        available: mem_parts.get(3).and_then(|s| s.parse().ok()).unwrap_or(0),
+    };
+
+    let swap_output = client
+        .execute_command(os_info.swap_cmd())
+        .await
+        .unwrap_or_default();
+    let swap_parts: Vec<&str> = swap_output.split_whitespace().collect();
+    let swap = MemoryStats {
+        total: swap_parts.first().and_then(|s| s.parse().ok()).unwrap_or(0),
+        used: swap_parts.get(1).and_then(|s| s.parse().ok()).unwrap_or(0),
+        free: swap_parts.get(2).and_then(|s| s.parse().ok()).unwrap_or(0),
+        available: 0,
+    };
+
+    let disk_output = client
+        .execute_command(os_info.disk_cmd())
+        .await
+        .unwrap_or_default();
+    let disk_parts: Vec<&str> = disk_output.split_whitespace().collect();
+    let disk = DiskStats {
+        total: disk_parts.first().unwrap_or(&"0").to_string(),
+        used: disk_parts.get(1).unwrap_or(&"0").to_string(),
+        available: disk_parts.get(2).unwrap_or(&"0").to_string(),
+        use_percent: disk_parts
+            .get(3)
+            .and_then(|s| s.trim_end_matches('%').parse().ok())
+            .unwrap_or(0.0),
+    };
+
+    let uptime = client
+        .execute_command(os_info.uptime_cmd())
+        .await
+        .unwrap_or_else(|_| "Unknown".to_string())
+        .trim()
+        .to_string();
+
+    let load_average = client
+        .execute_command(os_info.load_average_cmd())
+        .await
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+
+    SystemStats {
+        cpu_percent,
+        memory,
+        swap,
+        disk,
+        uptime: if uptime.is_empty() {
+            "Unknown".to_string()
+        } else {
+            uptime
+        },
+        load_average,
+    }
+}
+
+/// Collect system stats over SSH using a single OS-aware compound command.
+///
+/// On POSIX targets (`Debian`, `RedHat`, `Alpine`, `Suse`, `Arch`,
+/// `GenericLinux`, `MacOS`, `Bsd`), this executes at most one
+/// `client.execute_command` call per poll. On `OsFamily::Unknown` (such as
+/// Windows OpenSSH with `cmd.exe` or PowerShell), it falls back gracefully to
+/// individual probes if the POSIX compound script is rejected.
+pub(crate) async fn collect_system_stats(
+    client: &crate::ssh::SshClient,
+    os_info: &OsInfo,
+) -> SystemStats {
+    let compound_cmd = os_info.system_stats_cmd();
+    if let Ok(output) = client.execute_command(compound_cmd).await {
+        if let Some(stats) = parse_system_stats_output(&output) {
+            return stats;
+        }
+    }
+
+    if os_info.family == os_detect::OsFamily::Unknown {
+        return collect_system_stats_individual(client, os_info).await;
+    }
+
+    default_system_stats()
+}
+
 #[tauri::command]
 pub async fn get_system_stats(
     connection_id: String,
@@ -339,76 +605,7 @@ pub async fn get_system_stats(
     // Detect OS for distro-aware commands
     let os_info = get_os_info(&connection_id, &client, state.inner()).await;
 
-    // CPU usage (percentage)
-    let cpu_cmd = os_info.cpu_cmd();
-    let cpu_percent = client
-        .execute_command(cpu_cmd)
-        .await
-        .ok()
-        .and_then(|s| s.trim().parse::<f64>().ok())
-        .unwrap_or(0.0);
-
-    // Memory stats (in MB)
-    let mem_cmd = os_info.memory_cmd();
-    let mem_output = client.execute_command(mem_cmd).await.unwrap_or_default();
-    let mem_parts: Vec<&str> = mem_output.split_whitespace().collect();
-    let memory = MemoryStats {
-        total: mem_parts.first().and_then(|s| s.parse().ok()).unwrap_or(0),
-        used: mem_parts.get(1).and_then(|s| s.parse().ok()).unwrap_or(0),
-        free: mem_parts.get(2).and_then(|s| s.parse().ok()).unwrap_or(0),
-        available: mem_parts.get(3).and_then(|s| s.parse().ok()).unwrap_or(0),
-    };
-
-    // Swap stats (in MB)
-    let swap_cmd = os_info.swap_cmd();
-    let swap_output = client.execute_command(swap_cmd).await.unwrap_or_default();
-    let swap_parts: Vec<&str> = swap_output.split_whitespace().collect();
-    let swap = MemoryStats {
-        total: swap_parts.first().and_then(|s| s.parse().ok()).unwrap_or(0),
-        used: swap_parts.get(1).and_then(|s| s.parse().ok()).unwrap_or(0),
-        free: swap_parts.get(2).and_then(|s| s.parse().ok()).unwrap_or(0),
-        available: 0, // Swap doesn't have 'available' concept
-    };
-
-    // Disk stats for root filesystem
-    let disk_cmd = os_info.disk_cmd();
-    let disk_output = client.execute_command(disk_cmd).await.unwrap_or_default();
-    let disk_parts: Vec<&str> = disk_output.split_whitespace().collect();
-    let disk = DiskStats {
-        total: disk_parts.first().unwrap_or(&"0").to_string(),
-        used: disk_parts.get(1).unwrap_or(&"0").to_string(),
-        available: disk_parts.get(2).unwrap_or(&"0").to_string(),
-        use_percent: disk_parts
-            .get(3)
-            .and_then(|s| s.trim_end_matches('%').parse().ok())
-            .unwrap_or(0.0),
-    };
-
-    // Uptime
-    let uptime_cmd = os_info.uptime_cmd();
-    let uptime = client
-        .execute_command(uptime_cmd)
-        .await
-        .unwrap_or_else(|_| "Unknown".to_string())
-        .trim()
-        .to_string();
-
-    // Load average
-    let load_cmd = os_info.load_average_cmd();
-    let load_average = client
-        .execute_command(load_cmd)
-        .await
-        .ok()
-        .map(|s| s.trim().to_string());
-
-    Ok(SystemStats {
-        cpu_percent,
-        memory,
-        swap,
-        disk,
-        uptime,
-        load_average,
-    })
+    Ok(collect_system_stats(&client, &os_info).await)
 }
 
 #[tauri::command]
@@ -4056,6 +4253,562 @@ mod local_fs_tests {
         let mut empty_throttler = TransferProgressThrottler::new(|bytes| empty_emitted.push(bytes));
         empty_throttler.finish(0);
         assert!(empty_emitted.is_empty());
+    }
+
+    #[test]
+    fn parse_system_stats_output_linux_procps() {
+        let output = "\
+===RSHELL_STATS_CPU===
+23.4
+===RSHELL_STATS_MEM===
+16384 6144 4096 10240
+===RSHELL_STATS_SWAP===
+2048 256 1792
+===RSHELL_STATS_DISK===
+100G 42G 53G 45%
+===RSHELL_STATS_UPTIME===
+up 3 days, 4 hours, 12 minutes
+===RSHELL_STATS_LOAD===
+0.42, 0.38, 0.29
+===RSHELL_STATS_END===
+";
+        let stats = parse_system_stats_output(output).expect("valid linux procps output");
+        assert!((stats.cpu_percent - 23.4).abs() < 1e-6);
+        assert_eq!(stats.memory.total, 16384);
+        assert_eq!(stats.memory.used, 6144);
+        assert_eq!(stats.memory.free, 4096);
+        assert_eq!(stats.memory.available, 10240);
+        assert_eq!(stats.swap.total, 2048);
+        assert_eq!(stats.swap.used, 256);
+        assert_eq!(stats.swap.free, 1792);
+        assert_eq!(stats.swap.available, 0);
+        assert_eq!(stats.disk.total, "100G");
+        assert_eq!(stats.disk.used, "42G");
+        assert_eq!(stats.disk.available, "53G");
+        assert!((stats.disk.use_percent - 45.0).abs() < 1e-6);
+        assert_eq!(stats.uptime, "up 3 days, 4 hours, 12 minutes");
+        assert_eq!(stats.load_average.as_deref(), Some("0.42, 0.38, 0.29"));
+    }
+
+    #[test]
+    fn parse_system_stats_output_alpine_busybox() {
+        // Older BusyBox `free -m` may omit the 7th (`available`) column.
+        let output = "\
+===RSHELL_STATS_CPU===
+8
+===RSHELL_STATS_MEM===
+512 128 384
+===RSHELL_STATS_SWAP===
+0 0 0
+===RSHELL_STATS_DISK===
+16.0G 2.1G 13.9G 13%
+===RSHELL_STATS_UPTIME===
+up 1 day(s), 02:15
+===RSHELL_STATS_LOAD===
+0.05, 0.03, 0.01
+===RSHELL_STATS_END===
+";
+        let stats = parse_system_stats_output(output).expect("valid busybox output");
+        assert!((stats.cpu_percent - 8.0).abs() < 1e-6);
+        assert_eq!(stats.memory.total, 512);
+        assert_eq!(stats.memory.used, 128);
+        assert_eq!(stats.memory.free, 384);
+        assert_eq!(stats.memory.available, 0);
+        assert_eq!(stats.swap.total, 0);
+        assert_eq!(stats.disk.total, "16.0G");
+        assert!((stats.disk.use_percent - 13.0).abs() < 1e-6);
+        assert_eq!(stats.uptime, "up 1 day(s), 02:15");
+        assert_eq!(stats.load_average.as_deref(), Some("0.05, 0.03, 0.01"));
+    }
+
+    #[test]
+    fn parse_system_stats_output_macos() {
+        let output = "\
+===RSHELL_STATS_CPU===
+14.7
+===RSHELL_STATS_MEM===
+32768 18432 4096 4096
+===RSHELL_STATS_SWAP===
+1024 512 512
+===RSHELL_STATS_DISK===
+460Gi 210Gi 230Gi 48%
+===RSHELL_STATS_UPTIME===
+up 5 days
+===RSHELL_STATS_LOAD===
+1.85 2.04 1.97
+===RSHELL_STATS_END===
+";
+        let stats = parse_system_stats_output(output).expect("valid macos output");
+        assert!((stats.cpu_percent - 14.7).abs() < 1e-6);
+        assert_eq!(stats.memory.total, 32768);
+        assert_eq!(stats.memory.used, 18432);
+        assert_eq!(stats.memory.free, 4096);
+        assert_eq!(stats.memory.available, 4096);
+        assert_eq!(stats.swap.total, 1024);
+        assert_eq!(stats.swap.used, 512);
+        assert_eq!(stats.swap.free, 512);
+        assert_eq!(stats.disk.total, "460Gi");
+        assert!((stats.disk.use_percent - 48.0).abs() < 1e-6);
+        assert_eq!(stats.uptime, "up 5 days");
+        assert_eq!(stats.load_average.as_deref(), Some("1.85 2.04 1.97"));
+    }
+
+    #[test]
+    fn parse_system_stats_output_freebsd() {
+        let output = "\
+===RSHELL_STATS_CPU===
+5.2
+===RSHELL_STATS_MEM===
+8192 2048 4096 6144
+===RSHELL_STATS_SWAP===
+4096 0 4096
+===RSHELL_STATS_DISK===
+50G 10G 36G 22%
+===RSHELL_STATS_UPTIME===
+up 12 days
+===RSHELL_STATS_LOAD===
+0.11, 0.09, 0.07
+===RSHELL_STATS_END===
+";
+        let stats = parse_system_stats_output(output).expect("valid freebsd output");
+        assert!((stats.cpu_percent - 5.2).abs() < 1e-6);
+        assert_eq!(stats.memory.total, 8192);
+        assert_eq!(stats.memory.used, 2048);
+        assert_eq!(stats.swap.total, 4096);
+        assert_eq!(stats.disk.total, "50G");
+        assert!((stats.disk.use_percent - 22.0).abs() < 1e-6);
+        assert_eq!(stats.uptime, "up 12 days");
+        assert_eq!(stats.load_average.as_deref(), Some("0.11, 0.09, 0.07"));
+    }
+
+    #[test]
+    fn parse_system_stats_output_partial_and_missing_tools_defaults_only_missing_metrics() {
+        // Simulates a restricted host where CPU, swap, and load tools failed/were missing.
+        let output = "\
+===RSHELL_STATS_CPU===
+===RSHELL_STATS_MEM===
+4096 1024 2048 3072
+===RSHELL_STATS_SWAP===
+===RSHELL_STATS_DISK===
+80G 20G 56G 26%
+===RSHELL_STATS_UPTIME===
+===RSHELL_STATS_LOAD===
+===RSHELL_STATS_END===
+";
+        let stats = parse_system_stats_output(output).expect("partial output should still parse");
+        assert_eq!(stats.cpu_percent, 0.0);
+        assert_eq!(stats.memory.total, 4096);
+        assert_eq!(stats.memory.used, 1024);
+        assert_eq!(stats.swap.total, 0);
+        assert_eq!(stats.swap.used, 0);
+        assert_eq!(stats.disk.total, "80G");
+        assert!((stats.disk.use_percent - 26.0).abs() < 1e-6);
+        assert_eq!(stats.uptime, "Unknown");
+        assert_eq!(stats.load_average, None);
+    }
+
+    #[test]
+    fn parse_system_stats_output_empty_and_windows_non_posix_return_none() {
+        assert!(parse_system_stats_output("").is_none());
+        assert!(parse_system_stats_output("   \n\t\n").is_none());
+        // Simulated cmd.exe / PowerShell error output when POSIX syntax is rejected.
+        assert!(parse_system_stats_output(
+            "'printf' is not recognized as an internal or external command,\r\noperable program or batch file.\r\n"
+        )
+        .is_none());
+        assert!(parse_system_stats_output(
+            "ParserError: Unexpected token '(' in expression or statement."
+        )
+        .is_none());
+    }
+
+    // ─── In-process SSH server tests for channel count, RTT, and Windows fallback ───
+
+    type StatsTestResponder = Arc<dyn Fn(&str) -> (String, u32) + Send + Sync>;
+
+    #[derive(Clone)]
+    struct StatsTestServerState {
+        channel_opens: Arc<std::sync::atomic::AtomicUsize>,
+        commands_seen: Arc<tokio::sync::Mutex<Vec<String>>>,
+        responder: StatsTestResponder,
+    }
+
+    #[derive(Clone)]
+    struct StatsTestSshServer {
+        state: StatsTestServerState,
+    }
+
+    struct StatsTestSshHandler {
+        state: StatsTestServerState,
+    }
+
+    impl russh::server::Server for StatsTestSshServer {
+        type Handler = StatsTestSshHandler;
+
+        fn new_client(&mut self, _peer_addr: Option<std::net::SocketAddr>) -> Self::Handler {
+            StatsTestSshHandler {
+                state: self.state.clone(),
+            }
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl russh::server::Handler for StatsTestSshHandler {
+        type Error = russh::Error;
+
+        async fn auth_password(
+            &mut self,
+            _user: &str,
+            _password: &str,
+        ) -> Result<russh::server::Auth, Self::Error> {
+            Ok(russh::server::Auth::Accept)
+        }
+
+        async fn channel_open_session(
+            &mut self,
+            _channel: russh::Channel<russh::server::Msg>,
+            _session: &mut russh::server::Session,
+        ) -> Result<bool, Self::Error> {
+            self.state
+                .channel_opens
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(true)
+        }
+
+        async fn exec_request(
+            &mut self,
+            channel: russh::ChannelId,
+            data: &[u8],
+            session: &mut russh::server::Session,
+        ) -> Result<(), Self::Error> {
+            let cmd = String::from_utf8_lossy(data).to_string();
+            self.state.commands_seen.lock().await.push(cmd.clone());
+            let (out, code) = (self.state.responder)(&cmd);
+            session.channel_success(channel);
+            if !out.is_empty() {
+                session.data(channel, russh::CryptoVec::from_slice(out.as_bytes()));
+            }
+            session.eof(channel);
+            session.exit_status_request(channel, code);
+            session.close(channel);
+            Ok(())
+        }
+    }
+
+    async fn spawn_stats_latency_proxy(target_port: u16, rtt: std::time::Duration) -> u16 {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let one_way = rtt / 2;
+
+        tokio::spawn(async move {
+            while let Ok((client_stream, _)) = listener.accept().await {
+                let Ok(server_stream) =
+                    tokio::net::TcpStream::connect(("127.0.0.1", target_port)).await
+                else {
+                    continue;
+                };
+                let _ = client_stream.set_nodelay(true);
+                let _ = server_stream.set_nodelay(true);
+
+                let (mut c_read, mut c_write) = client_stream.into_split();
+                let (mut s_read, mut s_write) = server_stream.into_split();
+
+                let (c2s_tx, mut c2s_rx) =
+                    tokio::sync::mpsc::unbounded_channel::<(std::time::Instant, Vec<u8>)>();
+                let (s2c_tx, mut s2c_rx) =
+                    tokio::sync::mpsc::unbounded_channel::<(std::time::Instant, Vec<u8>)>();
+
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 65536];
+                    while let Ok(n) = c_read.read(&mut buf).await {
+                        if n == 0 {
+                            break;
+                        }
+                        if c2s_tx
+                            .send((std::time::Instant::now() + one_way, buf[..n].to_vec()))
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                });
+                tokio::spawn(async move {
+                    while let Some((deliver_at, chunk)) = c2s_rx.recv().await {
+                        tokio::time::sleep_until(deliver_at.into()).await;
+                        if s_write.write_all(&chunk).await.is_err() {
+                            break;
+                        }
+                    }
+                });
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 65536];
+                    while let Ok(n) = s_read.read(&mut buf).await {
+                        if n == 0 {
+                            break;
+                        }
+                        if s2c_tx
+                            .send((std::time::Instant::now() + one_way, buf[..n].to_vec()))
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                });
+                tokio::spawn(async move {
+                    while let Some((deliver_at, chunk)) = s2c_rx.recv().await {
+                        tokio::time::sleep_until(deliver_at.into()).await;
+                        if c_write.write_all(&chunk).await.is_err() {
+                            break;
+                        }
+                    }
+                });
+            }
+        });
+
+        port
+    }
+
+    async fn spawn_stats_test_server(
+        rtt: std::time::Duration,
+        responder: impl Fn(&str) -> (String, u32) + Send + Sync + 'static,
+    ) -> (crate::ssh::SshClient, StatsTestServerState) {
+        use russh::server::Server as _;
+        let mut config = russh::server::Config::default();
+        config
+            .keys
+            .push(russh_keys::key::KeyPair::generate_ed25519());
+        let config = Arc::new(config);
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let ssh_port = listener.local_addr().unwrap().port();
+
+        let state = StatsTestServerState {
+            channel_opens: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            commands_seen: Arc::new(tokio::sync::Mutex::new(Vec::new())),
+            responder: Arc::new(responder),
+        };
+
+        let mut server = StatsTestSshServer {
+            state: state.clone(),
+        };
+        tokio::spawn(async move {
+            let _ = server.run_on_socket(config, &listener).await;
+        });
+
+        let connect_port = if rtt.is_zero() {
+            ssh_port
+        } else {
+            spawn_stats_latency_proxy(ssh_port, rtt).await
+        };
+
+        let mut client = crate::ssh::SshClient::new();
+        client
+            .connect(&SshConfig {
+                host: "127.0.0.1".to_string(),
+                port: connect_port,
+                username: "testuser".to_string(),
+                auth_method: AuthMethod::Password {
+                    password: "testpass".to_string(),
+                },
+                connection_timeout_secs: Some(15),
+                keepalive_interval_secs: Some(0),
+                verify_host_key: false,
+                proxy: None,
+                startup_command: None,
+                compression: false,
+                keepalive_max: Some(3),
+            })
+            .await
+            .expect("connect to local stats test SSH server");
+
+        (client, state)
+    }
+
+    const SAMPLE_COMPOUND_STATS_OUTPUT: &str = "\
+===RSHELL_STATS_CPU===
+18.5
+===RSHELL_STATS_MEM===
+16384 4096 8192 12288
+===RSHELL_STATS_SWAP===
+2048 128 1920
+===RSHELL_STATS_DISK===
+100G 35G 60G 37%
+===RSHELL_STATS_UPTIME===
+up 2 days, 1 hour
+===RSHELL_STATS_LOAD===
+0.25, 0.20, 0.15
+===RSHELL_STATS_END===
+";
+
+    #[tokio::test]
+    async fn collect_system_stats_uses_at_most_one_ssh_channel_on_posix_targets() {
+        let (mut client, state) = spawn_stats_test_server(std::time::Duration::ZERO, |_cmd| {
+            (SAMPLE_COMPOUND_STATS_OUTPUT.to_string(), 0)
+        })
+        .await;
+
+        let posix_targets = [
+            OsInfo {
+                family: os_detect::OsFamily::Debian,
+                ..Default::default()
+            },
+            OsInfo {
+                family: os_detect::OsFamily::Alpine,
+                has_procps_top: false,
+                has_gnu_coreutils: false,
+                ..Default::default()
+            },
+            OsInfo {
+                family: os_detect::OsFamily::MacOS,
+                ..Default::default()
+            },
+            OsInfo {
+                family: os_detect::OsFamily::Bsd,
+                ..Default::default()
+            },
+        ];
+
+        for os_info in &posix_targets {
+            let before = state
+                .channel_opens
+                .load(std::sync::atomic::Ordering::SeqCst);
+            let stats = collect_system_stats(&client, os_info).await;
+            let after = state
+                .channel_opens
+                .load(std::sync::atomic::Ordering::SeqCst);
+
+            assert_eq!(
+                after - before,
+                1,
+                "regression: {:?} must open exactly 1 SSH channel per poll, opened {}",
+                os_info.family,
+                after - before
+            );
+            assert!((stats.cpu_percent - 18.5).abs() < 1e-6);
+            assert_eq!(stats.memory.total, 16384);
+            assert_eq!(stats.swap.total, 2048);
+            assert_eq!(stats.disk.total, "100G");
+            assert_eq!(stats.uptime, "up 2 days, 1 hour");
+            assert_eq!(stats.load_average.as_deref(), Some("0.25, 0.20, 0.15"));
+        }
+
+        let _ = client.disconnect().await;
+    }
+
+    #[tokio::test]
+    async fn collect_system_stats_windows_unknown_falls_back_gracefully() {
+        // Simulate a Windows OpenSSH target with cmd.exe rejecting POSIX compound syntax.
+        let (mut client, state) = spawn_stats_test_server(std::time::Duration::ZERO, |_cmd| {
+            (
+                "'printf' is not recognized as an internal or external command.\r\n".to_string(),
+                1,
+            )
+        })
+        .await;
+
+        let unknown_os = OsInfo {
+            family: os_detect::OsFamily::Unknown,
+            ..Default::default()
+        };
+        let stats = collect_system_stats(&client, &unknown_os).await;
+
+        // Safe defaults returned without panicking or erroring.
+        assert_eq!(stats.cpu_percent, 0.0);
+        assert_eq!(stats.memory.total, 0);
+        assert_eq!(stats.swap.total, 0);
+        assert_eq!(stats.disk.total, "0");
+        assert_eq!(stats.uptime, "Unknown");
+        assert_eq!(stats.load_average, None);
+        // Compound attempt + individual fallback ran for Unknown OS.
+        assert!(
+            state
+                .channel_opens
+                .load(std::sync::atomic::Ordering::SeqCst)
+                >= 1
+        );
+
+        let _ = client.disconnect().await;
+    }
+
+    #[tokio::test]
+    async fn collect_system_stats_rtt_benchmark_single_vs_six_channels() {
+        let rtt = std::time::Duration::from_millis(150);
+        let (mut client, state) = spawn_stats_test_server(rtt, |cmd| {
+            if cmd.contains(os_detect::STATS_MARKER_CPU) {
+                (SAMPLE_COMPOUND_STATS_OUTPUT.to_string(), 0)
+            } else if cmd.contains("top ") {
+                ("18.5\n".to_string(), 0)
+            } else if cmd.contains("free -m") && cmd.contains("NR==2") {
+                ("16384 4096 8192 12288".to_string(), 0)
+            } else if cmd.contains("free -m") && cmd.contains("NR==3") {
+                ("2048 128 1920".to_string(), 0)
+            } else if cmd.contains("df -h /") {
+                ("100G 35G 60G 37%".to_string(), 0)
+            } else if cmd.contains("uptime -p") {
+                ("up 2 days, 1 hour\n".to_string(), 0)
+            } else {
+                ("0.25, 0.20, 0.15\n".to_string(), 0)
+            }
+        })
+        .await;
+
+        let linux = OsInfo {
+            family: os_detect::OsFamily::Debian,
+            ..Default::default()
+        };
+
+        // Baseline: legacy 6 sequential SSH commands.
+        let baseline_ch_start = state
+            .channel_opens
+            .load(std::sync::atomic::Ordering::SeqCst);
+        let baseline_t0 = std::time::Instant::now();
+        let baseline_stats = collect_system_stats_individual(&client, &linux).await;
+        let baseline_elapsed = baseline_t0.elapsed();
+        let baseline_channels = state
+            .channel_opens
+            .load(std::sync::atomic::Ordering::SeqCst)
+            - baseline_ch_start;
+
+        // Post-fix: single compound SSH command.
+        let compound_ch_start = state
+            .channel_opens
+            .load(std::sync::atomic::Ordering::SeqCst);
+        let compound_t0 = std::time::Instant::now();
+        let compound_stats = collect_system_stats(&client, &linux).await;
+        let compound_elapsed = compound_t0.elapsed();
+        let compound_channels = state
+            .channel_opens
+            .load(std::sync::atomic::Ordering::SeqCst)
+            - compound_ch_start;
+
+        let reduction_pct =
+            (1.0 - (compound_elapsed.as_secs_f64() / baseline_elapsed.as_secs_f64())) * 100.0;
+        eprintln!(
+            "get_system_stats 150ms RTT measurement: baseline={} channels ({:?}), compound={} channel ({:?}), latency_reduction={:.1}%",
+            baseline_channels,
+            baseline_elapsed,
+            compound_channels,
+            compound_elapsed,
+            reduction_pct
+        );
+
+        assert_eq!(baseline_channels, 6);
+        assert_eq!(compound_channels, 1);
+        assert!(
+            reduction_pct >= 75.0,
+            "expected >= 75% latency reduction on 150ms RTT link, got {reduction_pct:.1}% (baseline={baseline_elapsed:?}, compound={compound_elapsed:?})"
+        );
+        // Functional equivalence between legacy and compound results.
+        assert_eq!(baseline_stats.cpu_percent, compound_stats.cpu_percent);
+        assert_eq!(baseline_stats.memory.total, compound_stats.memory.total);
+        assert_eq!(baseline_stats.memory.used, compound_stats.memory.used);
+        assert_eq!(baseline_stats.swap.total, compound_stats.swap.total);
+        assert_eq!(baseline_stats.disk.total, compound_stats.disk.total);
+        assert_eq!(baseline_stats.uptime, compound_stats.uptime);
+        assert_eq!(baseline_stats.load_average, compound_stats.load_average);
+
+        let _ = client.disconnect().await;
     }
 }
 

@@ -293,9 +293,20 @@ export function SystemMonitor({ connectionId, active = true }: SystemMonitorProp
     if (!active) return;
 
     let cancelled = false;
+    let statsInFlight = false;
+
+    const pollSystemStats = async (): Promise<void> => {
+      if (cancelled || statsInFlight) return;
+      statsInFlight = true;
+      try {
+        await fetchSystemStats(() => cancelled);
+      } finally {
+        statsInFlight = false;
+      }
+    };
 
     // Initial fetch with retry
-    void withRetry(() => fetchSystemStats(() => cancelled), () => cancelled, { maxRetries: 2 })
+    void withRetry(() => pollSystemStats(), () => cancelled, { maxRetries: 2 })
       .catch(err => { if (!(err instanceof CancelledError)) console.error('Stats initial fetch failed:', err); });
     void withRetry(() => fetchProcesses(() => cancelled), () => cancelled, { maxRetries: 2 })
       .catch(err => { if (!(err instanceof CancelledError)) console.error('Processes initial fetch failed:', err); });
@@ -303,9 +314,9 @@ export function SystemMonitor({ connectionId, active = true }: SystemMonitorProp
     // Subsequent polling (self-healing via next interval tick)
     const statsInterval = setInterval(() => {
       if ('requestIdleCallback' in window) {
-        requestIdleCallback(() => { void fetchSystemStats(() => cancelled).catch(() => {}); });
+        requestIdleCallback(() => { void pollSystemStats().catch(() => {}); });
       } else {
-        void fetchSystemStats(() => cancelled).catch(() => {});
+        void pollSystemStats().catch(() => {});
       }
     }, 5000);
 
