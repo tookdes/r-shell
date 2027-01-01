@@ -660,7 +660,7 @@ export const FilePanel = forwardRef<FilePanelRef, FilePanelProps>(
             <input
               aria-label={t('filePanel.toolbar.filterFiles')}
               placeholder={t('filePanel.toolbar.filter')}
-              className="h-full w-24 text-[10px] bg-transparent outline-none placeholder:text-muted-foreground/50"
+              className="h-full w-24 text-[10px] bg-transparent outline-none placeholder:text-muted-foreground"
               autoComplete="off"
               autoCorrect="off"
               autoCapitalize="off"
@@ -690,7 +690,7 @@ export const FilePanel = forwardRef<FilePanelRef, FilePanelProps>(
               {loading && entries.length === 0 ? (
                 <div className="flex flex-col items-center justify-center h-40 gap-2">
                   <Loader2 className="h-6 w-6 animate-spin text-muted-foreground/60" />
-                  <span className="text-[11px] text-muted-foreground/60">{t('filePanel.loading')}</span>
+                  <span className="text-[11px] text-muted-foreground">{t('filePanel.loading')}</span>
                 </div>
               ) : filteredEntries.length === 0 ? (
                 <div className="flex items-center justify-center h-32 text-xs text-muted-foreground">

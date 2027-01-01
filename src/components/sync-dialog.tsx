@@ -564,7 +564,7 @@ export function SyncDialog({
             {(controlProps) => (
               <input
                 {...controlProps}
-                className="flex-1 h-7 text-xs bg-muted/50 rounded px-2 outline-none placeholder:text-muted-foreground/50"
+                className="flex-1 h-7 text-xs bg-muted/50 rounded px-2 outline-none placeholder:text-muted-foreground"
                 placeholder={t('syncDialog.excludePlaceholder')}
                 autoComplete="off"
                 autoCorrect="off"

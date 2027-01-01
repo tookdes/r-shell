@@ -11,7 +11,7 @@
     "lint": "eslint src/",
     "lint:fix": "eslint src/ --fix",
     "i18n:check": "node scripts/check-i18n-parity.mjs",
-    "contrast:check": "node scripts/check-theme-contrast.mjs",
+    "contrast:check": "node --test scripts/theme-contrast.test.mjs && node scripts/check-theme-contrast.mjs",
     "tauri": "tauri",
     "version:patch": "node scripts/bump-version.mjs patch",
     "version:minor": "node scripts/bump-version.mjs minor",
