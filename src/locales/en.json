@@ -1151,7 +1151,7 @@
     "previousSessionLost": "Previous session lost. New shell session started.",
     "ptyStarted": "PTY connection started",
     "interactiveCommandsHint": "You can now use interactive commands: vim, less, more, top, etc.",
-    "focusExitHint": "Press F6 to leave terminal",
+    "focusExitHint": "Press Ctrl+F6 to leave terminal",
     "autoReconnecting": "Connection lost. Reconnecting in {{seconds}}s (attempt {{attempt}}/{{max}})...",
     "zmodem": {
       "saveTitle": "Save received ZMODEM file",
@@ -1312,11 +1312,11 @@
     "desktopDisconnected": "Desktop Disconnected",
     "reconnect": "Reconnect",
     "connectingTo": "Connecting to {{name}}...",
-    "focusExitHint": "Press F6 for toolbar or to leave desktop"
+    "focusExitHint": "Press Ctrl+F6 for toolbar or to leave desktop"
   },
   "codeEditor": {
-    "focusExitHint": "Press F6 to leave editor, or Ctrl+Shift+M to toggle Tab focus",
-    "focusExitHintTabMovesFocus": "Tab moves focus · Press F6 to leave editor, or Ctrl+Shift+M to indent with Tab",
+    "focusExitHint": "Press Ctrl+F6 to leave editor, or Ctrl+Shift+M to toggle Tab focus",
+    "focusExitHintTabMovesFocus": "Tab moves focus · Press Ctrl+F6 to leave editor, or Ctrl+Shift+M to indent with Tab",
     "tabMovesFocusEnabled": "Tab key now moves focus out of the editor",
     "tabIndentsEnabled": "Tab key now indents text in the editor"
   },

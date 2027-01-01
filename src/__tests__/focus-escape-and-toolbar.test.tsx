@@ -264,13 +264,13 @@ describe('Shared focus-escape shortcut and focus-aware DesktopToolbar', () => {
   });
 
   describe('focus-escape utility', () => {
-    it('recognizes F6 and Shift+F6 only without Ctrl/Alt/Meta', () => {
+    it('reserves Ctrl+F6 without Alt/Meta and preserves ordinary F6', () => {
       expect(
         isFocusEscapeKey({ key: 'F6', ctrlKey: false, altKey: false, metaKey: false }),
-      ).toBe(true);
+      ).toBe(false);
       expect(
         isFocusEscapeKey({ key: 'F6', ctrlKey: true, altKey: false, metaKey: false }),
-      ).toBe(false);
+      ).toBe(true);
       expect(
         isFocusEscapeKey({ key: 'F6', ctrlKey: false, altKey: true, metaKey: false }),
       ).toBe(false);
@@ -279,7 +279,24 @@ describe('Shared focus-escape shortcut and focus-aware DesktopToolbar', () => {
       ).toBe(false);
     });
 
-    it('moves focus to owning tab on F6 and previous landmark on Shift+F6', () => {
+    it('skips unfocusable labels and controls under a hidden ancestor', () => {
+      const { container } = render(
+        <div>
+          <span id="panel-label">View</span>
+          <nav style={{ display: 'none' }}><button>Hidden</button></nav>
+          <div role="tabpanel" aria-labelledby="panel-label">
+            <div id="view" tabIndex={0} />
+          </div>
+          <aside><button id="visible-action">Visible</button></aside>
+        </div>,
+      );
+      const view = container.querySelector<HTMLElement>('#view')!;
+      view.focus();
+      expect(escapeFocusFromView(view)).toBe(true);
+      expect(document.activeElement?.id).toBe('visible-action');
+    });
+
+    it('moves focus to owning tab on Ctrl+F6 and previous landmark on Ctrl+Shift+F6', () => {
       renderInAppShell('tab-1', <div id="inner-view" tabIndex={0} />);
       const inner = document.getElementById('inner-view')!;
       inner.focus();
@@ -295,7 +312,7 @@ describe('Shared focus-escape shortcut and focus-aware DesktopToolbar', () => {
   });
 
   describe('PtyTerminal focus escape and hint', () => {
-    it('intercepts F6 and Shift+F6 on keydown, respects IME & non-keydown guards, and announces hint once', () => {
+    it('intercepts Ctrl+(Shift+)F6 on keydown, respects IME & non-keydown guards, and announces hint once', () => {
       const { container } = renderInAppShell(
         'ssh-1',
         <PtyTerminal
@@ -312,14 +329,21 @@ describe('Shared focus-escape shortcut and focus-aware DesktopToolbar', () => {
       // Hint is linked to xterm helper textarea via aria-describedby
       const hint = container.querySelector('[data-focus-escape-hint="terminal"]');
       expect(hint).toBeTruthy();
-      expect(hint?.textContent).toBe('Press F6 to leave terminal');
+      expect(hint?.textContent).toBe('Press Ctrl+F6 to leave terminal');
       expect(term.textarea.getAttribute('aria-describedby')).toBe(hint?.id);
 
       // Keyboard focus entry reveals hint and announces once
       fireEvent.focus(term.textarea);
       expect(hint?.className).toContain('opacity-100');
       const liveStatus = document.body.querySelector('div.sr-only[role="status"]');
-      expect(liveStatus?.textContent).toContain('Press F6 to leave terminal');
+      expect(liveStatus?.textContent).toContain('Press Ctrl+F6 to leave terminal');
+
+      // Terminal function keys (e.g. tmux/midnight commander) are not host shortcuts.
+      for (const shiftKey of [false, true]) {
+        const plain = new KeyboardEvent('keydown', { key: 'F6', shiftKey, cancelable: true });
+        expect(term.customKeyEventHandler!(plain)).toBe(true);
+        expect(plain.defaultPrevented).toBe(false);
+      }
 
       // IME composition guard must return true and NOT escape focus
       act(() => {
@@ -327,6 +351,7 @@ describe('Shared focus-escape shortcut and focus-aware DesktopToolbar', () => {
       });
       const imeEvent = new KeyboardEvent('keydown', {
         key: 'F6',
+        ctrlKey: true,
         isComposing: true,
         cancelable: true,
       });
@@ -336,14 +361,16 @@ describe('Shared focus-escape shortcut and focus-aware DesktopToolbar', () => {
       // Non-keydown (keyup) must return true and NOT escape focus
       const keyupEvent = new KeyboardEvent('keyup', {
         key: 'F6',
+        ctrlKey: true,
         cancelable: true,
       });
       expect(term.customKeyEventHandler!(keyupEvent)).toBe(true);
       expect(document.activeElement).toBe(term.textarea);
 
-      // F6 on keydown escapes to owning tab button and returns false (no PTY bytes)
+      // Ctrl+F6 on keydown escapes to owning tab button and returns false (no PTY bytes)
       const f6Event = new KeyboardEvent('keydown', {
         key: 'F6',
+        ctrlKey: true,
         cancelable: true,
       });
       act(() => {
@@ -355,12 +382,13 @@ describe('Shared focus-escape shortcut and focus-aware DesktopToolbar', () => {
         expect(ws.send).not.toHaveBeenCalled();
       }
 
-      // Shift+F6 escapes to previous landmark (nav)
+      // Ctrl+Shift+F6 escapes to previous landmark (nav)
       act(() => {
         term.textarea.focus();
       });
       const shiftF6Event = new KeyboardEvent('keydown', {
         key: 'F6',
+        ctrlKey: true,
         shiftKey: true,
         cancelable: true,
       });
@@ -372,7 +400,7 @@ describe('Shared focus-escape shortcut and focus-aware DesktopToolbar', () => {
   });
 
   describe('DesktopViewer and DesktopToolbar focus escape & focus-aware visibility', () => {
-    it('releases held keys on F6, reveals and focuses toolbar, keeps toolbar visible past 3s, escapes on second F6, and dismisses on Escape', () => {
+    it('releases held keys on Ctrl+F6, reveals and focuses toolbar, keeps toolbar visible past 3s, escapes on second Ctrl+F6, and dismisses on Escape', () => {
       vi.useFakeTimers();
 
       const { container } = renderInAppShell(
@@ -407,6 +435,15 @@ describe('Shared focus-escape shortcut and focus-aware DesktopToolbar', () => {
       expect(toolbar.className).toContain('opacity-0');
       expect(toolbar.className).toContain('pointer-events-none');
 
+      // Modifier changes between down and up must not leave F6 stuck on the guest.
+      for (const shiftKey of [false, true]) {
+        tauriMocks.invoke.mockClear();
+        fireEvent.keyDown(viewport, { key: 'F6', keyCode: 117, shiftKey });
+        fireEvent.keyUp(viewport, { key: 'F6', keyCode: 117, ctrlKey: true });
+        expect(tauriMocks.invoke).toHaveBeenCalledWith('desktop_send_key', { connectionId: 'rdp-1', keyCode: 117, down: true });
+        expect(tauriMocks.invoke).toHaveBeenCalledWith('desktop_send_key', { connectionId: 'rdp-1', keyCode: 117, down: false });
+      }
+
       // Hold a key ('a', keyCode 65) inside viewport
       viewport.focus();
       fireEvent.keyDown(viewport, { key: 'a', keyCode: 65 });
@@ -417,8 +454,8 @@ describe('Shared focus-escape shortcut and focus-aware DesktopToolbar', () => {
       });
       tauriMocks.invoke.mockClear();
 
-      // Press F6: releases held key 65, does NOT send F6 to remote, reveals toolbar and focuses first button
-      fireEvent.keyDown(viewport, { key: 'F6', keyCode: 117 });
+      // Press Ctrl+F6: releases held key 65, does NOT send F6 to remote, reveals toolbar and focuses first button
+      fireEvent.keyDown(viewport, { key: 'F6', keyCode: 117, ctrlKey: true });
       expect(tauriMocks.invoke).toHaveBeenCalledWith('desktop_send_key', {
         connectionId: 'rdp-1',
         keyCode: 65,
@@ -446,16 +483,16 @@ describe('Shared focus-escape shortcut and focus-aware DesktopToolbar', () => {
       expect(toolbar.className).toContain('opacity-0');
       expect(document.activeElement).toBe(viewport);
 
-      // Press F6 again to enter toolbar, then F6 a second time to leave DesktopViewer to host tab bar
-      fireEvent.keyDown(viewport, { key: 'F6', keyCode: 117 });
+      // Press Ctrl+F6 again to enter toolbar, then Ctrl+F6 a second time to leave DesktopViewer to host tab bar
+      fireEvent.keyDown(viewport, { key: 'F6', keyCode: 117, ctrlKey: true });
       expect(document.activeElement).toBe(firstToolbarButton);
-      fireEvent.keyDown(firstToolbarButton, { key: 'F6', keyCode: 117 });
+      fireEvent.keyDown(firstToolbarButton, { key: 'F6', keyCode: 117, ctrlKey: true });
       expect(document.activeElement?.id).toBe('terminal-tab-rdp-1');
     });
   });
 
-  describe('CodeEditor F6 escape and Ctrl+Shift+M Tab-focus toggle', () => {
-    it('exits editor on F6 / Shift+F6 and toggles indentWithTab with Ctrl+Shift+M and polite announcement', () => {
+  describe('CodeEditor Ctrl+F6 escape and Ctrl+Shift+M Tab-focus toggle', () => {
+    it('exits editor on Ctrl+F6 / Ctrl+Shift+F6 and toggles indentWithTab with Ctrl+Shift+M and polite announcement', () => {
       const handleChange = vi.fn();
       const { container } = renderInAppShell(
         'edit-1',
@@ -525,15 +562,15 @@ describe('Shared focus-escape shortcut and focus-aware DesktopToolbar', () => {
       });
       expect(liveStatus?.textContent).toContain('Tab key now indents text in the editor');
 
-      // F6 exits editor to owning tab button
-      fireEvent.keyDown(cmContent, { key: 'F6', code: 'F6' });
+      // Ctrl+F6 exits editor to owning tab button
+      fireEvent.keyDown(cmContent, { key: 'F6', ctrlKey: true, code: 'F6' });
       expect(document.activeElement?.id).toBe('terminal-tab-edit-1');
 
-      // Shift+F6 exits editor to previous landmark
+      // Ctrl+Shift+F6 exits editor to previous landmark
       act(() => {
         cmContent.focus();
       });
-      fireEvent.keyDown(cmContent, { key: 'F6', code: 'F6', shiftKey: true });
+      fireEvent.keyDown(cmContent, { key: 'F6', ctrlKey: true, code: 'F6', shiftKey: true });
       expect(document.activeElement?.id).toBe('nav-conn-btn');
     });
   });

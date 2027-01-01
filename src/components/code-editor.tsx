@@ -173,11 +173,11 @@ export function CodeEditor({
       Prec.high(
         keymap.of([
           {
-            key: "F6",
+            key: "Ctrl-F6",
             run: () => escapeFocusFromView(wrapperRef.current, { reverse: false }),
           },
           {
-            key: "Shift-F6",
+            key: "Ctrl-Shift-F6",
             run: () => escapeFocusFromView(wrapperRef.current, { reverse: true }),
           },
           {

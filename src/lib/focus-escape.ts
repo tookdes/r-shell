@@ -2,7 +2,7 @@
  * Shared focus-escape utility for interactive views (PtyTerminal, DesktopViewer, CodeEditor).
  *
  * Implements WCAG 2.2 SC 2.1.2 (No Keyboard Trap) and Technique G21 by providing
- * a consistent F6 / Shift+F6 escape path to the owning tab or adjacent app landmark.
+ * a consistent Ctrl+F6 / Ctrl+Shift+F6 escape path to the owning tab or adjacent app landmark.
  */
 
 const LANDMARK_SELECTOR =
@@ -18,7 +18,7 @@ const FOCUSABLE_SELECTOR = [
 ].join(', ');
 
 export interface FocusEscapeOptions {
-  /** Move backward to the previous landmark (Shift+F6). Defaults to false (forward F6). */
+  /** Move backward to the previous landmark (Ctrl+Shift+F6). Defaults to false (forward Ctrl+F6). */
   reverse?: boolean;
   /** Optional tab ID fallback when no ancestor tabpanel provides aria-labelledby or data-terminal-tab-host. */
   fallbackTabId?: string;
@@ -29,12 +29,7 @@ type InputModality = 'keyboard' | 'pointer';
 let lastInputModality: InputModality = 'keyboard';
 let modalityListenersAttached = false;
 
-function handleGlobalKeyDown(event: KeyboardEvent): void {
-  if (event.metaKey || event.ctrlKey || event.altKey) {
-    // Still counts as keyboard interaction (e.g., Ctrl+Tab, F6, Ctrl+Shift+M)
-    lastInputModality = 'keyboard';
-    return;
-  }
+function handleGlobalKeyDown(): void {
   lastInputModality = 'keyboard';
 }
 
@@ -53,6 +48,9 @@ export function ensureInputModalityTracking(): void {
   window.addEventListener('mousedown', handleGlobalPointerDown, true);
 }
 
+// Observe the pointerdown that precedes the very first focus event, too.
+ensureInputModalityTracking();
+
 /** Returns true when the most recent user interaction was keyboard-driven (or default before any pointer event). */
 export function isKeyboardInputModality(): boolean {
   ensureInputModalityTracking();
@@ -64,11 +62,11 @@ export function resetInputModality(): void {
   lastInputModality = 'keyboard';
 }
 
-/** Returns true if the keyboard event is F6 or Shift+F6 without Ctrl/Alt/Meta modifiers. */
+/** Reserve Ctrl+(Shift+)F6 for the host; ordinary F6/Shift+F6 belong to the guest. */
 export function isFocusEscapeKey(
   event: Pick<KeyboardEvent, 'key' | 'ctrlKey' | 'altKey' | 'metaKey'>,
 ): boolean {
-  return event.key === 'F6' && !event.ctrlKey && !event.altKey && !event.metaKey;
+  return event.key === 'F6' && event.ctrlKey && !event.altKey && !event.metaKey;
 }
 
 function isElementVisible(el: HTMLElement): boolean {
@@ -79,17 +77,20 @@ function isElementVisible(el: HTMLElement): boolean {
   if (el.closest('[hidden], [aria-hidden="true"], [inert]')) {
     return false;
   }
-  if (el.style.display === 'none' || el.style.visibility === 'hidden') {
-    return false;
-  }
   const view = el.ownerDocument.defaultView;
   if (view) {
-    const computed = view.getComputedStyle(el);
-    if (computed.display === 'none' || computed.visibility === 'hidden') {
-      return false;
+    for (let node: HTMLElement | null = el; node; node = node.parentElement) {
+      if (view.getComputedStyle(node).display === 'none') return false;
     }
+    const visibility = view.getComputedStyle(el).visibility;
+    if (visibility === 'hidden' || visibility === 'collapse') return false;
   }
   return true;
+}
+
+function moveFocus(el: HTMLElement): boolean {
+  el.focus();
+  return el.ownerDocument.activeElement === el;
 }
 
 function isFocusableCandidate(el: HTMLElement, source: HTMLElement): boolean {
@@ -134,8 +135,7 @@ function focusFirstControlInLandmark(
 ): boolean {
   const focusables = landmark.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR);
   for (const el of focusables) {
-    if (isFocusableCandidate(el, source)) {
-      el.focus();
+    if (isFocusableCandidate(el, source) && moveFocus(el)) {
       return true;
     }
   }
@@ -144,8 +144,7 @@ function focusFirstControlInLandmark(
     isFocusableCandidate(landmark, source) &&
     (landmark.hasAttribute('tabindex') || landmark.tabIndex >= 0)
   ) {
-    landmark.focus();
-    return true;
+    return moveFocus(landmark);
   }
 
   return false;
@@ -193,9 +192,8 @@ function focusOutsideControl(source: HTMLElement, reverse: boolean): boolean {
 
   if (focusables.length === 0) return false;
 
-  const target = reverse ? focusables[focusables.length - 1] : focusables[0];
-  target.focus();
-  return true;
+  if (reverse) focusables.reverse();
+  return focusables.some(moveFocus);
 }
 
 /**
@@ -212,8 +210,7 @@ export function escapeFocusFromView(
 
   if (!reverse) {
     const owningTab = findOwningTabButton(source, fallbackTabId);
-    if (owningTab) {
-      owningTab.focus();
+    if (owningTab && moveFocus(owningTab)) {
       return true;
     }
     if (focusAdjacentLandmark(source, false)) {
@@ -224,8 +221,7 @@ export function escapeFocusFromView(
       return true;
     }
     const owningTab = findOwningTabButton(source, fallbackTabId);
-    if (owningTab) {
-      owningTab.focus();
+    if (owningTab && moveFocus(owningTab)) {
       return true;
     }
   }
@@ -237,7 +233,7 @@ export function escapeFocusFromView(
   const active = source.ownerDocument.activeElement;
   if (active instanceof HTMLElement && source.contains(active)) {
     active.blur();
-    return true;
+    return !source.contains(source.ownerDocument.activeElement);
   }
 
   return false;

@@ -405,16 +405,15 @@ export function PtyTerminal({
         return true;
       }
 
-      // Focus-escape shortcut (WCAG 2.2 SC 2.1.2): F6 moves focus to the owning
-      // tab button and Shift+F6 moves to the previous landmark without sending
+      // Focus-escape shortcut (WCAG 2.2 SC 2.1.2): Ctrl+F6 moves focus to the owning
+      // tab button and Ctrl+Shift+F6 moves to the previous landmark without sending
       // any bytes to the PTY.
-      if (isFocusEscapeKey(event)) {
+      if (isFocusEscapeKey(event) && escapeFocusFromView(containerRef.current, {
+        reverse: event.shiftKey,
+        fallbackTabId: connectionId,
+      })) {
         event.preventDefault();
         event.stopPropagation();
-        escapeFocusFromView(containerRef.current, {
-          reverse: event.shiftKey,
-          fallbackTabId: connectionId,
-        });
         return false;
       }
 

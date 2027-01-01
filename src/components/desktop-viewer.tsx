@@ -205,7 +205,7 @@ export function DesktopViewer({
   const handleKeyDown = useCallback((e: React.KeyboardEvent) => {
     if (!isConnected || e.target !== e.currentTarget) return;
 
-    // Intercept F6 / Shift+F6 before forwarding keys to the remote guest
+    // Intercept only Ctrl+F6 / Ctrl+Shift+F6 before forwarding keys to the remote guest
     if (isFocusEscapeKey(e)) {
       e.preventDefault();
       e.stopPropagation();
@@ -246,9 +246,9 @@ export function DesktopViewer({
 
   const handleKeyUp = useCallback((e: React.KeyboardEvent) => {
     if (!isConnected || e.target !== e.currentTarget) return;
-    if (isFocusEscapeKey(e)) return;
+    // Pair releases with keys actually sent, regardless of the current modifiers.
+    if (!pressedKeysRef.current.delete(e.keyCode)) return;
     e.preventDefault();
-    pressedKeysRef.current.delete(e.keyCode);
     invoke('desktop_send_key', {
       connectionId,
       keyCode: e.keyCode,

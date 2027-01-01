@@ -20,7 +20,7 @@ interface DesktopToolbarProps {
   onDisconnect: () => void;
   /** Called when Escape dismisses the toolbar so the parent viewport can reclaim focus. */
   onDismiss?: () => void;
-  /** Called when F6 / Shift+F6 is pressed while focus is inside the toolbar. */
+  /** Called when Ctrl+F6 / Ctrl+Shift+F6 is pressed while focus is inside the toolbar. */
   onFocusEscape?: (reverse: boolean) => void;
 }
 
@@ -78,10 +78,8 @@ export const DesktopToolbar = React.forwardRef<DesktopToolbarHandle, DesktopTool
             'button:not([disabled])',
           );
           if (!firstButton) return false;
-          focusWithinRef.current = true;
-          setFocusWithin(true);
           firstButton.focus();
-          return true;
+          return firstButton.ownerDocument.activeElement === firstButton;
         },
       }),
       [clearHideTimer],
