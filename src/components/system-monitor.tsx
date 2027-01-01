@@ -279,6 +279,10 @@ export function SystemMonitor({ connectionId, active = true }: SystemMonitorProp
     setProcessToKill(null);
   };
 
+  // The effect may restart for the same host when visibility or sort changes.
+  // Keep that host's in-flight request locked until it actually settles.
+  const pendingStatsConnections = useRef(new Set<string>());
+
   // Poll system stats every 5 s and processes every 10 s.
   // The initial fetch uses withRetry (up to 2 extra attempts, 1 s / 2 s backoff)
   // to survive transient SSH unavailability right after session restore.
@@ -294,9 +298,20 @@ export function SystemMonitor({ connectionId, active = true }: SystemMonitorProp
     if (!active) return;
 
     let cancelled = false;
+    const pending = pendingStatsConnections.current;
+
+    const pollSystemStats = async (): Promise<void> => {
+      if (cancelled || pending.has(connectionId)) return;
+      pending.add(connectionId);
+      try {
+        await fetchSystemStats(() => cancelled);
+      } finally {
+        pending.delete(connectionId);
+      }
+    };
 
     // Initial fetch with retry
-    void withRetry(() => fetchSystemStats(() => cancelled), () => cancelled, { maxRetries: 2 })
+    void withRetry(() => pollSystemStats(), () => cancelled, { maxRetries: 2 })
       .catch(err => { if (!(err instanceof CancelledError)) console.error('Stats initial fetch failed:', err); });
     void withRetry(() => fetchProcesses(() => cancelled), () => cancelled, { maxRetries: 2 })
       .catch(err => { if (!(err instanceof CancelledError)) console.error('Processes initial fetch failed:', err); });
@@ -304,9 +319,9 @@ export function SystemMonitor({ connectionId, active = true }: SystemMonitorProp
     // Subsequent polling (self-healing via next interval tick)
     const statsInterval = setInterval(() => {
       if ('requestIdleCallback' in window) {
-        requestIdleCallback(() => { void fetchSystemStats(() => cancelled).catch(() => {}); });
+        requestIdleCallback(() => { void pollSystemStats().catch(() => {}); });
       } else {
-        void fetchSystemStats(() => cancelled).catch(() => {});
+        void pollSystemStats().catch(() => {});
       }
     }, 5000);
 
