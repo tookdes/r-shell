@@ -128,10 +128,10 @@ interface GpuHistoryData {
 
 // GPU color thresholds
 const getGpuTempColor = (temp: number): string => {
-  if (temp >= 85) return 'text-red-500';
-  if (temp >= 75) return 'text-orange-500';
-  if (temp >= 60) return 'text-yellow-500';
-  return 'text-green-500';
+  if (temp >= 85) return 'text-status-error-fg';
+  if (temp >= 75) return 'text-status-warning-fg';
+  if (temp >= 60) return 'text-status-caution-fg';
+  return 'text-status-success-fg';
 };
 
 const _getGpuTempProgressColor = (temp: number): string => {
@@ -143,10 +143,10 @@ const _getGpuTempProgressColor = (temp: number): string => {
 
 // Global utility functions for percentage color coding
 const getUsageColor = (usage: number): string => {
-  if (usage >= 90) return 'text-red-500';
-  if (usage >= 75) return 'text-orange-500';
-  if (usage >= 50) return 'text-yellow-500';
-  return 'text-green-500';
+  if (usage >= 90) return 'text-status-error-fg';
+  if (usage >= 75) return 'text-status-warning-fg';
+  if (usage >= 50) return 'text-status-caution-fg';
+  return 'text-status-success-fg';
 };
 
 const getProgressColor = (usage: number): string => {

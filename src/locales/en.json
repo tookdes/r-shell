@@ -1108,6 +1108,7 @@
     "lastConnected": "Last Connected"
   },
   "desktopToolbar": {
+    "toolbarLabel": "Remote desktop controls",
     "switchTo11": "Switch to 1:1",
     "switchToFit": "Switch to Fit to Window",
     "fit": "Fit",
@@ -1161,6 +1162,7 @@
     "previousSessionLost": "Previous session lost. New shell session started.",
     "ptyStarted": "PTY connection started",
     "interactiveCommandsHint": "You can now use interactive commands: vim, less, more, top, etc.",
+    "focusExitHint": "Press Ctrl+F6 to leave terminal",
     "autoReconnecting": "Connection lost. Reconnecting in {{seconds}}s (attempt {{attempt}}/{{max}})...",
     "zmodem": {
       "saveTitle": "Save received ZMODEM file",
@@ -1321,7 +1323,14 @@
     "failedToDisconnect": "Failed to disconnect",
     "desktopDisconnected": "Desktop Disconnected",
     "reconnect": "Reconnect",
-    "connectingTo": "Connecting to {{name}}..."
+    "connectingTo": "Connecting to {{name}}...",
+    "focusExitHint": "Press Ctrl+F6 for toolbar or to leave desktop"
+  },
+  "codeEditor": {
+    "focusExitHint": "Press Ctrl+F6 to leave editor, or Ctrl+Shift+M to toggle Tab focus",
+    "focusExitHintTabMovesFocus": "Tab moves focus · Press Ctrl+F6 to leave editor, or Ctrl+Shift+M to indent with Tab",
+    "tabMovesFocusEnabled": "Tab key now moves focus out of the editor",
+    "tabIndentsEnabled": "Tab key now indents text in the editor"
   },
   "errorBoundary": {
     "somethingWentWrong": "Something went wrong",
