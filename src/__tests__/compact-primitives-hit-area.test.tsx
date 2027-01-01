@@ -298,7 +298,7 @@ describe('WCAG 2.2 SC 2.5.8 compact primitive hit areas', () => {
     }
   });
 
-  it('configures ResizableHandle with fine=9 (24px) and coarse=12 (30px) hitAreaMargins while keeping 6px visual gutter', () => {
+  it('preserves the 6px mouse gutter and expands only the coarse-pointer hit area to 30px', () => {
     render(
       <ResizablePanelGroup direction="horizontal">
         <ResizablePanel>Left</ResizablePanel>
@@ -308,7 +308,7 @@ describe('WCAG 2.2 SC 2.5.8 compact primitive hit areas', () => {
     );
 
     const handle = screen.getByRole('separator');
-    expect(handle.getAttribute('data-hit-area-fine')).toBe('9');
+    expect(handle.getAttribute('data-hit-area-fine')).toBe('0');
     expect(handle.getAttribute('data-hit-area-coarse')).toBe('12');
     expect(handle.className).toContain('w-1.5');
     expect(handle.className).toContain('data-[panel-group-direction=vertical]:h-1.5');

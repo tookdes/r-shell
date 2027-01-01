@@ -48,12 +48,10 @@ function ResizableHandle({
   return (
     <ResizablePrimitivePanelResizeHandle
       data-slot="resizable-handle"
-      // Expand hit margins to meet WCAG 2.2 SC 2.5.8 (6px handle + 9px*2 = 24px fine,
-      // 6px + 12px*2 = 30px coarse) without widening the 6px visual divider gutter.
-      // UX tradeoff: fine pointer drag activation begins 9px outside the handle before
-      // touching the 1px divider line, while disableGlobalCursorStyles() keeps the CSS
-      // resize cursor scoped to the physical handle.
-      hitAreaMargins={{ fine: 9, coarse: 12 }}
+      // Keep mouse activation inside the visible gutter so adjacent scrollbars,
+      // terminal selections and edge buttons retain their own pointer events.
+      // Touch gets a 30px hit target without widening the 6px visual separator.
+      hitAreaMargins={{ fine: 0, coarse: 12 }}
       className={cn(
         // Physical hit box = cursor zone (one change only). Paint a 1px rule in the center.
         "relative z-10 flex shrink-0 items-center justify-center outline-hidden",
