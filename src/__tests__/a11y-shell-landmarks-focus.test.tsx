@@ -219,7 +219,7 @@ describe('Accessibility: landmarks, focus rings, ARIA roles, and live announceme
     }
   });
 
-  it('DirectoryTree applies FOCUS_VISIBLE_RING_CLASS on tree and aria-selected on every treeitem', async () => {
+  it('DirectoryTree applies FOCUS_VISIBLE_RING_CLASS and aria-selected on every treeitem', async () => {
     render(
       <DirectoryTree
         loadDirectory={async (path) => (path === '/' ? ['etc', 'var'] : [])}
@@ -232,13 +232,14 @@ describe('Accessibility: landmarks, focus rings, ARIA roles, and live announceme
       expect(screen.getAllByRole('treeitem').length).toBeGreaterThanOrEqual(3);
     });
 
-    const tree = screen.getByRole('tree');
-    for (const token of FOCUS_VISIBLE_RING_CLASS.split(' ')) {
-      expect(tree.className).toContain(token);
-    }
+    const tree = screen.getByRole('tree', { name: 'Directories' });
+    expect(tree.hasAttribute('aria-labelledby')).toBe(true);
 
     const items = screen.getAllByRole('treeitem');
     for (const item of items) {
+      for (const token of FOCUS_VISIBLE_RING_CLASS.split(' ')) {
+        expect(item.className).toContain(token);
+      }
       expect(['true', 'false']).toContain(item.getAttribute('aria-selected'));
     }
     expect(items[0].getAttribute('aria-selected')).toBe('true');

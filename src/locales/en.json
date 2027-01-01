@@ -35,7 +35,8 @@
     "left": "Left",
     "right": "Right",
     "up": "Up",
-    "down": "Down"
+    "down": "Down",
+    "resizePanels": "Resize panels"
   },
   "app": {
     "title": "R-Shell",
@@ -101,7 +102,12 @@
     "decryptCredentialsFailed": "Unable to decrypt connection credentials",
     "skipToMainContent": "Skip to main content",
     "connectionsNavigation": "Connections",
-    "monitorAndLogs": "Monitor and Logs"
+    "monitorAndLogs": "Monitor and Logs",
+    "a11y": {
+      "resizeConnectionsSidebar": "Resize connections sidebar",
+      "resizeFileBrowserPanel": "Resize file browser panel",
+      "resizeMonitorSidebar": "Resize monitor and logs sidebar"
+    }
   },
   "connectionDialog": {
     "title": {
@@ -547,7 +553,9 @@
     "searchFiles": "Search files...",
     "a11y": {
       "directoryPath": "Directory path",
-      "renameFile": "Rename {{name}}"
+      "renameFile": "Rename {{name}}",
+      "resizeLocalRemotePanels": "Resize local and remote file panels",
+      "resizeDirectoryTree": "Resize directory tree and file list"
     },
     "items": "{{count}} item(s)",
     "local": "Local",
@@ -1127,7 +1135,10 @@
     "unreadOutput": "Unread terminal output",
     "tabList": "Terminal tabs",
     "newTab": "New tab",
-    "closeTab": "Close {{name}}"
+    "closeTab": "Close {{name}}",
+    "a11y": {
+      "resizeTerminalPanes": "Resize terminal panes"
+    }
   },
   "terminalSearchBar": {
     "findInTerminal": "Find in terminal...",

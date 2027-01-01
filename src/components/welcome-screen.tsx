@@ -24,6 +24,7 @@ import {
 } from 'lucide-react';
 import { Badge } from './ui/badge';
 import { Separator } from './ui/separator';
+import { cn, FOCUS_VISIBLE_RING_CLASS } from './ui/utils';
 
 interface WelcomeScreenProps {
   onNewConnection: () => void;
@@ -177,35 +178,37 @@ export function WelcomeScreen({ onNewConnection, onOpenSettings }: WelcomeScreen
           </CardHeader>
           <CardContent className="grid gap-3 md:grid-cols-3">
             {quickActions.map((action, index) => (
-              <Card 
+              <button
                 key={index}
-                className="relative overflow-hidden hover:shadow-md transition-all cursor-pointer group border-2 border-border hover:border-primary/50"
+                type="button"
+                className={cn(
+                  'bg-card text-card-foreground flex flex-col rounded-xl relative overflow-hidden hover:shadow-md transition-all cursor-pointer group border-2 border-border hover:border-primary/50 p-4 w-full text-center',
+                  FOCUS_VISIBLE_RING_CLASS,
+                )}
                 onClick={action.action}
               >
-                <CardContent className="p-4">
-                  <div className="flex flex-col items-center text-center space-y-2">
-                    <div className="p-2.5 bg-primary/10 rounded-lg group-hover:bg-primary/20 transition-colors">
-                      <action.icon className="h-5 w-5 text-primary" />
-                    </div>
-                    <div>
-                      <h3 className="font-medium text-sm mb-0.5">{action.title}</h3>
-                      <p className="text-xs text-muted-foreground">
-                        {action.description}
-                      </p>
-                    </div>
-                    {action.shortcut && (
-                      <Badge variant="secondary" className="text-xs font-mono">
-                        {action.shortcut}
-                      </Badge>
-                    )}
-                    {action.highlight && (
-                      <span className="text-xs text-primary font-medium">
-                        {action.highlight}
-                      </span>
-                    )}
-                  </div>
-                </CardContent>
-              </Card>
+                <span className="flex flex-col items-center text-center space-y-2 w-full">
+                  <span className="p-2.5 bg-primary/10 rounded-lg group-hover:bg-primary/20 transition-colors">
+                    <action.icon className="h-5 w-5 text-primary" aria-hidden="true" />
+                  </span>
+                  <span className="block">
+                    <span className="block font-medium text-sm mb-0.5">{action.title}</span>
+                    <span className="block text-xs text-muted-foreground">
+                      {action.description}
+                    </span>
+                  </span>
+                  {action.shortcut && (
+                    <Badge variant="secondary" className="text-xs font-mono">
+                      {action.shortcut}
+                    </Badge>
+                  )}
+                  {action.highlight && (
+                    <span className="text-xs text-primary font-medium">
+                      {action.highlight}
+                    </span>
+                  )}
+                </span>
+              </button>
             ))}
           </CardContent>
         </Card>

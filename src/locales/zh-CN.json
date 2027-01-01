@@ -35,7 +35,8 @@
     "left": "左",
     "right": "右",
     "up": "上",
-    "down": "下"
+    "down": "下",
+    "resizePanels": "调整面板大小"
   },
   "app": {
     "title": "R-Shell",
@@ -101,7 +102,12 @@
     "decryptCredentialsFailed": "无法解密连接凭据",
     "skipToMainContent": "跳转到主要内容",
     "connectionsNavigation": "连接列表",
-    "monitorAndLogs": "监视器与日志"
+    "monitorAndLogs": "监视器与日志",
+    "a11y": {
+      "resizeConnectionsSidebar": "调整连接侧边栏大小",
+      "resizeFileBrowserPanel": "调整文件浏览器面板大小",
+      "resizeMonitorSidebar": "调整监视器与日志侧边栏大小"
+    }
   },
   "connectionDialog": {
     "title": {
@@ -547,7 +553,9 @@
     "searchFiles": "搜索文件...",
     "a11y": {
       "directoryPath": "目录路径",
-      "renameFile": "重命名 {{name}}"
+      "renameFile": "重命名 {{name}}",
+      "resizeLocalRemotePanels": "调整本地与远程文件面板大小",
+      "resizeDirectoryTree": "调整目录树与文件列表大小"
     },
     "items": "{{count}} 项",
     "local": "本地",
@@ -1127,7 +1135,10 @@
     "unreadOutput": "终端有新输出",
     "tabList": "终端标签页",
     "newTab": "新建标签页",
-    "closeTab": "关闭 {{name}}"
+    "closeTab": "关闭 {{name}}",
+    "a11y": {
+      "resizeTerminalPanes": "调整终端分屏大小"
+    }
   },
   "terminalSearchBar": {
     "findInTerminal": "在终端中查找...",

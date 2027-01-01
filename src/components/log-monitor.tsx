@@ -40,6 +40,7 @@ import {
 } from "lucide-react";
 import { Button } from "./ui/button";
 import { IconButton } from "./ui/icon-button";
+import { IconToggle } from "./ui/icon-toggle";
 import { Input } from "./ui/input";
 import {
   type LogLevel,
@@ -47,6 +48,7 @@ import {
   LOG_LEVEL_LABELS,
   LOG_LEVEL_STYLES,
 } from "@/lib/log-level-styles";
+import { FOCUS_VISIBLE_RING_CLASS } from "./ui/utils";
 
 import {
   Select,
@@ -57,7 +59,6 @@ import {
   SelectTrigger,
   SelectValue,
 } from "./ui/select";
-import { Toggle } from "./ui/toggle";
 import { Separator } from "./ui/separator";
 import {
   Tooltip,
@@ -888,14 +889,15 @@ export function LogMonitor({
           {/* Regex toggle */}
           <Tooltip>
             <TooltipTrigger asChild>
-              <Toggle
+              <IconToggle
                 size="sm"
                 pressed={isRegex}
                 onPressedChange={setIsRegex}
+                aria-label={t('logMonitor.toggleRegex')}
                 className="h-7 w-7 shrink-0 text-[10px] font-mono data-[state=on]:bg-primary data-[state=on]:text-primary-foreground"
               >
-                .*
-              </Toggle>
+                <span>.*</span>
+              </IconToggle>
             </TooltipTrigger>
             <TooltipContent side="bottom">{t('logMonitor.toggleRegex')}</TooltipContent>
           </Tooltip>
@@ -911,8 +913,11 @@ export function LogMonitor({
               <Tooltip key={level}>
                 <TooltipTrigger asChild>
                   <button
+                    type="button"
+                    aria-pressed={active}
                     className={cn(
                       "h-6 min-w-6 px-1.5 rounded text-[10px] border transition-all shrink-0",
+                      FOCUS_VISIBLE_RING_CLASS,
                       active
                         ? cn("font-semibold", colors.badge)
                         : "font-normal border-transparent text-muted-foreground hover:text-foreground hover:bg-muted/60"
