@@ -14,16 +14,16 @@ import {
   TabBarCloseButton,
 } from '../ui/tabs';
 import {
-  ContextMenu,
-  ContextMenuContent,
-  ContextMenuItem,
-  ContextMenuSeparator,
-  ContextMenuShortcut,
-  ContextMenuTrigger,
-  ContextMenuSub,
-  ContextMenuSubTrigger,
-  ContextMenuSubContent,
-} from '../ui/context-menu';
+  ActionMenu,
+  ActionMenuContextArea,
+  ActionMenuItem,
+  ActionMenuSeparator,
+  ActionMenuShortcut,
+  ActionMenuSub,
+  ActionMenuSubContent,
+  ActionMenuSubTrigger,
+  ActionMenuTriggerButton,
+} from '../ui/action-menu';
 import { DEFAULT_APP_KEYBOARD_SHORTCUTS, formatKeyboardShortcut } from '@/lib/keyboard-shortcuts';
 import { announce } from '@/lib/live-announcer';
 
@@ -364,14 +364,137 @@ export function GroupTabBar({
                 : tab.connectionStatus === 'connecting'
                   ? t('statusBar.connecting')
                   : t('statusBar.disconnected');
+              const tabMenuContent = (
+                <>
+                  {/* Reconnect when disconnected */}
+                  {onReconnect && (
+                    <>
+                      <ActionMenuItem onClick={() => onReconnect(tab.id)}>
+                        <RefreshCw className="mr-2 h-4 w-4" />
+                        {t('contextMenu.reconnect')}
+                      </ActionMenuItem>
+                      <ActionMenuSeparator />
+                    </>
+                  )}
+                  {/* Duplicate */}
+                  {onDuplicateTab && (
+                    <>
+                      <ActionMenuItem onClick={() => onDuplicateTab(tab.id)}>
+                        <Copy className="mr-2 h-4 w-4" />
+                        {t('contextMenu.duplicateTab')}
+                        <ActionMenuShortcut>{duplicateTabShortcut}</ActionMenuShortcut>
+                      </ActionMenuItem>
+                      <ActionMenuSeparator />
+                    </>
+                  )}
+                  {/* Reorder within the current group */}
+                  {index > 0 && (
+                    <ActionMenuItem onClick={() => { dispatch({ type: 'REORDER_TAB', groupId, fromIndex: index, toIndex: index - 1 }); announce(`${tab.name} moved to position ${index} of ${tabs.length}`); }}>
+                      <ArrowLeft className="mr-2 h-4 w-4" />
+                      {t('contextMenu.moveTabLeft')}
+                      <ActionMenuShortcut>{formattedMoveTabLeftShortcut}</ActionMenuShortcut>
+                    </ActionMenuItem>
+                  )}
+                  {index < tabs.length - 1 && (
+                    <ActionMenuItem onClick={() => { dispatch({ type: 'REORDER_TAB', groupId, fromIndex: index, toIndex: index + 1 }); announce(`${tab.name} moved to position ${index + 2} of ${tabs.length}`); }}>
+                      <ArrowRight className="mr-2 h-4 w-4" />
+                      {t('contextMenu.moveTabRight')}
+                      <ActionMenuShortcut>{formattedMoveTabRightShortcut}</ActionMenuShortcut>
+                    </ActionMenuItem>
+                  )}
+                  {(index > 0 || index < tabs.length - 1) && <ActionMenuSeparator />}
+                  {/* Close */}
+                  <ActionMenuItem onClick={() => handleTabClose(tab.id)}>
+                    <X className="mr-2 h-4 w-4" />
+                    {t('contextMenu.closeTab')}
+                    <ActionMenuShortcut>{formattedCloseTabShortcut}</ActionMenuShortcut>
+                  </ActionMenuItem>
+                  {/* Close Others */}
+                  {tabs.length > 1 && (
+                    <ActionMenuItem onClick={() => {
+                      const ids = tabs.filter((item) => item.id !== tab.id).map((item) => item.id);
+                      if (onCloseTabs) {
+                        void onCloseTabs(ids);
+                      } else {
+                        dispatch({ type: 'CLOSE_OTHER_TABS', groupId, tabId: tab.id });
+                      }
+                    }}>
+                      <XCircle className="mr-2 h-4 w-4" />
+                      {t('contextMenu.closeOtherTabs')}
+                    </ActionMenuItem>
+                  )}
+                  {/* Close to Right */}
+                  {index < tabs.length - 1 && (
+                    <ActionMenuItem onClick={() => {
+                      const ids = tabs.slice(index + 1).map((item) => item.id);
+                      if (onCloseTabs) {
+                        void onCloseTabs(ids);
+                      } else {
+                        dispatch({ type: 'CLOSE_TABS_TO_RIGHT', groupId, tabId: tab.id });
+                      }
+                    }}>
+                      <ArrowRight className="mr-2 h-4 w-4" />
+                      {t('contextMenu.closeTabsToRight')}
+                    </ActionMenuItem>
+                  )}
+                  {/* Close to Left */}
+                  {index > 0 && (
+                    <ActionMenuItem onClick={() => {
+                      const ids = tabs.slice(0, index).map((item) => item.id);
+                      if (onCloseTabs) {
+                        void onCloseTabs(ids);
+                      } else {
+                        dispatch({ type: 'CLOSE_TABS_TO_LEFT', groupId, tabId: tab.id });
+                      }
+                    }}>
+                      <ArrowLeft className="mr-2 h-4 w-4" />
+                      {t('contextMenu.closeTabsToLeft')}
+                    </ActionMenuItem>
+                  )}
+                  {/* Close All */}
+                  {tabs.length > 0 && (
+                    <ActionMenuItem onClick={handleCloseAllTabs}>
+                      <XCircle className="mr-2 h-4 w-4" />
+                      {t('contextMenu.closeAllTabs')}
+                    </ActionMenuItem>
+                  )}
+                  <ActionMenuSeparator />
+                  {/* Move to New Group submenu */}
+                  <ActionMenuSub>
+                    <ActionMenuSubTrigger>
+                      <MoveRight className="mr-2 h-4 w-4" />
+                      {t('contextMenu.moveTabToNewGroup')}
+                    </ActionMenuSubTrigger>
+                    <ActionMenuSubContent>
+                      <ActionMenuItem onClick={() => handleMoveToNewGroup(tab.id, 'right')}>
+                        <ArrowRight className="mr-2 h-4 w-4" />
+                        {t('common.right')}
+                      </ActionMenuItem>
+                      <ActionMenuItem onClick={() => handleMoveToNewGroup(tab.id, 'left')}>
+                        <ArrowLeft className="mr-2 h-4 w-4" />
+                        {t('common.left')}
+                      </ActionMenuItem>
+                      <ActionMenuItem onClick={() => handleMoveToNewGroup(tab.id, 'down')}>
+                        <ArrowDown className="mr-2 h-4 w-4" />
+                        {t('common.down')}
+                      </ActionMenuItem>
+                      <ActionMenuItem onClick={() => handleMoveToNewGroup(tab.id, 'up')}>
+                        <ArrowUp className="mr-2 h-4 w-4" />
+                        {t('common.up')}
+                      </ActionMenuItem>
+                    </ActionMenuSubContent>
+                  </ActionMenuSub>
+                </>
+              );
+
               return (
                 <React.Fragment key={tab.id}>
                   {/* Insertion indicator line */}
                   {dropIndex === index && (
                     <div className="w-0.5 h-6 bg-primary shrink-0" />
                   )}
-                  <ContextMenu>
-                    <ContextMenuTrigger asChild>
+                  <ActionMenu menuContent={tabMenuContent}>
+                    <ActionMenuContextArea>
                       <TabBarItem
                         data-tab-id={tab.id}
                         className={`${
@@ -416,6 +539,11 @@ export function GroupTabBar({
                           <span className="truncate">{displayName}</span>
                         </TabBarTrigger>
 
+                        <ActionMenuTriggerButton
+                          aria-label={t('contextMenu.actionsForTab', { name: displayName })}
+                          className="mr-0.5"
+                        />
+
                         <TabBarCloseButton
                           aria-label={t('contextMenu.closeTabNamed', { name: displayName })}
                           onPointerDown={(e) => e.stopPropagation()}
@@ -424,129 +552,9 @@ export function GroupTabBar({
                           <X className="w-3 h-3" />
                         </TabBarCloseButton>
                       </TabBarItem>
-                    </ContextMenuTrigger>
-                <ContextMenuContent>
-                  {/* Reconnect when disconnected */}
-                  {onReconnect && (
-                    <>
-                      <ContextMenuItem onClick={() => onReconnect(tab.id)}>
-                        <RefreshCw className="mr-2 h-4 w-4" />
-                        {t('contextMenu.reconnect')}
-                      </ContextMenuItem>
-                      <ContextMenuSeparator />
-                    </>
-                  )}
-                  {/* Duplicate */}
-                  {onDuplicateTab && (
-                    <>
-                      <ContextMenuItem onClick={() => onDuplicateTab(tab.id)}>
-                        <Copy className="mr-2 h-4 w-4" />
-                        {t('contextMenu.duplicateTab')}
-                        <ContextMenuShortcut>{duplicateTabShortcut}</ContextMenuShortcut>
-                      </ContextMenuItem>
-                      <ContextMenuSeparator />
-                    </>
-                  )}
-                  {/* Reorder within the current group */}
-                  {index > 0 && (
-                    <ContextMenuItem onClick={() => { dispatch({ type: 'REORDER_TAB', groupId, fromIndex: index, toIndex: index - 1 }); announce(`${tab.name} moved to position ${index} of ${tabs.length}`); }}>
-                      <ArrowLeft className="mr-2 h-4 w-4" />
-                      {t('contextMenu.moveTabLeft')}
-                      <ContextMenuShortcut>{formattedMoveTabLeftShortcut}</ContextMenuShortcut>
-                    </ContextMenuItem>
-                  )}
-                  {index < tabs.length - 1 && (
-                    <ContextMenuItem onClick={() => { dispatch({ type: 'REORDER_TAB', groupId, fromIndex: index, toIndex: index + 1 }); announce(`${tab.name} moved to position ${index + 2} of ${tabs.length}`); }}>
-                      <ArrowRight className="mr-2 h-4 w-4" />
-                      {t('contextMenu.moveTabRight')}
-                      <ContextMenuShortcut>{formattedMoveTabRightShortcut}</ContextMenuShortcut>
-                    </ContextMenuItem>
-                  )}
-                  {(index > 0 || index < tabs.length - 1) && <ContextMenuSeparator />}
-                  {/* Close */}
-                  <ContextMenuItem onClick={() => handleTabClose(tab.id)}>
-                    <X className="mr-2 h-4 w-4" />
-                    {t('contextMenu.closeTab')}
-                    <ContextMenuShortcut>{formattedCloseTabShortcut}</ContextMenuShortcut>
-                  </ContextMenuItem>
-                  {/* Close Others */}
-                  {tabs.length > 1 && (
-                    <ContextMenuItem onClick={() => {
-                      const ids = tabs.filter((item) => item.id !== tab.id).map((item) => item.id);
-                      if (onCloseTabs) {
-                        void onCloseTabs(ids);
-                      } else {
-                        dispatch({ type: 'CLOSE_OTHER_TABS', groupId, tabId: tab.id });
-                      }
-                    }}>
-                      <XCircle className="mr-2 h-4 w-4" />
-                      {t('contextMenu.closeOtherTabs')}
-                    </ContextMenuItem>
-                  )}
-                  {/* Close to Right */}
-                  {index < tabs.length - 1 && (
-                    <ContextMenuItem onClick={() => {
-                      const ids = tabs.slice(index + 1).map((item) => item.id);
-                      if (onCloseTabs) {
-                        void onCloseTabs(ids);
-                      } else {
-                        dispatch({ type: 'CLOSE_TABS_TO_RIGHT', groupId, tabId: tab.id });
-                      }
-                    }}>
-                      <ArrowRight className="mr-2 h-4 w-4" />
-                      {t('contextMenu.closeTabsToRight')}
-                    </ContextMenuItem>
-                  )}
-                  {/* Close to Left */}
-                  {index > 0 && (
-                    <ContextMenuItem onClick={() => {
-                      const ids = tabs.slice(0, index).map((item) => item.id);
-                      if (onCloseTabs) {
-                        void onCloseTabs(ids);
-                      } else {
-                        dispatch({ type: 'CLOSE_TABS_TO_LEFT', groupId, tabId: tab.id });
-                      }
-                    }}>
-                      <ArrowLeft className="mr-2 h-4 w-4" />
-                      {t('contextMenu.closeTabsToLeft')}
-                    </ContextMenuItem>
-                  )}
-                  {/* Close All */}
-                  {tabs.length > 0 && (
-                    <ContextMenuItem onClick={handleCloseAllTabs}>
-                      <XCircle className="mr-2 h-4 w-4" />
-                      {t('contextMenu.closeAllTabs')}
-                    </ContextMenuItem>
-                  )}
-                  <ContextMenuSeparator />
-                  {/* Move to New Group submenu */}
-                  <ContextMenuSub>
-                    <ContextMenuSubTrigger>
-                      <MoveRight className="mr-2 h-4 w-4" />
-                      {t('contextMenu.moveTabToNewGroup')}
-                    </ContextMenuSubTrigger>
-                    <ContextMenuSubContent>
-                      <ContextMenuItem onClick={() => handleMoveToNewGroup(tab.id, 'right')}>
-                        <ArrowRight className="mr-2 h-4 w-4" />
-                          {t('common.right')}
-                      </ContextMenuItem>
-                      <ContextMenuItem onClick={() => handleMoveToNewGroup(tab.id, 'left')}>
-                        <ArrowLeft className="mr-2 h-4 w-4" />
-                          {t('common.left')}
-                      </ContextMenuItem>
-                      <ContextMenuItem onClick={() => handleMoveToNewGroup(tab.id, 'down')}>
-                        <ArrowDown className="mr-2 h-4 w-4" />
-                          {t('common.down')}
-                      </ContextMenuItem>
-                      <ContextMenuItem onClick={() => handleMoveToNewGroup(tab.id, 'up')}>
-                        <ArrowUp className="mr-2 h-4 w-4" />
-                          {t('common.up')}
-                      </ContextMenuItem>
-                    </ContextMenuSubContent>
-                  </ContextMenuSub>
-                </ContextMenuContent>
-              </ContextMenu>
-            </React.Fragment>
+                    </ActionMenuContextArea>
+                  </ActionMenu>
+                </React.Fragment>
               );
             })}
             {/* Insertion indicator at the end */}

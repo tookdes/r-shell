@@ -10,6 +10,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '.
 import { ScrollArea } from './ui/scroll-area';
 import { Badge } from './ui/badge';
 import { toast } from 'sonner';
+import { getLogLineTextClass } from '@/lib/log-level-styles';
 
 interface LogViewerProps {
   connectionId?: string;
@@ -147,19 +148,7 @@ export function LogViewer({ connectionId }: LogViewerProps) {
   }, [logLines, searchTerm]);
 
   // Highlight log levels - memoized function
-  const highlightLogLine = useCallback((line: string) => {
-    const lowerLine = line.toLowerCase();
-    if (lowerLine.includes('error') || lowerLine.includes('err')) {
-      return 'text-red-400';
-    } else if (lowerLine.includes('warn') || lowerLine.includes('warning')) {
-      return 'text-yellow-400';
-    } else if (lowerLine.includes('info')) {
-      return 'text-blue-400';
-    } else if (lowerLine.includes('debug')) {
-      return 'text-gray-400';
-    }
-    return 'text-foreground';
-  }, []);
+  const highlightLogLine = useCallback((line: string) => getLogLineTextClass(line), []);
 
   // Detect user scroll to unlock auto-scroll
   const handleScroll = useCallback((e: React.UIEvent<HTMLDivElement>) => {

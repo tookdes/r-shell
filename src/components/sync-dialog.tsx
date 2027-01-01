@@ -19,6 +19,7 @@ import {
   DialogFooter,
 } from "./ui/dialog";
 import { Button } from "./ui/button";
+import { Input } from "./ui/input";
 import { Checkbox } from "./ui/checkbox";
 import { Progress } from "./ui/progress";
 import { Label } from "./ui/label";
@@ -562,14 +563,10 @@ export function SyncDialog({
             labelClassName="text-xs whitespace-nowrap"
           >
             {(controlProps) => (
-              <input
+              <Input
                 {...controlProps}
-                className="flex-1 h-7 text-xs bg-muted/50 rounded px-2 outline-none placeholder:text-muted-foreground/50"
+                className="flex-1 h-7 text-xs md:text-xs bg-muted/50 border-transparent rounded px-2 placeholder:text-muted-foreground"
                 placeholder={t('syncDialog.excludePlaceholder')}
-                autoComplete="off"
-                autoCorrect="off"
-                autoCapitalize="off"
-                spellCheck={false}
                 value={excludeInput}
                 onChange={(e) => setExcludeInput(e.target.value)}
                 disabled={isBusy}

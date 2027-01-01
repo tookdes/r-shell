@@ -506,4 +506,29 @@ describe('PtyTerminal activation', () => {
     expect(preventDefault).not.toHaveBeenCalled();
     expect(readTextMock).not.toHaveBeenCalled();
   });
+
+  it('blocks ContextMenu key from sending escape sequences to the remote PTY', async () => {
+    renderTerminal(true);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60);
+    });
+
+    const ws = mocks.webSockets[0];
+    const sendCountBefore = ws ? ws.send.mock.calls.length : 0;
+
+    const handled = getCustomKeyHandler()({
+      type: 'keydown',
+      key: 'ContextMenu',
+      ctrlKey: false,
+      metaKey: false,
+      shiftKey: false,
+      altKey: false,
+      preventDefault: vi.fn(),
+    } as unknown as KeyboardEvent);
+
+    expect(handled).toBe(false);
+    if (ws) {
+      expect(ws.send.mock.calls.length).toBe(sendCountBefore);
+    }
+  });
 });
