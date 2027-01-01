@@ -2,7 +2,7 @@ import React from 'react';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { IntegratedFileBrowser } from '../components/integrated-file-browser';
-import { FilePanel } from '../components/file-panel';
+import { FilePanel, type FilePanelRef } from '../components/file-panel';
 import type { FileEntry } from '../lib/file-entry-types';
 import * as fileSorting from '../lib/file-sorting';
 
@@ -224,6 +224,31 @@ describe('IntegratedFileBrowser list memoization', () => {
 });
 
 describe('FilePanel list memoization', () => {
+  it('Ctrl+A selection through the panel ref uses the latest filtered rows', async () => {
+    const ref = React.createRef<FilePanelRef>();
+    const entries = buildFilePanelEntries(25);
+    render(
+      <FilePanel
+        ref={ref}
+        mode="remote"
+        label="Remote"
+        initialPath="/home"
+        isActive
+        onFocus={vi.fn()}
+        onLoadDirectory={vi.fn(async () => entries)}
+      />,
+    );
+    await screen.findByText('item_0020.log');
+    fireEvent.change(screen.getByRole('textbox', { name: 'Filter files' }), {
+      target: { value: 'item_0020' },
+    });
+    expect(screen.queryByText('item_0021.log')).toBeNull();
+    expect(ref.current?.getSelectedEntries()).toEqual([]);
+    act(() => ref.current?.selectAll());
+    expect(ref.current?.getSelectedEntries().map(entry => entry.name)).toEqual(['item_0020.log']);
+    expect(screen.getByText('item_0020.log').closest('tr')?.getAttribute('aria-selected')).toBe('true');
+  });
+
   it('does not re-run sort or filter on row click, ArrowDown, or column resize', async () => {
     const sortSpy = vi.spyOn(fileSorting, 'filterAndSortFileEntries');
     const entries = buildFilePanelEntries(40);

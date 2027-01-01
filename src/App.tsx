@@ -2248,7 +2248,7 @@ function AppContent() {
                 </nav>
               </ResizablePanel>
 
-              <ResizableHandle />
+              <ResizableHandle aria-label={t('app.a11y.resizeConnectionsSidebar')} />
             </>
           )}
 
@@ -2292,7 +2292,7 @@ function AppContent() {
 
                   {layout.bottomPanelVisible && !hideExtraPanels && activeConnection && (
                     <>
-                      <ResizableHandle />
+                      <ResizableHandle aria-label={t('app.a11y.resizeFileBrowserPanel')} />
 
                       {/* File Browser Panel - uses activeConnection from context */}
                       <ResizablePanel
@@ -2324,7 +2324,7 @@ function AppContent() {
 
           {layout.rightSidebarVisible && hasAnyTabs && !hideExtraPanels && (
             <>
-              <ResizableHandle />
+              <ResizableHandle aria-label={t('app.a11y.resizeMonitorSidebar')} />
 
               {/* Right Sidebar - Monitor/Logs using activeConnection from context */}
               <ResizablePanel

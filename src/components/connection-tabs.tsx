@@ -10,13 +10,13 @@ import {
   TabBarCloseButton,
 } from './ui/tabs';
 import {
-  ContextMenu,
-  ContextMenuContent,
-  ContextMenuItem,
-  ContextMenuSeparator,
-  ContextMenuShortcut,
-  ContextMenuTrigger,
-} from './ui/context-menu';
+  ActionMenu,
+  ActionMenuContextArea,
+  ActionMenuItem,
+  ActionMenuSeparator,
+  ActionMenuShortcut,
+  ActionMenuTriggerButton,
+} from './ui/action-menu';
 import { DEFAULT_APP_KEYBOARD_SHORTCUTS, formatKeyboardShortcut } from '@/lib/keyboard-shortcuts';
 
 interface ConnectionTab {
@@ -67,89 +67,99 @@ export function ConnectionTabs({
     <div className="bg-muted border-b border-border flex items-center">
       <Tabs value={activeTabId} onValueChange={onTabSelect} className="min-w-0">
         <TabBarList aria-label={t('connectionTabs.tabList')}>
-          {tabs.map((tab, index) => (
-            <ContextMenu key={tab.id}>
-              <ContextMenuTrigger asChild>
-                <TabBarItem
-                  className={tab.isActive ? 'bg-background' : 'hover:bg-background/50'}
-                >
-                  <TabBarTrigger value={tab.id}>
-                    <div className={`w-2 h-2 shrink-0 rounded-full ${
-                      tab.connectionStatus === 'connected' ? 'bg-green-500' :
-                      tab.connectionStatus === 'connecting' ? 'bg-yellow-500 animate-pulse' :
-                      tab.connectionStatus === 'disconnected' ? 'bg-red-500' :
-                      tab.protocol === 'SSH' ? 'bg-green-500' :
-                      tab.protocol === 'PowerShell' ? 'bg-blue-500' :
-                      'bg-gray-500'
-                    }`} />
-                    <span className="truncate">{tab.name}</span>
-                  </TabBarTrigger>
-
-                  <TabBarCloseButton
-                    aria-label={t('connectionTabs.closeTabNamed', { name: tab.name })}
-                    onClick={() => onTabClose(tab.id)}
-                  >
-                    <X className="w-3 h-3" />
-                  </TabBarCloseButton>
-                </TabBarItem>
-              </ContextMenuTrigger>
-              <ContextMenuContent>
+          {tabs.map((tab, index) => {
+            const tabMenuContent = (
+              <>
                 {/* Show Reconnect option when disconnected */}
                 {onReconnect && (
                   <>
-                    <ContextMenuItem onClick={() => onReconnect(tab.id)}>
+                    <ActionMenuItem onClick={() => onReconnect(tab.id)}>
                       <RefreshCw className="mr-2 h-4 w-4" />
                       {t('connectionTabs.reconnect')}
-                    </ContextMenuItem>
-                    <ContextMenuSeparator />
+                    </ActionMenuItem>
+                    <ActionMenuSeparator />
                   </>
                 )}
                 {onDuplicateTab && (
                   <>
-                    <ContextMenuItem onClick={() => onDuplicateTab(tab.id)}>
+                    <ActionMenuItem onClick={() => onDuplicateTab(tab.id)}>
                       <Copy className="mr-2 h-4 w-4" />
                       {t('connectionTabs.duplicateTab')}
-                      <ContextMenuShortcut>{duplicateTabShortcut}</ContextMenuShortcut>
-                    </ContextMenuItem>
-                    <ContextMenuSeparator />
+                      <ActionMenuShortcut>{duplicateTabShortcut}</ActionMenuShortcut>
+                    </ActionMenuItem>
+                    <ActionMenuSeparator />
                   </>
                 )}
-                <ContextMenuItem onClick={() => onTabClose(tab.id)}>
+                <ActionMenuItem onClick={() => onTabClose(tab.id)}>
                   <X className="mr-2 h-4 w-4" />
                   {t('connectionTabs.closeTab')}
-                  <ContextMenuShortcut>{closeTabShortcut}</ContextMenuShortcut>
-                </ContextMenuItem>
+                  <ActionMenuShortcut>{closeTabShortcut}</ActionMenuShortcut>
+                </ActionMenuItem>
                 {onCloseOthers && tabs.length > 1 && (
-                  <ContextMenuItem onClick={() => onCloseOthers(tab.id)}>
+                  <ActionMenuItem onClick={() => onCloseOthers(tab.id)}>
                     <XCircle className="mr-2 h-4 w-4" />
                     {t('connectionTabs.closeOtherTabs')}
-                  </ContextMenuItem>
+                  </ActionMenuItem>
                 )}
-                <ContextMenuSeparator />
+                <ActionMenuSeparator />
                 {onCloseToLeft && index > 0 && (
-                  <ContextMenuItem onClick={() => onCloseToLeft(tab.id)}>
+                  <ActionMenuItem onClick={() => onCloseToLeft(tab.id)}>
                     <ArrowLeft className="mr-2 h-4 w-4" />
                     {t('connectionTabs.closeTabsToLeft')}
-                  </ContextMenuItem>
+                  </ActionMenuItem>
                 )}
                 {onCloseToRight && index < tabs.length - 1 && (
-                  <ContextMenuItem onClick={() => onCloseToRight(tab.id)}>
+                  <ActionMenuItem onClick={() => onCloseToRight(tab.id)}>
                     <ArrowRight className="mr-2 h-4 w-4" />
                     {t('connectionTabs.closeTabsToRight')}
-                  </ContextMenuItem>
+                  </ActionMenuItem>
                 )}
                 {onCloseAll && tabs.length > 0 && (
                   <>
-                    <ContextMenuSeparator />
-                    <ContextMenuItem onClick={onCloseAll}>
+                    <ActionMenuSeparator />
+                    <ActionMenuItem onClick={onCloseAll}>
                       <XCircle className="mr-2 h-4 w-4" />
                       {t('connectionTabs.closeAllTabs')}
-                    </ContextMenuItem>
+                    </ActionMenuItem>
                   </>
                 )}
-              </ContextMenuContent>
-            </ContextMenu>
-          ))}
+              </>
+            );
+
+            return (
+              <ActionMenu key={tab.id} menuContent={tabMenuContent}>
+                <ActionMenuContextArea>
+                  <TabBarItem
+                    className={tab.isActive ? 'bg-background' : 'hover:bg-background/50'}
+                  >
+                    <TabBarTrigger value={tab.id}>
+                      <div className={`w-2 h-2 shrink-0 rounded-full ${
+                        tab.connectionStatus === 'connected' ? 'bg-green-500' :
+                        tab.connectionStatus === 'connecting' ? 'bg-yellow-500 animate-pulse' :
+                        tab.connectionStatus === 'disconnected' ? 'bg-red-500' :
+                        tab.protocol === 'SSH' ? 'bg-green-500' :
+                        tab.protocol === 'PowerShell' ? 'bg-blue-500' :
+                        'bg-gray-500'
+                      }`} />
+                      <span className="truncate">{tab.name}</span>
+                    </TabBarTrigger>
+
+                    <ActionMenuTriggerButton
+                      aria-label={t('connectionTabs.actionsForTab', { name: tab.name })}
+                      className="mr-0.5"
+                    />
+
+                    <TabBarCloseButton
+                      aria-label={t('connectionTabs.closeTabNamed', { name: tab.name })}
+                      onClick={() => onTabClose(tab.id)}
+                    >
+                      <X className="w-3 h-3" />
+                    </TabBarCloseButton>
+                  </TabBarItem>
+                </ActionMenuContextArea>
+              </ActionMenu>
+            );
+          })}
         </TabBarList>
       </Tabs>
 
