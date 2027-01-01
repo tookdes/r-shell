@@ -113,6 +113,62 @@ describe('SortableColumnHeader', () => {
     fireEvent.keyDown(separator, { key: 'ArrowLeft' });
     expect(onResizeStep).toHaveBeenCalledWith(-10);
   });
+
+  it('opens click-triggered resize popover, steps width, resets, suppresses drag, and restores focus on Escape', async () => {
+    const onResizeStep = vi.fn();
+    const onResizeReset = vi.fn();
+
+    render(
+      <div role="grid">
+        <div role="row">
+          <SortableColumnHeader
+            as="div"
+            label="Name"
+            resizable
+            resizeLabel="Resize Name column"
+            resizeValueNow={200}
+            resizeValueMin={50}
+            resizeValueMax={500}
+            onResizeStep={onResizeStep}
+            onResizeReset={onResizeReset}
+          />
+        </div>
+      </div>,
+    );
+
+    const separator = screen.getByRole('separator', { name: 'Resize Name column' });
+
+    // Dragging >= 4px should NOT open the popover
+    fireEvent.mouseDown(separator, { button: 0, clientX: 200, clientY: 10 });
+    fireEvent.mouseMove(window, { clientX: 210, clientY: 10 });
+    fireEvent.mouseUp(window, { clientX: 210, clientY: 10 });
+    fireEvent.click(separator);
+    expect(screen.queryByRole('dialog', { name: 'Resize Name column' })).toBeNull();
+
+    // Single non-drag click (< 4px) opens the popover
+    fireEvent.mouseDown(separator, { button: 0, clientX: 200, clientY: 10 });
+    fireEvent.mouseMove(window, { clientX: 201, clientY: 10 });
+    fireEvent.mouseUp(window, { clientX: 201, clientY: 10 });
+
+    const dialog = await screen.findByRole('dialog', { name: 'Resize Name column' });
+    expect(screen.getByText('200 px')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Wider (Resize Name column)' }));
+    expect(onResizeStep).toHaveBeenCalledWith(10);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Narrower (Resize Name column)' }));
+    expect(onResizeStep).toHaveBeenCalledWith(-10);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Reset width (Resize Name column)' }));
+    expect(onResizeReset).toHaveBeenCalledTimes(1);
+
+    // Escape closes popover and returns focus to separator
+    fireEvent.keyDown(dialog, { key: 'Escape' });
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog', { name: 'Resize Name column' })).toBeNull();
+    });
+    expect(document.activeElement).toBe(separator);
+  });
 });
 
 describe('IntegratedFileBrowser accessibility', () => {
@@ -163,6 +219,18 @@ describe('IntegratedFileBrowser accessibility', () => {
     const initialWidth = Number(nameSeparator.getAttribute('aria-valuenow'));
     fireEvent.keyDown(nameSeparator, { key: 'ArrowRight' });
     expect(Number(nameSeparator.getAttribute('aria-valuenow'))).toBe(initialWidth + 10);
+
+    // Single-pointer click opens column resize popover and supports Wider, Narrower, and Reset
+    fireEvent.click(nameSeparator);
+    const nameDialog = await screen.findByRole('dialog', { name: 'Resize Name column' });
+    fireEvent.click(screen.getByRole('button', { name: 'Wider (Resize Name column)' }));
+    expect(Number(nameSeparator.getAttribute('aria-valuenow'))).toBe(initialWidth + 20);
+    fireEvent.click(screen.getByRole('button', { name: 'Reset width (Resize Name column)' }));
+    expect(Number(nameSeparator.getAttribute('aria-valuenow'))).toBe(initialWidth);
+    fireEvent.keyDown(nameDialog, { key: 'Escape' });
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog', { name: 'Resize Name column' })).toBeNull();
+    });
 
     // Roving file grid navigation: Space selects, Enter opens file
     const rows = screen.getAllByRole('row').filter((row) => row.hasAttribute('aria-selected'));
@@ -220,6 +288,20 @@ describe('FilePanel accessibility', () => {
     const initialSizeWidth = Number(sizeSeparator.getAttribute('aria-valuenow'));
     fireEvent.keyDown(sizeSeparator, { key: 'ArrowLeft' });
     expect(Number(sizeSeparator.getAttribute('aria-valuenow'))).toBe(initialSizeWidth + 10);
+
+    // Single-pointer click opens column resize popover and adjusts Size column intuitively
+    fireEvent.click(sizeSeparator);
+    const sizeDialog = await screen.findByRole('dialog', { name: 'Resize Size column' });
+    fireEvent.click(screen.getByRole('button', { name: 'Wider (Resize Size column)' }));
+    expect(Number(sizeSeparator.getAttribute('aria-valuenow'))).toBe(initialSizeWidth + 20);
+    fireEvent.click(screen.getByRole('button', { name: 'Narrower (Resize Size column)' }));
+    expect(Number(sizeSeparator.getAttribute('aria-valuenow'))).toBe(initialSizeWidth + 10);
+    fireEvent.click(screen.getByRole('button', { name: 'Reset width (Resize Size column)' }));
+    expect(Number(sizeSeparator.getAttribute('aria-valuenow'))).toBe(initialSizeWidth);
+    fireEvent.keyDown(sizeDialog, { key: 'Escape' });
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog', { name: 'Resize Size column' })).toBeNull();
+    });
 
     // Roving grid rows
     const dataRows = screen.getAllByRole('row').filter((row) => row.hasAttribute('aria-selected'));
