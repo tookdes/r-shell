@@ -82,6 +82,7 @@ import {
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "./ui/alert-dialog";
 import { toast } from 'sonner';
 import { isEditableTarget } from '@/lib/keyboard-shortcuts';
+import { filterFilesByName, sortIntegratedFiles } from '@/lib/file-sorting';
 
 interface FileItem {
   name: string;
@@ -1417,8 +1418,9 @@ export function IntegratedFileBrowser({ connectionId, host: _host, isConnected, 
   // Keep the ref in sync with the latest clearDragOver identity.
   clearDragOverRef.current = clearDragOver;
 
-  const filteredFiles = files.filter(file => 
-    file.name.toLowerCase().includes(searchTerm.toLowerCase())
+  const filteredFiles = useMemo(
+    () => filterFilesByName(files, searchTerm),
+    [files, searchTerm],
   );
 
   // Sort files (directories first, then by selected field)
@@ -1431,41 +1433,16 @@ export function IntegratedFileBrowser({ connectionId, host: _host, isConnected, 
     }
   };
 
-  const sortedFiles = [...filteredFiles].sort((a, b) => {
-    // Always keep ".." at the top
-    if (a.name === '..') return -1;
-    if (b.name === '..') return 1;
-    
-    // Always keep directories before files (unless sorting by type explicitly)
-    if (a.type !== b.type) {
-      return a.type === 'directory' ? -1 : 1;
-    }
-    
-    let comparison = 0;
-    
-    switch (sortField) {
-      case 'name':
-        comparison = a.name.localeCompare(b.name, undefined, { sensitivity: 'base' });
-        break;
-      case 'size':
-        comparison = a.size - b.size;
-        break;
-      case 'modified':
-        comparison = new Date(a.modified).getTime() - new Date(b.modified).getTime();
-        break;
-      case 'permissions':
-        comparison = a.permissions.localeCompare(b.permissions);
-        break;
-      case 'owner':
-        comparison = a.owner.localeCompare(b.owner);
-        break;
-    }
-    
-    return sortDirection === 'asc' ? comparison : -comparison;
-  });
+  const sortedFiles = useMemo(
+    () => sortIntegratedFiles(filteredFiles, sortField, sortDirection),
+    [filteredFiles, sortField, sortDirection],
+  );
 
   // Count actual files/folders (excluding ".." navigation entry)
-  const actualItemCount = filteredFiles.filter(file => file.name !== '..').length;
+  const actualItemCount = useMemo(
+    () => filteredFiles.reduce((count, file) => (file.name !== '..' ? count + 1 : count), 0),
+    [filteredFiles],
+  );
   
     // Status footer stats
     const statusStats = useMemo(() => {

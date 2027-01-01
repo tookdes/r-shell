@@ -2,6 +2,7 @@ import React, {
   useState,
   useEffect,
   useCallback,
+  useMemo,
   useRef,
   useImperativeHandle,
   forwardRef,
@@ -51,6 +52,7 @@ import {
 import { useWebviewFileDrop } from "@/lib/use-webview-file-drop";
 import { SortableColumnHeader } from "./ui/sortable-column-header";
 import { useRovingFileGrid } from "@/hooks/use-roving-file-grid";
+import { filterAndSortFileEntries } from "@/lib/file-sorting";
 
 // ---------- Types ----------
 
@@ -164,6 +166,13 @@ export const FilePanel = forwardRef<FilePanelRef, FilePanelProps>(
     const getSegments =
       mode === "local" ? localBreadcrumbSegments : breadcrumbSegments;
 
+    // ------ Filtering & Sorting ------
+    const filteredEntries = useMemo(
+      () =>
+        filterAndSortFileEntries(entries, filter, sortColumn, sortDirection),
+      [entries, filter, sortColumn, sortDirection],
+    );
+
     // ------ Expose ref handle ------
     useImperativeHandle(
       ref,
@@ -187,7 +196,7 @@ export const FilePanel = forwardRef<FilePanelRef, FilePanelProps>(
           loadDirectory(path);
         },
       }),
-      [currentPath, entries, selectedNames],
+      [currentPath, entries, filteredEntries, selectedNames],
     );
 
     // ------ Data loading ------
@@ -222,47 +231,6 @@ export const FilePanel = forwardRef<FilePanelRef, FilePanelProps>(
         loadDirectory(initialPath);
       }
     }, [disabled, initialPath]);
-
-    // ------ Filtering & Sorting ------
-    const filteredEntries = (() => {
-      const result = filter
-        ? entries.filter((e) =>
-            e.name.toLowerCase().includes(filter.toLowerCase()),
-          )
-        : [...entries];
-
-      // Sort: directories first, then apply column sort
-      result.sort((a, b) => {
-        // Directories always before files
-        const aDir = a.file_type === "Directory" ? 0 : 1;
-        const bDir = b.file_type === "Directory" ? 0 : 1;
-        if (aDir !== bDir) return aDir - bDir;
-
-        const dir = sortDirection === "asc" ? 1 : -1;
-
-        switch (sortColumn) {
-          case "size":
-            return (a.size - b.size) * dir;
-          case "modified":
-            return (
-              ((a.modified ?? "") < (b.modified ?? "")
-                ? -1
-                : (a.modified ?? "") > (b.modified ?? "")
-                  ? 1
-                  : 0) * dir
-            );
-          case "name":
-          default:
-            return (
-              a.name.localeCompare(b.name, undefined, {
-                sensitivity: "base",
-              }) * dir
-            );
-        }
-      });
-
-      return result;
-    })();
 
     const handleSortClick = (column: "name" | "size" | "modified") => {
       if (sortColumn === column) {
