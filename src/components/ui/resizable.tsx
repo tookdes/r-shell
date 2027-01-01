@@ -48,9 +48,12 @@ function ResizableHandle({
   return (
     <ResizablePrimitivePanelResizeHandle
       data-slot="resizable-handle"
-      // No invisible hover band outside the handle: default fine margin is 5px and
-      // causes cursor change before the pointer reaches the visible line.
-      hitAreaMargins={{ fine: 0, coarse: 4 }}
+      // Expand hit margins to meet WCAG 2.2 SC 2.5.8 (6px handle + 9px*2 = 24px fine,
+      // 6px + 12px*2 = 30px coarse) without widening the 6px visual divider gutter.
+      // UX tradeoff: fine pointer drag activation begins 9px outside the handle before
+      // touching the 1px divider line, while disableGlobalCursorStyles() keeps the CSS
+      // resize cursor scoped to the physical handle.
+      hitAreaMargins={{ fine: 9, coarse: 12 }}
       className={cn(
         // Physical hit box = cursor zone (one change only). Paint a 1px rule in the center.
         "relative z-10 flex shrink-0 items-center justify-center outline-hidden",

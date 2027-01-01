@@ -643,11 +643,12 @@ export const FilePanel = forwardRef<FilePanelRef, FilePanelProps>(
                   <ChevronRight className="h-2.5 w-2.5 text-muted-foreground shrink-0" />
                 )}
                 <button
-                  className="text-muted-foreground hover:text-foreground px-0.5 rounded hover:bg-muted transition truncate max-w-[100px]"
+                  type="button"
+                  className="inline-flex min-h-6 min-w-6 max-w-[100px] items-center justify-center rounded px-1.5 text-muted-foreground transition hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   onClick={() => loadDirectory(seg.path)}
                   title={seg.path}
                 >
-                  {seg.label}
+                  <span className="truncate">{seg.label}</span>
                 </button>
               </React.Fragment>
             ))}

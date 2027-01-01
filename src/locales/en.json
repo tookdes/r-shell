@@ -1254,6 +1254,7 @@
     "a11y": {
       "logSource": "Log source",
       "searchLogs": "Search logs",
+      "clearSearch": "Clear search",
       "lineCount": "Number of log lines"
     }
   },
