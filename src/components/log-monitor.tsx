@@ -41,6 +41,12 @@ import {
 import { Button } from "./ui/button";
 import { IconButton } from "./ui/icon-button";
 import { Input } from "./ui/input";
+import {
+  type LogLevel,
+  LOG_LEVELS,
+  LOG_LEVEL_LABELS,
+  LOG_LEVEL_STYLES,
+} from "@/lib/log-level-styles";
 
 import {
   Select,
@@ -95,8 +101,6 @@ interface LogSourcesResponse {
   error?: string;
 }
 
-type LogLevel = "error" | "warn" | "info" | "debug" | "trace" | "unknown";
-
 interface ParsedLogLine {
   lineNumber: number;
   raw: string;
@@ -107,49 +111,8 @@ interface ParsedLogLine {
 
 // ── Constants ──
 
-const LOG_LEVELS: LogLevel[] = ["error", "warn", "info", "debug", "trace"];
-
-const LEVEL_COLORS: Record<LogLevel, { bg: string; text: string; badge: string }> = {
-  error: {
-    bg: "bg-red-500/10",
-    text: "text-red-400",
-    badge: "bg-red-500/20 text-red-400 border-red-500/30",
-  },
-  warn: {
-    bg: "bg-yellow-500/10",
-    text: "text-yellow-400",
-    badge: "bg-yellow-500/20 text-yellow-400 border-yellow-500/30",
-  },
-  info: {
-    bg: "bg-blue-500/10",
-    text: "text-blue-400",
-    badge: "bg-blue-500/20 text-blue-400 border-blue-500/30",
-  },
-  debug: {
-    bg: "bg-gray-500/10",
-    text: "text-gray-400",
-    badge: "bg-gray-500/20 text-gray-400 border-gray-500/30",
-  },
-  trace: {
-    bg: "bg-purple-500/10",
-    text: "text-purple-400",
-    badge: "bg-purple-500/20 text-purple-400 border-purple-500/30",
-  },
-  unknown: {
-    bg: "",
-    text: "text-foreground",
-    badge: "bg-muted text-muted-foreground border-border",
-  },
-};
-
-const LEVEL_LABELS: Record<LogLevel, string> = {
-  error: "E",
-  warn: "W",
-  info: "I",
-  debug: "D",
-  trace: "T",
-  unknown: "?",
-};
+const LEVEL_COLORS = LOG_LEVEL_STYLES;
+const LEVEL_LABELS = LOG_LEVEL_LABELS;
 
 const LINE_COUNT_OPTIONS = [50, 100, 200, 500, 1000];
 const MAX_DISCOVERY_ATTEMPTS = 4;
@@ -650,7 +613,7 @@ export function LogMonitor({
           re.test(part) ? (
             <mark
               key={i}
-              className="bg-yellow-400/40 text-yellow-200 rounded-sm px-0.5"
+              className="bg-highlight-bg text-highlight-fg rounded-sm px-0.5"
             >
               {part}
             </mark>
@@ -945,8 +908,10 @@ export function LogMonitor({
                 <TooltipTrigger asChild>
                   <button
                     className={cn(
-                      "h-6 min-w-6 px-1.5 rounded text-[10px] font-semibold border border-border transition-all shrink-0",
-                      active ? colors.badge : "border-transparent text-muted-foreground/50 hover:text-muted-foreground"
+                      "h-6 min-w-6 px-1.5 rounded text-[10px] border transition-all shrink-0",
+                      active
+                        ? cn("font-semibold", colors.badge)
+                        : "font-normal border-transparent text-muted-foreground hover:text-foreground hover:bg-muted/60"
                     )}
                     onClick={() => toggleLevel(level)}
                   >
@@ -1049,7 +1014,7 @@ export function LogMonitor({
                   )}
                 >
                   {/* Line number */}
-                  <span className="w-9 text-right text-[10px] text-muted-foreground/40 select-none shrink-0 pr-2 pt-px">
+                  <span className="w-9 text-right text-[10px] font-normal text-muted-foreground select-none shrink-0 pr-2 mr-1.5 border-r border-border/50 pt-px">
                     {line.lineNumber}
                   </span>
 
@@ -1117,10 +1082,10 @@ export function LogMonitor({
             {autoRefresh && (
               <span className="flex items-center gap-1">
                 <span className="relative flex h-2 w-2">
-                  <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-green-400 opacity-75" />
-                  <span className="relative inline-flex rounded-full h-2 w-2 bg-green-500" />
+                  <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-status-success-fg opacity-75" />
+                  <span className="relative inline-flex rounded-full h-2 w-2 bg-status-success-fg" />
                 </span>
-                <span className="text-green-400">{t('logMonitor.live')}</span>
+                <span className="text-status-success-fg">{t('logMonitor.live')}</span>
               </span>
             )}
 

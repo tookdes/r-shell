@@ -333,7 +333,7 @@ export function DesktopViewer({
             <p className="text-lg font-medium text-muted-foreground">
               {t('desktopViewer.desktopDisconnected')}
             </p>
-            <p className="text-sm text-muted-foreground/70">
+            <p className="text-sm text-muted-foreground">
               {connectionName} ({host})
             </p>
           </div>

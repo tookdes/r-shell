@@ -157,7 +157,7 @@ export function FileEditorView({
         {filePath}
       </span>
       {showSaveButton && dirty && (
-        <span className="text-yellow-500 text-[10px] font-medium">{t('fileEditorView.modified')}</span>
+        <span className="text-status-caution-fg text-[10px] font-medium">{t('fileEditorView.modified')}</span>
       )}
       <IconButton
         variant="ghost"
@@ -210,7 +210,7 @@ export function FileEditorView({
             <div className="flex flex-col items-center gap-3 text-muted-foreground">
               <ImageIcon className="h-10 w-10 opacity-50" />
               <p className="text-sm">{t('fileEditorView.imagePreviewFailed')}</p>
-              <p className="text-xs text-muted-foreground/70 max-w-md text-center">{imageError}</p>
+              <p className="text-xs text-muted-foreground max-w-md text-center">{imageError}</p>
             </div>
           )}
           {!imageLoading && !imageError && imageDataUri && (
