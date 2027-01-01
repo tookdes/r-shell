@@ -32,8 +32,8 @@ describe("DirectoryTree", () => {
 
     await waitFor(() => expect(loader).toHaveBeenCalledWith("/"));
 
-    await screen.findByLabelText("Expand home");
-    fireEvent.click(screen.getByLabelText("Expand home"));
+    await screen.findByTitle("Expand home");
+    fireEvent.click(screen.getByTitle("Expand home"));
 
     await waitFor(() => {
       const homeCalls = loader.mock.calls.filter((c) => c[0] === "/home");
@@ -41,8 +41,8 @@ describe("DirectoryTree", () => {
     });
 
     // Second expand should NOT re-fetch (cache hit)
-    fireEvent.click(screen.getByLabelText("Collapse home"));
-    fireEvent.click(screen.getByLabelText("Expand home"));
+    fireEvent.click(screen.getByTitle("Collapse home"));
+    fireEvent.click(screen.getByTitle("Expand home"));
 
     const homeCalls = loader.mock.calls.filter((c) => c[0] === "/home");
     expect(homeCalls).toHaveLength(1);
@@ -59,9 +59,9 @@ describe("DirectoryTree", () => {
       />,
     );
 
-    await screen.findByLabelText("Navigate to /home");
+    await screen.findByRole("treeitem", { name: "home" });
 
-    fireEvent.click(screen.getByLabelText("Navigate to /home"));
+    fireEvent.click(screen.getByTitle("Navigate to /home"));
     expect(onNavigate).toHaveBeenCalledWith("/home");
   });
 
@@ -76,7 +76,7 @@ describe("DirectoryTree", () => {
       />,
     );
 
-    await screen.findByLabelText("Navigate to /home");
+    await screen.findByRole("treeitem", { name: "home" });
 
     const tree = screen.getByRole("tree", { name: "Directories" });
     expect(tree.hasAttribute("tabindex")).toBe(false);
@@ -87,13 +87,8 @@ describe("DirectoryTree", () => {
     expect(items[1].tabIndex).toBe(-1);
     expect(items[2].tabIndex).toBe(-1);
 
-    // Inner pointer-only buttons must not be in the Tab order or accessibility tree
-    const innerButtons = tree.querySelectorAll("button");
-    expect(innerButtons.length).toBeGreaterThan(0);
-    for (const btn of innerButtons) {
-      expect(btn.tabIndex).toBe(-1);
-      expect(btn.getAttribute("aria-hidden")).toBe("true");
-    }
+    // No aria-hidden, mouse-focusable buttons inside a roving tree item.
+    expect(tree.querySelector("button, [aria-hidden=true][tabindex]")).toBeNull();
 
     items[0].focus();
     expect(document.activeElement).toBe(items[0]);
@@ -105,6 +100,47 @@ describe("DirectoryTree", () => {
 
     fireEvent.keyDown(items[1], { key: "Enter" });
     expect(onNavigate).toHaveBeenCalledWith("/home");
+  });
+
+  it("keeps pointer and arrow operations on the actual tree item", async () => {
+    const onNavigate = vi.fn();
+    const view = render(<DirectoryTree loadDirectory={defaultLoader} currentPath="/" onNavigate={onNavigate} />);
+    const root = await screen.findByRole("treeitem", { name: "/" });
+    const home = await screen.findByRole("treeitem", { name: "home" });
+    fireEvent.click(screen.getByTitle("Expand home").querySelector("svg")!);
+    const user = await screen.findByRole("treeitem", { name: "user" });
+    expect(document.activeElement).toBe(home);
+    expect(home.tabIndex).toBe(0);
+    expect(onNavigate).not.toHaveBeenCalled();
+    fireEvent.keyDown(home, { key: "ArrowRight" });
+    expect(document.activeElement).toBe(user);
+    expect(onNavigate).not.toHaveBeenCalled();
+    expect(user.getAttribute("aria-level")).toBe("3");
+    expect(home.getAttribute("aria-setsize")).toBe("2");
+    expect(home.getAttribute("aria-posinset")).toBe("1");
+    view.rerender(<DirectoryTree loadDirectory={defaultLoader} currentPath="/tmp" onNavigate={onNavigate} />);
+    expect(user.tabIndex).toBe(0);
+    fireEvent.keyDown(user, { key: "Enter" });
+    expect(onNavigate.mock.calls).toEqual([["/home/user"]]);
+    fireEvent.keyDown(user, { key: "Home" });
+    expect(document.activeElement).toBe(root);
+    fireEvent.keyDown(root, { key: "ArrowLeft" });
+    expect(root.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByRole("treeitem", { name: "home" })).toBeNull();
+  });
+
+  it("never activates a disabled directory by keyboard or pointer", () => {
+    const onNavigate = vi.fn();
+    const loader = vi.fn().mockResolvedValue([]);
+    render(<DirectoryTree disabled currentPath="/" loadDirectory={loader} onNavigate={onNavigate} />);
+    const root = screen.getByRole("treeitem", { name: "/" });
+    fireEvent.keyDown(root, { key: "Enter" });
+    fireEvent.keyDown(root, { key: "ArrowLeft" });
+    fireEvent.click(screen.getByTestId("tree-row-/"));
+    expect(onNavigate).not.toHaveBeenCalled();
+    expect(loader).not.toHaveBeenCalled();
+    expect(root.getAttribute("aria-disabled")).toBe("true");
+    expect(root.getAttribute("aria-expanded")).toBe("true");
   });
 
   beforeEach(() => vi.clearAllMocks());

@@ -2,9 +2,7 @@ import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { ChevronRight, Folder, Loader2 } from "lucide-react";
-import { Button } from "./ui/button";
 import { cn, FOCUS_VISIBLE_RING_CLASS } from "./ui/utils";
-import { parentPath } from "@/lib/file-entry-types";
 
 interface DirectoryTreeProps {
   /**
@@ -44,6 +42,8 @@ interface VisibleTreeRow {
   name: string;
   depth: number;
   parent: string | null;
+  posInSet: number;
+  setSize: number;
 }
 
 function normalizePath(path: string): string {
@@ -181,7 +181,10 @@ export function DirectoryTree({
 
   useEffect(() => {
     const normalized = normalizePath(currentPath);
-    setFocusPath(normalized);
+    // External navigation must not move the tab stop away from an actually focused row.
+    if (!scrollContainerRef.current?.contains(document.activeElement)) {
+      setFocusPath(normalized);
+    }
 
     const requiredExpanded = ancestorPaths(normalized);
     setExpanded((prev) => {
@@ -206,23 +209,24 @@ export function DirectoryTree({
   const visibleRows = useMemo<VisibleTreeRow[]>(() => {
     const rows: VisibleTreeRow[] = [];
 
-    const walk = (path: string, depth: number, parent: string | null) => {
-      rows.push({ path, name: basename(path), depth, parent });
+    const walk = (path: string, depth: number, parent: string | null, posInSet: number, setSize: number) => {
+      rows.push({ path, name: basename(path), depth, parent, posInSet, setSize });
       if (!expanded.has(path)) return;
 
       const children = nodes.get(path);
       if (!children) return;
 
-      for (const child of children) {
-        walk(child.path, depth + 1, path);
+      for (const [index, child] of children.entries()) {
+        walk(child.path, depth + 1, path, index + 1, children.length);
       }
     };
 
-    walk("/", 0, null);
+    walk("/", 0, null, 1, 1);
     return rows;
   }, [expanded, nodes]);
 
   useEffect(() => {
+    if (scrollContainerRef.current?.contains(document.activeElement)) return;
     const activeRow = rowRefs.current.get(normalizePath(currentPath));
     if (activeRow && typeof activeRow.scrollIntoView === "function") {
       activeRow.scrollIntoView({ block: "center", inline: "nearest" });
@@ -291,25 +295,21 @@ export function DirectoryTree({
     }
   }, []);
 
-  const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
-    if (visibleRows.length === 0) return;
-
-    const activePath = normalizePath(activeFocusPath || currentPath || "/");
-    const currentIndex = visibleRows.findIndex((row) => row.path === activePath);
-    const safeIndex = currentIndex >= 0 ? currentIndex : 0;
-    const row = visibleRows[safeIndex];
-    if (!row) return;
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>, row: VisibleTreeRow) => {
+    if (disabled || e.altKey || e.ctrlKey || e.metaKey || e.nativeEvent.isComposing) return;
+    const currentIndex = visibleRows.findIndex((item) => item.path === row.path);
+    if (currentIndex < 0) return;
 
     if (e.key === "ArrowDown") {
       e.preventDefault();
-      const next = visibleRows[Math.min(safeIndex + 1, visibleRows.length - 1)];
+      const next = visibleRows[Math.min(currentIndex + 1, visibleRows.length - 1)];
       if (next) focusRow(next.path);
       return;
     }
 
     if (e.key === "ArrowUp") {
       e.preventDefault();
-      const prev = visibleRows[Math.max(safeIndex - 1, 0)];
+      const prev = visibleRows[Math.max(currentIndex - 1, 0)];
       if (prev) focusRow(prev.path);
       return;
     }
@@ -331,16 +331,19 @@ export function DirectoryTree({
     if (e.key === "ArrowRight") {
       e.preventDefault();
       if (!expanded.has(row.path)) {
-        toggleNode(row.path);
+        if (row.path === "/" || !nodes.has(row.path) || nodes.get(row.path)?.length) {
+          toggleNode(row.path);
+        }
       } else {
-        onNavigate(row.path);
+        const firstChild = visibleRows[currentIndex + 1];
+        if (firstChild?.parent === row.path) focusRow(firstChild.path);
       }
       return;
     }
 
     if (e.key === "ArrowLeft") {
       e.preventDefault();
-      if (row.path !== "/" && expanded.has(row.path)) {
+      if (expanded.has(row.path) && (row.path === "/" || !nodes.has(row.path) || nodes.get(row.path)?.length)) {
         setExpanded((prev) => {
           const next = new Set(prev);
           next.delete(row.path);
@@ -348,8 +351,6 @@ export function DirectoryTree({
         });
       } else if (row.parent) {
         focusRow(row.parent);
-      } else if (row.path !== "/") {
-        focusRow(parentPath(row.path));
       }
       return;
     }
@@ -370,13 +371,11 @@ export function DirectoryTree({
       >
         {t('directoryTree.directories')}
       </div>
-      {/* eslint-disable-next-line jsx-a11y/interactive-supports-focus -- WAI-ARIA roving tabindex places tabIndex={0} on the active role="treeitem" */}
       <div
         ref={scrollContainerRef}
         className="flex-1 min-h-0 overflow-auto p-1.5 [scrollbar-gutter:stable]"
         role="tree"
         aria-labelledby={headingId}
-        onKeyDown={handleKeyDown}
         data-testid="directory-tree"
       >
         {visibleRows.map((row) => {
@@ -395,9 +394,22 @@ export function DirectoryTree({
               tabIndex={isFocused ? 0 : -1}
               aria-label={row.name}
               aria-level={row.depth + 1}
+              aria-posinset={row.posInSet}
+              aria-setsize={row.setSize}
+              aria-disabled={disabled || undefined}
               aria-selected={isSelected}
               aria-expanded={canExpand ? isExpanded : undefined}
               onFocus={() => setFocusPath(row.path)}
+              onKeyDown={(event) => handleKeyDown(event, row)}
+              onClick={(event) => {
+                if (disabled) return;
+                focusRow(row.path);
+                if (event.target instanceof Element && event.target.closest("[data-tree-disclosure]")) {
+                  if (canExpand) toggleNode(row.path);
+                } else {
+                  onNavigate(row.path);
+                }
+              }}
               ref={(element) => {
                 if (element) {
                   rowRefs.current.set(row.path, element);
@@ -422,43 +434,25 @@ export function DirectoryTree({
                 style={{ paddingLeft: `${row.depth * 14 + 4}px` }}
                 data-testid={`tree-row-${row.path}`}
               >
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  tabIndex={-1}
+                <span
+                  data-tree-disclosure=""
                   aria-hidden="true"
-                  className="h-6 w-6 shrink-0"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    if (canExpand) {
-                      toggleNode(row.path);
-                    }
-                  }}
-                  title={isExpanded ? t('directoryTree.collapse', { name: row.name }) : t('directoryTree.expand', { name: row.name })}
-                  aria-label={isExpanded ? t('directoryTree.collapse', { name: row.name }) : t('directoryTree.expand', { name: row.name })}
-                  disabled={!canExpand || disabled}
+                  className={cn("h-6 w-6 shrink-0 inline-flex items-center justify-center rounded", canExpand && !disabled ? "hover:bg-accent" : "opacity-50")}
+                  title={canExpand ? (isExpanded ? t('directoryTree.collapse', { name: row.name }) : t('directoryTree.expand', { name: row.name })) : undefined}
                 >
                   <ChevronRight
                     className={`h-3 w-3 transition-transform ${isExpanded ? "rotate-90" : "rotate-0"}`}
                   />
-                </Button>
+                </span>
 
-                <button
-                  type="button"
-                  tabIndex={-1}
-                  aria-hidden="true"
+                <span
                   className="flex-1 min-w-0 h-6 pr-2 text-left text-sm flex items-center gap-2"
-                  onClick={() => {
-                    setFocusPath(row.path);
-                    onNavigate(row.path);
-                  }}
-                  aria-label={t('directoryTree.navigateTo', { path: row.path })}
-                  disabled={disabled}
+                  title={t('directoryTree.navigateTo', { path: row.path })}
                 >
                   <Folder className="h-4 w-4 text-blue-500 shrink-0" />
                   <span className="truncate">{row.name}</span>
                   {isLoading && <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" />}
-                </button>
+                </span>
               </div>
             </div>
           );
