@@ -35,7 +35,8 @@
     "left": "左",
     "right": "右",
     "up": "上",
-    "down": "下"
+    "down": "下",
+    "resizePanels": "调整面板大小"
   },
   "app": {
     "title": "R-Shell",
@@ -101,7 +102,12 @@
     "decryptCredentialsFailed": "无法解密连接凭据",
     "skipToMainContent": "跳转到主要内容",
     "connectionsNavigation": "连接列表",
-    "monitorAndLogs": "监视器与日志"
+    "monitorAndLogs": "监视器与日志",
+    "a11y": {
+      "resizeConnectionsSidebar": "调整连接侧边栏大小",
+      "resizeFileBrowserPanel": "调整文件浏览器面板大小",
+      "resizeMonitorSidebar": "调整监视器与日志侧边栏大小"
+    }
   },
   "connectionDialog": {
     "title": {
@@ -548,6 +554,8 @@
     "a11y": {
       "directoryPath": "目录路径",
       "renameFile": "重命名 {{name}}",
+      "resizeLocalRemotePanels": "调整本地与远程文件面板大小",
+      "resizeDirectoryTree": "调整目录树与文件列表大小",
       "actionsForItem": "{{name}} 的操作"
     },
     "items": "{{count}} 项",
@@ -1109,6 +1117,7 @@
     "lastConnected": "上次连接时间"
   },
   "desktopToolbar": {
+    "toolbarLabel": "远程桌面控制栏",
     "switchTo11": "切换为 1:1",
     "switchToFit": "切换为适应窗口",
     "fit": "适应",
@@ -1135,7 +1144,10 @@
     "unreadOutput": "终端有新输出",
     "tabList": "终端标签页",
     "newTab": "新建标签页",
-    "closeTab": "关闭 {{name}}"
+    "closeTab": "关闭 {{name}}",
+    "a11y": {
+      "resizeTerminalPanes": "调整终端分屏大小"
+    }
   },
   "terminalSearchBar": {
     "findInTerminal": "在终端中查找...",
@@ -1159,6 +1171,7 @@
     "previousSessionLost": "先前会话已丢失，已启动新的 shell 会话。",
     "ptyStarted": "PTY 连接已启动",
     "interactiveCommandsHint": "现在可以使用交互式命令：vim、less、more、top 等。",
+    "focusExitHint": "按 Ctrl+F6 离开终端",
     "autoReconnecting": "连接已断开。将在 {{seconds}} 秒后重连（第 {{attempt}}/{{max}} 次）...",
     "zmodem": {
       "saveTitle": "保存 ZMODEM 接收文件",
@@ -1263,6 +1276,7 @@
     "a11y": {
       "logSource": "日志源",
       "searchLogs": "搜索日志",
+      "clearSearch": "清除搜索",
       "lineCount": "日志行数"
     }
   },
@@ -1318,7 +1332,14 @@
     "failedToDisconnect": "断开连接失败",
     "desktopDisconnected": "桌面已断开",
     "reconnect": "重新连接",
-    "connectingTo": "正在连接到 {{name}}..."
+    "connectingTo": "正在连接到 {{name}}...",
+    "focusExitHint": "按 Ctrl+F6 打开工具栏或离开远程桌面"
+  },
+  "codeEditor": {
+    "focusExitHint": "按 Ctrl+F6 离开编辑器，或按 Ctrl+Shift+M 切换 Tab 焦点导航",
+    "focusExitHintTabMovesFocus": "Tab 移动焦点 · 按 Ctrl+F6 离开编辑器，或按 Ctrl+Shift+M 恢复 Tab 缩进",
+    "tabMovesFocusEnabled": "Tab 键现在将移动焦点离开编辑器",
+    "tabIndentsEnabled": "Tab 键现在在编辑器中缩进文本"
   },
   "errorBoundary": {
     "somethingWentWrong": "出错了",

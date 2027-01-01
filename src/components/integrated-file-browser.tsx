@@ -1621,7 +1621,7 @@ export function IntegratedFileBrowser({ connectionId, host: _host, isConnected, 
           </IconButton>
 
           {/* Breadcrumb / Editable address bar */}
-          <div className="mx-1 flex h-6 min-w-0 flex-1 items-center rounded-md border border-border bg-muted/50 px-1.5 shadow-inner hover:border-border">
+          <div className={`mx-1 flex min-h-6 min-w-0 flex-1 items-center rounded-md border border-border bg-muted/50 px-1.5 shadow-inner hover:border-border ${isEditingPath ? 'focus-within:border-ring focus-within:ring-ring/50 focus-within:ring-[3px]' : ''}`}>
             {isEditingPath ? (
               <input
                 ref={pathInputRef}
@@ -1649,11 +1649,11 @@ export function IntegratedFileBrowser({ connectionId, host: _host, isConnected, 
                     )}
                     <button
                       type="button"
-                      className="max-w-[120px] truncate rounded px-0.5 text-[11px] text-muted-foreground transition hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      className="inline-flex min-h-6 min-w-6 max-w-[120px] items-center justify-center rounded px-1.5 text-[11px] text-muted-foreground transition hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                       onClick={() => navigateTo(seg.path)}
                       title={seg.path}
                     >
-                      {seg.label}
+                      <span className="truncate">{seg.label}</span>
                     </button>
                   </React.Fragment>
                 ))}
@@ -1750,7 +1750,7 @@ export function IntegratedFileBrowser({ connectionId, host: _host, isConnected, 
               placeholder={t('fileBrowser.searchFiles')}
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
-              className="h-6 border-border bg-background/70 text-xs shadow-none placeholder:text-muted-foreground/70 focus-visible:bg-background"
+              className="h-6 border-border bg-background/70 text-xs shadow-none placeholder:text-muted-foreground focus-visible:bg-background"
             />
           </div>
 
@@ -1793,7 +1793,7 @@ export function IntegratedFileBrowser({ connectionId, host: _host, isConnected, 
             />
           </ResizablePanel>
 
-          <ResizableHandle />
+          <ResizableHandle aria-label={t('fileBrowser.a11y.resizeDirectoryTree')} />
 
           {/* File list panel */}
           <ResizablePanel id="ssh-file-list" order={2} defaultSize={78} minSize={40}>
@@ -1948,12 +1948,12 @@ export function IntegratedFileBrowser({ connectionId, host: _host, isConnected, 
                       {isLoading && files.length === 0 && (
                         <div className="flex flex-col items-center justify-center h-40 gap-2">
                           <Loader2 className="h-6 w-6 animate-spin text-muted-foreground/60" />
-                          <span className="text-[11px] text-muted-foreground/60">{t('fileBrowser.loading')}</span>
+                          <span className="text-[11px] text-muted-foreground">{t('fileBrowser.loading')}</span>
                         </div>
                       )}
                       {/* File Rows */}
                       {sortedFiles.length === 0 && !isLoading && searchTerm && (
-                        <div className="flex flex-col items-center justify-center py-16 gap-2 text-muted-foreground/60">
+                        <div className="flex flex-col items-center justify-center py-16 gap-2 text-muted-foreground">
                           <SearchX className="h-8 w-8" />
                           <span className="text-xs">{t('fileBrowser.empty.noResults')}</span>
                         </div>
@@ -2150,7 +2150,7 @@ export function IntegratedFileBrowser({ connectionId, host: _host, isConnected, 
                     <div role="gridcell" className="text-[11px] text-muted-foreground truncate px-2" style={{ width: `${columnWidths.modified}px` }}>
                       {!isParent ? formatRelativeDate(file.modified) : ''}
                     </div>
-                    <div role="gridcell" className="text-[10px] font-mono text-muted-foreground/70 truncate px-2" style={{ width: `${columnWidths.permissions}px` }}>
+                    <div role="gridcell" className="text-[10px] font-mono text-muted-foreground truncate px-2" style={{ width: `${columnWidths.permissions}px` }}>
                       {isParent ? '' : file.permissions}
                     </div>
                     <div role="gridcell" className="text-[11px] text-muted-foreground truncate px-2" style={{ width: `${columnWidths.owner}px` }}>

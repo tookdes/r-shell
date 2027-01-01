@@ -660,23 +660,24 @@ export const FilePanel = forwardRef<FilePanelRef, FilePanelProps>(
                   <ChevronRight className="h-2.5 w-2.5 text-muted-foreground shrink-0" />
                 )}
                 <button
-                  className="text-muted-foreground hover:text-foreground px-0.5 rounded hover:bg-muted transition truncate max-w-[100px]"
+                  type="button"
+                  className="inline-flex min-h-6 min-w-6 max-w-[100px] items-center justify-center rounded px-1.5 text-muted-foreground transition hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   onClick={() => loadDirectory(seg.path)}
                   title={seg.path}
                 >
-                  {seg.label}
+                  <span className="truncate">{seg.label}</span>
                 </button>
               </React.Fragment>
             ))}
           </div>
 
           {/* Filter */}
-          <div className="flex items-center shrink-0 h-6 rounded bg-muted/50 px-1.5 gap-1">
-            <Search className="h-3 w-3 text-muted-foreground/60 shrink-0" />
+          <div className="flex items-center shrink-0 h-6 rounded bg-muted/50 px-1.5 gap-1 focus-within:ring-ring/50 focus-within:ring-[3px]">
+            <Search className="h-3 w-3 text-muted-foreground/60 shrink-0" aria-hidden="true" />
             <input
               aria-label={t('filePanel.toolbar.filterFiles')}
               placeholder={t('filePanel.toolbar.filter')}
-              className="h-full w-24 text-[10px] bg-transparent outline-none placeholder:text-muted-foreground/50"
+              className="h-full w-24 text-[10px] bg-transparent outline-none placeholder:text-muted-foreground"
               autoComplete="off"
               autoCorrect="off"
               autoCapitalize="off"
@@ -714,7 +715,7 @@ export const FilePanel = forwardRef<FilePanelRef, FilePanelProps>(
               {loading && entries.length === 0 ? (
                 <div className="flex flex-col items-center justify-center h-40 gap-2">
                   <Loader2 className="h-6 w-6 animate-spin text-muted-foreground/60" />
-                  <span className="text-[11px] text-muted-foreground/60">{t('filePanel.loading')}</span>
+                  <span className="text-[11px] text-muted-foreground">{t('filePanel.loading')}</span>
                 </div>
               ) : filteredEntries.length === 0 ? (
                 <div className="flex items-center justify-center h-32 text-xs text-muted-foreground">

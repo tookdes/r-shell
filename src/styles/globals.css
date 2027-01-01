@@ -95,6 +95,45 @@
   --status-connected: #15803d;
   --status-connecting: #b45309;
   --status-disconnected: #dc2626;
+
+  /* Semantic status, log, and highlight tokens (WCAG 2.2 AA calibrated) */
+  --status-error-fg: #b91c1c;
+  --status-error-bg: rgba(220, 38, 38, 0.12);
+  --status-error-row: rgba(220, 38, 38, 0.07);
+  --status-error-border: #dc2626;
+
+  --status-warning-fg: #9a3412;
+  --status-warning-bg: rgba(234, 88, 12, 0.12);
+  --status-warning-row: rgba(234, 88, 12, 0.07);
+  --status-warning-border: #c2410c;
+
+  --status-caution-fg: #854d0e;
+  --status-caution-bg: rgba(202, 138, 4, 0.14);
+  --status-caution-row: rgba(202, 138, 4, 0.08);
+  --status-caution-border: #a16207;
+
+  --status-info-fg: #1d4ed8;
+  --status-info-bg: rgba(37, 99, 235, 0.12);
+  --status-info-row: rgba(37, 99, 235, 0.07);
+  --status-info-border: #2563eb;
+
+  --status-success-fg: #166534;
+  --status-success-bg: rgba(21, 128, 61, 0.12);
+  --status-success-row: rgba(21, 128, 61, 0.07);
+  --status-success-border: #15803d;
+
+  --status-neutral-fg: #475569;
+  --status-neutral-bg: rgba(71, 85, 105, 0.12);
+  --status-neutral-row: rgba(71, 85, 105, 0.07);
+  --status-neutral-border: #64748b;
+
+  --status-trace-fg: #7e22ce;
+  --status-trace-bg: rgba(126, 34, 206, 0.12);
+  --status-trace-row: rgba(126, 34, 206, 0.07);
+  --status-trace-border: #9333ea;
+
+  --highlight-fg: #713f12;
+  --highlight-bg: #fef08a;
   
   /* Font weights */
   --font-weight-medium: 500;
@@ -183,6 +222,45 @@
   --status-connected: #22c55e;
   --status-connecting: #f59e0b;
   --status-disconnected: #ef4444;
+
+  /* Semantic status, log, and highlight tokens (WCAG 2.2 AA calibrated) */
+  --status-error-fg: #fca5a5;
+  --status-error-bg: rgba(239, 68, 68, 0.22);
+  --status-error-row: rgba(239, 68, 68, 0.12);
+  --status-error-border: #f87171;
+
+  --status-warning-fg: #fdba74;
+  --status-warning-bg: rgba(249, 115, 22, 0.22);
+  --status-warning-row: rgba(249, 115, 22, 0.12);
+  --status-warning-border: #fb923c;
+
+  --status-caution-fg: #fde047;
+  --status-caution-bg: rgba(234, 179, 8, 0.22);
+  --status-caution-row: rgba(234, 179, 8, 0.12);
+  --status-caution-border: #facc15;
+
+  --status-info-fg: #93c5fd;
+  --status-info-bg: rgba(59, 130, 246, 0.22);
+  --status-info-row: rgba(59, 130, 246, 0.12);
+  --status-info-border: #60a5fa;
+
+  --status-success-fg: #86efac;
+  --status-success-bg: rgba(34, 197, 94, 0.22);
+  --status-success-row: rgba(34, 197, 94, 0.12);
+  --status-success-border: #4ade80;
+
+  --status-neutral-fg: #cbd5e1;
+  --status-neutral-bg: rgba(148, 163, 184, 0.22);
+  --status-neutral-row: rgba(148, 163, 184, 0.12);
+  --status-neutral-border: #94a3b8;
+
+  --status-trace-fg: #d8b4fe;
+  --status-trace-bg: rgba(168, 85, 247, 0.22);
+  --status-trace-row: rgba(168, 85, 247, 0.12);
+  --status-trace-border: #c084fc;
+
+  --highlight-fg: #fef9c3;
+  --highlight-bg: rgba(161, 98, 7, 0.65);
 }
 
 :where(:not(:has([class*=" text-"]), :not(:has([class^="text-"])))) {

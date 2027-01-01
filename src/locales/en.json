@@ -35,7 +35,8 @@
     "left": "Left",
     "right": "Right",
     "up": "Up",
-    "down": "Down"
+    "down": "Down",
+    "resizePanels": "Resize panels"
   },
   "app": {
     "title": "R-Shell",
@@ -101,7 +102,12 @@
     "decryptCredentialsFailed": "Unable to decrypt connection credentials",
     "skipToMainContent": "Skip to main content",
     "connectionsNavigation": "Connections",
-    "monitorAndLogs": "Monitor and Logs"
+    "monitorAndLogs": "Monitor and Logs",
+    "a11y": {
+      "resizeConnectionsSidebar": "Resize connections sidebar",
+      "resizeFileBrowserPanel": "Resize file browser panel",
+      "resizeMonitorSidebar": "Resize monitor and logs sidebar"
+    }
   },
   "connectionDialog": {
     "title": {
@@ -548,6 +554,8 @@
     "a11y": {
       "directoryPath": "Directory path",
       "renameFile": "Rename {{name}}",
+      "resizeLocalRemotePanels": "Resize local and remote file panels",
+      "resizeDirectoryTree": "Resize directory tree and file list",
       "actionsForItem": "Actions for {{name}}"
     },
     "items": "{{count}} item(s)",
@@ -1109,6 +1117,7 @@
     "lastConnected": "Last Connected"
   },
   "desktopToolbar": {
+    "toolbarLabel": "Remote desktop controls",
     "switchTo11": "Switch to 1:1",
     "switchToFit": "Switch to Fit to Window",
     "fit": "Fit",
@@ -1135,7 +1144,10 @@
     "unreadOutput": "Unread terminal output",
     "tabList": "Terminal tabs",
     "newTab": "New tab",
-    "closeTab": "Close {{name}}"
+    "closeTab": "Close {{name}}",
+    "a11y": {
+      "resizeTerminalPanes": "Resize terminal panes"
+    }
   },
   "terminalSearchBar": {
     "findInTerminal": "Find in terminal...",
@@ -1159,6 +1171,7 @@
     "previousSessionLost": "Previous session lost. New shell session started.",
     "ptyStarted": "PTY connection started",
     "interactiveCommandsHint": "You can now use interactive commands: vim, less, more, top, etc.",
+    "focusExitHint": "Press Ctrl+F6 to leave terminal",
     "autoReconnecting": "Connection lost. Reconnecting in {{seconds}}s (attempt {{attempt}}/{{max}})...",
     "zmodem": {
       "saveTitle": "Save received ZMODEM file",
@@ -1263,6 +1276,7 @@
     "a11y": {
       "logSource": "Log source",
       "searchLogs": "Search logs",
+      "clearSearch": "Clear search",
       "lineCount": "Number of log lines"
     }
   },
@@ -1318,7 +1332,14 @@
     "failedToDisconnect": "Failed to disconnect",
     "desktopDisconnected": "Desktop Disconnected",
     "reconnect": "Reconnect",
-    "connectingTo": "Connecting to {{name}}..."
+    "connectingTo": "Connecting to {{name}}...",
+    "focusExitHint": "Press Ctrl+F6 for toolbar or to leave desktop"
+  },
+  "codeEditor": {
+    "focusExitHint": "Press Ctrl+F6 to leave editor, or Ctrl+Shift+M to toggle Tab focus",
+    "focusExitHintTabMovesFocus": "Tab moves focus · Press Ctrl+F6 to leave editor, or Ctrl+Shift+M to indent with Tab",
+    "tabMovesFocusEnabled": "Tab key now moves focus out of the editor",
+    "tabIndentsEnabled": "Tab key now indents text in the editor"
   },
   "errorBoundary": {
     "somethingWentWrong": "Something went wrong",

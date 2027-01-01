@@ -1,4 +1,5 @@
 import { useCallback } from 'react';
+import { useTranslation } from 'react-i18next';
 import type { GridNode } from '../../lib/terminal-group-types';
 import { useTerminalGroups } from '../../lib/terminal-group-context';
 import { ResizablePanelGroup, ResizablePanel, ResizableHandle } from '../ui/resizable';
@@ -93,6 +94,7 @@ interface GridRendererChildProps {
 }
 
 function GridRendererChild({ child, index, path, defaultSize, isLast, onHandleDoubleClick }: GridRendererChildProps) {
+  const { t } = useTranslation();
   const childPath = [...path, index];
   // Use the stable key (min leaf groupId) for the panel id so that
   // react-resizable-panels can persist layout across tree restructuring.
@@ -103,7 +105,12 @@ function GridRendererChild({ child, index, path, defaultSize, isLast, onHandleDo
       <ResizablePanel id={panelId} order={index} defaultSize={defaultSize} minSize={10}>
         <GridRendererNode node={child} path={childPath} />
       </ResizablePanel>
-      {!isLast && <ResizableHandle onDoubleClick={onHandleDoubleClick} />}
+      {!isLast && (
+        <ResizableHandle
+          aria-label={t('terminal.a11y.resizeTerminalPanes')}
+          onDoubleClick={onHandleDoubleClick}
+        />
+      )}
     </>
   );
 }
