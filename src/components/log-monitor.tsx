@@ -909,12 +909,16 @@ export function LogMonitor({
               className="h-7 text-xs pl-7 pr-7"
             />
             {searchTerm && (
-              <button
-                className="absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+              <IconButton
+                variant="ghost"
+                size="icon"
+                className="absolute right-0.5 top-1/2 -translate-y-1/2 h-6 w-6 text-muted-foreground hover:text-foreground"
+                aria-label={t('logMonitor.a11y.clearSearch')}
+                title={t('logMonitor.a11y.clearSearch')}
                 onClick={() => setSearchTerm("")}
               >
                 <X className="h-3 w-3" />
-              </button>
+              </IconButton>
             )}
           </div>
 

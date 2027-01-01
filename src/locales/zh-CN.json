@@ -1254,6 +1254,7 @@
     "a11y": {
       "logSource": "日志源",
       "searchLogs": "搜索日志",
+      "clearSearch": "清除搜索",
       "lineCount": "日志行数"
     }
   },

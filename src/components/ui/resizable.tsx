@@ -48,9 +48,10 @@ function ResizableHandle({
   return (
     <ResizablePrimitivePanelResizeHandle
       data-slot="resizable-handle"
-      // No invisible hover band outside the handle: default fine margin is 5px and
-      // causes cursor change before the pointer reaches the visible line.
-      hitAreaMargins={{ fine: 0, coarse: 4 }}
+      // Keep mouse activation inside the visible gutter so adjacent scrollbars,
+      // terminal selections and edge buttons retain their own pointer events.
+      // Touch gets a 30px hit target without widening the 6px visual separator.
+      hitAreaMargins={{ fine: 0, coarse: 12 }}
       className={cn(
         // Physical hit box = cursor zone (one change only). Paint a 1px rule in the center.
         "relative z-10 flex shrink-0 items-center justify-center outline-hidden",
