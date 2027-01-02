@@ -1247,6 +1247,7 @@
     }
   },
   "logMonitor": {
+    "intervalSeconds": "{{seconds}}秒",
     "noSourcesDiscovered": "未发现日志源",
     "failedToDiscoverSources": "发现日志源失败",
     "failedToLoadLog": "加载日志失败",
@@ -1282,7 +1283,7 @@
       "searchLogs": "搜索日志",
       "clearSearch": "清除搜索",
       "lineCount": "日志行数",
-      "refreshInterval": "自动刷新间隔：{{seconds}}秒",
+      "refreshInterval": "自动刷新间隔：{{interval}}",
       "toggleScrollLock": "自动滚动到底部"
     }
   },

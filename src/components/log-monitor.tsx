@@ -118,13 +118,7 @@ const LEVEL_LABELS = LOG_LEVEL_LABELS;
 const LINE_COUNT_OPTIONS = [50, 100, 200, 500, 1000];
 const MAX_DISCOVERY_ATTEMPTS = 4;
 const RETRY_BASE_MS = 1500;
-const REFRESH_INTERVALS = [
-  { value: 1, label: "1s" },
-  { value: 2, label: "2s" },
-  { value: 3, label: "3s" },
-  { value: 5, label: "5s" },
-  { value: 10, label: "10s" },
-];
+const REFRESH_INTERVALS = [1, 2, 3, 5, 10] as const;
 
 // ── Utility Functions ──
 
@@ -221,6 +215,7 @@ export function LogMonitor({
   connectionStatus = 'connected',
 }: LogMonitorProps) {
   const { t } = useTranslation();
+  const intervalLabel = (seconds: number) => t('logMonitor.intervalSeconds', { seconds });
   // Source state
   const [sources, setSources] = useState<LogSource[]>([]);
   const [selectedSourceId, setSelectedSourceId] = useState("");
@@ -782,26 +777,26 @@ export function LogMonitor({
                 <Button
                   variant="ghost"
                   size="sm"
-                  aria-label={t('logMonitor.a11y.refreshInterval', { seconds: refreshInterval })}
+                  aria-label={t('logMonitor.a11y.refreshInterval', { interval: intervalLabel(refreshInterval) })}
                   className="h-7 px-1.5 text-[10px] shrink-0 gap-0.5"
                 >
-                  {refreshInterval}s
+                  {intervalLabel(refreshInterval)}
                   <ChevronDown className="h-2.5 w-2.5" aria-hidden="true" />
                 </Button>
               </PopoverTrigger>
               <PopoverContent className="w-auto p-1" side="bottom" align="end">
                 <div className="flex flex-col gap-0.5">
-                  {REFRESH_INTERVALS.map((opt) => (
+                  {REFRESH_INTERVALS.map((seconds) => (
                     <Button
-                      key={opt.value}
+                      key={seconds}
                       variant={
-                        refreshInterval === opt.value ? "secondary" : "ghost"
+                        refreshInterval === seconds ? "secondary" : "ghost"
                       }
                       size="sm"
                       className="h-6 text-xs justify-start"
-                      onClick={() => setRefreshInterval(opt.value)}
+                      onClick={() => setRefreshInterval(seconds)}
                     >
-                      {opt.label}
+                      {intervalLabel(seconds)}
                     </Button>
                   ))}
                 </div>

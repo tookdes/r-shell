@@ -1,4 +1,5 @@
 import React from 'react';
+import i18n from 'i18next';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -65,8 +66,9 @@ describe('Compact primitive variants and monitoring panel controls accessibility
     mocks.invoke.mockReset();
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     cleanup();
+    await i18n.changeLanguage('en');
   });
 
   it('adds 24px xs size variant to Button while preserving default and sm sizes', () => {
@@ -181,7 +183,11 @@ describe('Compact primitive variants and monitoring panel controls accessibility
     expect(onToggleExpanded).toHaveBeenCalledTimes(1);
   });
 
-  it('exposes descriptive aria-label on LogMonitor refresh-interval trigger and uses IconToggle for scroll lock', async () => {
+  it.each([
+    ['en', '3s', '5s', 'Auto-refresh interval: 3s', 'Auto-refresh interval: 5s'],
+    ['zh-CN', '3秒', '5秒', '自动刷新间隔：3秒', '自动刷新间隔：5秒'],
+  ])('retains the visible interval in the accessible name and exposes scroll lock in %s', async (lang, initialLabel, nextLabel, initialName, nextName) => {
+    await i18n.changeLanguage(lang);
     mocks.invoke.mockImplementation(async (command: string) => {
       if (command === 'discover_log_sources') {
         return {
@@ -211,7 +217,7 @@ describe('Compact primitive variants and monitoring panel controls accessibility
     );
 
     // Scroll-lock control uses IconToggle with 24x24px target, aria-label, and aria-pressed
-    const scrollLockBtn = screen.getByRole('button', { name: 'Auto-scroll to bottom' });
+    const scrollLockBtn = screen.getByRole('button', { name: i18n.t('logMonitor.a11y.toggleScrollLock') });
     expect(scrollLockBtn.getAttribute('type')).toBe('button');
     expect(scrollLockBtn.getAttribute('aria-pressed')).toBe('true');
     expect(scrollLockBtn.className).toContain('min-h-6');
@@ -227,26 +233,27 @@ describe('Compact primitive variants and monitoring panel controls accessibility
     expect(scrollLockBtn.getAttribute('aria-pressed')).toBe('true');
 
     // Enable live tail to reveal the refresh-interval PopoverTrigger
-    const liveTailBtn = await screen.findByRole('button', { name: 'Live tail' });
+    const liveTailBtn = await screen.findByRole('button', { name: i18n.t('logMonitor.liveTail') });
     await waitFor(() => {
       expect((liveTailBtn as HTMLButtonElement).disabled).toBe(false);
     });
     fireEvent.click(liveTailBtn);
 
     const intervalTrigger = await screen.findByRole('button', {
-      name: 'Auto-refresh interval: 3s',
+      name: initialName,
     });
+    expect(intervalTrigger.textContent?.trim()).toBe(initialLabel);
     expect(intervalTrigger.querySelector('svg')?.getAttribute('aria-hidden')).toBe('true');
 
     // Changing the interval updates the accessible name dynamically
     fireEvent.click(intervalTrigger);
-    const fiveSecOption = await screen.findByRole('button', { name: '5s' });
+    const fiveSecOption = await screen.findByRole('button', { name: nextLabel });
     fireEvent.click(fiveSecOption);
 
     await waitFor(() => {
       expect(
-        screen.getByRole('button', { name: 'Auto-refresh interval: 5s' }),
-      ).toBeTruthy();
+        screen.getByRole('button', { name: nextName }).textContent?.trim(),
+      ).toBe(nextLabel);
     });
   });
 

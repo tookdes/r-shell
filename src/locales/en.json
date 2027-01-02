@@ -1247,6 +1247,7 @@
     }
   },
   "logMonitor": {
+    "intervalSeconds": "{{seconds}}s",
     "noSourcesDiscovered": "No log sources discovered",
     "failedToDiscoverSources": "Failed to discover log sources",
     "failedToLoadLog": "Failed to load log",
@@ -1282,7 +1283,7 @@
       "searchLogs": "Search logs",
       "clearSearch": "Clear search",
       "lineCount": "Number of log lines",
-      "refreshInterval": "Auto-refresh interval: {{seconds}}s",
+      "refreshInterval": "Auto-refresh interval: {{interval}}",
       "toggleScrollLock": "Auto-scroll to bottom"
     }
   },
