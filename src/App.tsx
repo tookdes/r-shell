@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { applyLanguageFromPreference } from './lib/i18n';
+import { formatDocumentTitle, formatFileViewerTitle, useDocumentTitle } from './lib/document-metadata';
 import { folderPathFromArg } from './lib/connection-folder';
 import { useLazyTabs } from './lib/use-lazy-tabs';
 import { invoke } from '@tauri-apps/api/core';
@@ -190,6 +191,8 @@ function AppContent() {
   useEffect(() => {
     void applyLanguageFromPreference();
   }, []);
+
+  useDocumentTitle(formatDocumentTitle(t, activeTab?.name));
 
   // Restore connection data from the on-disk backup if localStorage was reset
   // (e.g. a WebView2 data reset, or an older installer that wiped
@@ -1394,7 +1397,7 @@ function AppContent() {
 
       const win = new WebviewWindow(label, {
         url,
-        title: fileName,
+        title: formatFileViewerTitle(t, fileName),
         width: WIN_W,
         height: WIN_H,
         // Use explicit position when available; fall back to primary-monitor center
