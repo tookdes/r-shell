@@ -40,6 +40,9 @@
   },
   "app": {
     "title": "R-Shell",
+    "documentTitleDefault": "R-Shell - SSH Client",
+    "documentTitleWithContext": "{{name}} - {{appName}}",
+    "untitledFile": "Untitled",
     "description": "Modern SSH / SFTP / FTP client built with Tauri",
     "connectionsRestored": "Connections Restored",
     "connectionsRestoredDesc": "{{restoredCount}} connection(s) restored, {{failedCount}} failed",
@@ -1249,9 +1252,14 @@
     "failedToKillProcessWithError": "Failed to kill process: {{error}}",
     "unknownError": "Unknown error",
     "failedToKillProcess": "Failed to kill process: {{error}}",
-    "gpuIndex": "GPU {{index}}"
+    "gpuIndex": "GPU {{index}}",
+    "a11y": {
+      "selectGpu": "Select GPU",
+      "selectInterface": "Select network interface"
+    }
   },
   "logMonitor": {
+    "intervalSeconds": "{{seconds}}s",
     "noSourcesDiscovered": "No log sources discovered",
     "failedToDiscoverSources": "Failed to discover log sources",
     "failedToLoadLog": "Failed to load log",
@@ -1287,7 +1295,9 @@
       "searchLogs": "Search logs",
       "clearSearch": "Clear search",
       "lineCount": "Number of log lines",
-      "announceFilteredLines": "Showing {{filtered}} of {{total}} lines"
+      "announceFilteredLines": "Showing {{filtered}} of {{total}} lines",
+      "refreshInterval": "Auto-refresh interval: {{interval}}",
+      "toggleScrollLock": "Auto-scroll to bottom"
     }
   },
   "logViewer": {

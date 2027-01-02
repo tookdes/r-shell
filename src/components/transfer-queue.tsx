@@ -5,6 +5,7 @@ import { Button } from "./ui/button";
 import { IconButton } from "./ui/icon-button";
 import { Badge } from "./ui/badge";
 import { ScrollArea } from "./ui/scroll-area";
+import { FOCUS_VISIBLE_RING_CLASS } from "./ui/utils";
 import {
   Collapsible,
   CollapsibleContent,
@@ -180,15 +181,18 @@ export function TransferQueue({
       onOpenChange={onToggleExpanded}
       className="border-t border-border bg-muted/30"
     >
-      <CollapsibleTrigger asChild>
-        <button className="flex items-center justify-between w-full px-3 py-1 text-xs hover:bg-muted/50 transition">
-          <span className="flex items-center gap-2 font-medium">
+      <div className="flex items-center justify-between gap-2 px-3 py-1 text-xs hover:bg-muted/50 transition">
+        <CollapsibleTrigger asChild>
+          <button
+            type="button"
+            className={`flex flex-1 min-w-0 min-h-6 items-center gap-2 font-medium text-left rounded-sm ${FOCUS_VISIBLE_RING_CLASS}`}
+          >
             {expanded ? (
-              <ChevronDown className="h-3 w-3" />
+              <ChevronDown className="h-3 w-3 shrink-0" aria-hidden="true" />
             ) : (
-              <ChevronUp className="h-3 w-3" />
+              <ChevronUp className="h-3 w-3 shrink-0" aria-hidden="true" />
             )}
-            {t('transferQueue.transfers')}
+            <span>{t('transferQueue.transfers')}</span>
             <span className="flex items-center gap-2" role="status" aria-live="polite">
               {activeCount > 0 && (
                 <Badge
@@ -205,23 +209,21 @@ export function TransferQueue({
                 <span className="text-destructive">{t('transferQueue.failed', { count: failedCount })}</span>
               )}
             </span>
-          </span>
-          {transfers.length > 0 && (
-            <Button
-              variant="ghost"
-              size="sm"
-              className="h-5 px-1.5 text-[10px]"
-              onClick={(e) => {
-                e.stopPropagation();
-                dispatch({ type: "CLEAR_COMPLETED" });
-              }}
-            >
-              <Trash2 className="h-3 w-3 mr-1" />
-              {t('transferQueue.clear')}
-            </Button>
-          )}
-        </button>
-      </CollapsibleTrigger>
+          </button>
+        </CollapsibleTrigger>
+        {transfers.length > 0 && (
+          <Button
+            type="button"
+            variant="ghost"
+            size="xs"
+            className="px-1.5 text-[10px] shrink-0"
+            onClick={() => dispatch({ type: "CLEAR_COMPLETED" })}
+          >
+            <Trash2 className="h-3 w-3" aria-hidden="true" />
+            {t('transferQueue.clear')}
+          </Button>
+        )}
+      </div>
       <CollapsibleContent>
         <ScrollArea className="max-h-40 overflow-hidden [&>[data-slot=scroll-area-viewport]]:max-h-40">
           {transfers.length === 0 ? (
