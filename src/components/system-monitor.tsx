@@ -831,7 +831,11 @@ export function SystemMonitor({ connectionId, active = true }: SystemMonitorProp
                   value={selectedGpuIndex.toString()} 
                   onValueChange={(value) => setSelectedGpuIndex(value === 'all' ? 'all' : parseInt(value))}
                 >
-                  <SelectTrigger className="h-[18px] w-auto min-w-[56px] max-w-[100px] text-[9px] px-1 py-0 gap-0.5">
+                  <SelectTrigger
+                    size="xs"
+                    aria-label={t('systemMonitor.a11y.selectGpu')}
+                    className="w-auto min-w-[56px] max-w-[100px] text-[9px] px-1 py-0 gap-0.5"
+                  >
                     <SelectValue placeholder={t('systemMonitor.selectGpu')} />
                   </SelectTrigger>
                   <SelectContent>
@@ -1432,7 +1436,11 @@ export function SystemMonitor({ connectionId, active = true }: SystemMonitorProp
                 // Clear history when switching interfaces
                 setNetworkHistory([]);
               }}>
-                <SelectTrigger className="h-[18px] w-auto min-w-[56px] max-w-[88px] text-[9px] px-1 py-0 gap-0.5">
+                <SelectTrigger
+                  size="xs"
+                  aria-label={t('systemMonitor.a11y.selectInterface')}
+                  className="w-auto min-w-[56px] max-w-[88px] text-[9px] px-1 py-0 gap-0.5"
+                >
                   <SelectValue placeholder={t('systemMonitor.selectInterface')} />
                 </SelectTrigger>
                 <SelectContent>
