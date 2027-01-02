@@ -318,6 +318,7 @@ pub enum AuthMethod {
 }
 
 pub struct SshClient {
+    pub(crate) gpu_cache: crate::gpu_cache::GpuDetectionCache,
     session: Option<Arc<client::Handle<Client>>>,
     /// Lazily initialized SFTP subsystem session shared across concurrent `&self` callers.
     sftp_session: tokio::sync::Mutex<Option<Arc<SftpSession>>>,
@@ -514,6 +515,7 @@ pub fn load_private_key(
 impl SshClient {
     pub fn new() -> Self {
         Self {
+            gpu_cache: Default::default(),
             session: None,
             sftp_session: tokio::sync::Mutex::new(None),
             startup_command: None,
@@ -712,6 +714,7 @@ impl SshClient {
             let _ = previous.close().await;
         }
         self.startup_command = config.startup_command.clone();
+        self.gpu_cache = Default::default();
         self.session = Some(Arc::new(ssh_session));
         Ok(())
     }
@@ -776,6 +779,7 @@ impl SshClient {
     }
 
     pub async fn disconnect(&mut self) -> Result<()> {
+        self.gpu_cache = Default::default();
         // Clear any cached SFTP session before closing the underlying SSH session.
         if let Some(previous) = self.sftp_session.get_mut().take() {
             let _ = previous.close().await;

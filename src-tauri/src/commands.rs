@@ -1411,7 +1411,11 @@ mod log_discovery_command_tests {
         fs::write(dir.path().join("app [1] 'quote'.log"), "line1\nline2\n").unwrap();
         fs::write(dir.path().join("other.txt"), "ignored").unwrap();
 
-        let script = LOG_DISCOVERY_COMPOUND_SCRIPT.replacen("/var/log", ".", 1);
+        // Never contact the developer's local Docker or systemd daemon in this test.
+        let script = format!(
+            "docker() {{ :; }}; systemctl() {{ :; }};\n{}",
+            LOG_DISCOVERY_COMPOUND_SCRIPT.replacen("/var/log", ".", 1)
+        );
         let output = Command::new("sh")
             .args(["-c", &script])
             .current_dir(dir.path())
@@ -1582,20 +1586,21 @@ fn parse_log_docker_lines(output: &str, sources: &mut Vec<LogSource>) {
     }
 }
 
-/// Extract text between `start_marker` and `end_marker` on whole lines.
-fn extract_marker_section<'a>(
-    output: &'a str,
-    start_marker: &str,
-    end_marker: &str,
-) -> Option<&'a str> {
-    let start_pos = output.find(start_marker)?;
-    let after_start = &output[start_pos + start_marker.len()..];
-    let body_start = after_start
-        .strip_prefix("\r\n")
-        .or_else(|| after_start.strip_prefix('\n'))
-        .unwrap_or(after_start);
-    let end_pos = body_start.find(end_marker)?;
-    Some(&body_start[..end_pos])
+/// Match whole framing lines, not a marker inside a path, GPU name, or shell banner.
+fn split_marker_line<'a>(text: &'a str, marker: &str) -> Option<(&'a str, &'a str)> {
+    let mut offset = 0;
+    for line in text.split_inclusive('\n') {
+        if line.trim_end_matches(['\r', '\n']) == marker {
+            return Some((&text[..offset], &text[offset + line.len()..]));
+        }
+        offset += line.len();
+    }
+    None
+}
+
+fn extract_marker_section<'a>(text: &'a str, start: &str, end: &str) -> Option<&'a str> {
+    let (_, tail) = split_marker_line(text, start)?;
+    Some(split_marker_line(tail, end)?.0)
 }
 
 pub(crate) fn parse_discover_log_sources_output(output: &str) -> Option<Vec<LogSource>> {
@@ -2416,20 +2421,17 @@ fn build_sysfs_gpu_list(card_count: u32) -> Vec<GpuInfo> {
 
 pub(crate) fn parse_gpu_detection_compound_output(output: &str) -> Option<GpuDetectionResult> {
     let frame = extract_marker_section(output, GPU_DETECT_MARKER_START, GPU_DETECT_MARKER_END)?;
-    let method_start = frame.find(GPU_DETECT_MARKER_METHOD)?;
-    let after_method = &frame[method_start + GPU_DETECT_MARKER_METHOD.len()..];
-    let after_method = after_method
-        .strip_prefix("\r\n")
-        .or_else(|| after_method.strip_prefix('\n'))
-        .unwrap_or(after_method);
+    let (_, after_method) = split_marker_line(frame, GPU_DETECT_MARKER_METHOD)?;
     let method_line = after_method.lines().next()?.trim();
 
     match method_line {
         "nvidia-smi" => {
-            let data_section =
-                extract_marker_section(output, GPU_DETECT_MARKER_DATA, GPU_DETECT_MARKER_CUDA)?;
-            let cuda_section =
-                extract_marker_section(output, GPU_DETECT_MARKER_CUDA, GPU_DETECT_MARKER_END)?;
+            let data_section = extract_marker_section(
+                after_method,
+                GPU_DETECT_MARKER_DATA,
+                GPU_DETECT_MARKER_CUDA,
+            )?;
+            let cuda_section = split_marker_line(after_method, GPU_DETECT_MARKER_CUDA)?.1;
             let cuda_version = cuda_section
                 .lines()
                 .map(str::trim)
@@ -2452,8 +2454,7 @@ pub(crate) fn parse_gpu_detection_compound_output(output: &str) -> Option<GpuDet
             })
         }
         "rocm-smi" => {
-            let data_section =
-                extract_marker_section(output, GPU_DETECT_MARKER_DATA, GPU_DETECT_MARKER_END)?;
+            let data_section = split_marker_line(after_method, GPU_DETECT_MARKER_DATA)?.1;
             let gpus = parse_rocm_detection_output(data_section);
             if gpus.is_empty() {
                 return Some(GpuDetectionResult {
@@ -2471,8 +2472,7 @@ pub(crate) fn parse_gpu_detection_compound_output(output: &str) -> Option<GpuDet
             })
         }
         "sysfs" => {
-            let data_section =
-                extract_marker_section(output, GPU_DETECT_MARKER_DATA, GPU_DETECT_MARKER_END)?;
+            let data_section = split_marker_line(after_method, GPU_DETECT_MARKER_DATA)?.1;
             let card_count = data_section
                 .lines()
                 .filter(|line| line.contains("gpu_busy_percent"))
@@ -2624,15 +2624,10 @@ pub(crate) async fn detect_gpu_uncached(client: &crate::ssh::SshClient) -> GpuDe
     detect_gpu_individual(client).await
 }
 
-pub(crate) async fn detect_gpu_with_cache(
-    connection_id: &str,
-    client: &crate::ssh::SshClient,
-    cache: &crate::connection_manager::GpuDetectionCache,
-) -> GpuDetectionResult {
-    cache
-        .get_or_init(connection_id, || async {
-            detect_gpu_uncached(client).await
-        })
+pub(crate) async fn detect_gpu_with_cache(client: &crate::ssh::SshClient) -> GpuDetectionResult {
+    client
+        .gpu_cache
+        .get_or_init(|| detect_gpu_uncached(client))
         .await
 }
 
@@ -2647,7 +2642,7 @@ pub async fn detect_gpu(
         .ok_or("Connection not found")?;
 
     let client = connection.read().await;
-    Ok(detect_gpu_with_cache(&connection_id, &client, state.gpu_detection_cache()).await)
+    Ok(detect_gpu_with_cache(&client).await)
 }
 
 const NVIDIA_GPU_STATS_CMD: &str = "nvidia-smi --query-gpu=index,name,utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw,power.limit,fan.speed,utilization.encoder,utilization.decoder --format=csv,noheader,nounits 2>/dev/null";
@@ -2874,29 +2869,6 @@ async fn query_gpu_stats_by_method(
     }
 }
 
-fn detection_result_from_stats(method: &str, gpus: &[GpuStats]) -> GpuDetectionResult {
-    let vendor = match method {
-        "nvidia-smi" => GpuVendor::Nvidia,
-        "rocm-smi" | "sysfs" => GpuVendor::Amd,
-        _ => GpuVendor::Unknown,
-    };
-    GpuDetectionResult {
-        available: !gpus.is_empty(),
-        vendor: vendor.clone(),
-        gpus: gpus
-            .iter()
-            .map(|g| GpuInfo {
-                index: g.index,
-                name: g.name.clone(),
-                vendor: vendor.clone(),
-                driver_version: None,
-                cuda_version: None,
-            })
-            .collect(),
-        detection_method: method.to_string(),
-    }
-}
-
 fn no_gpu_stats_response() -> GpuStatsResponse {
     GpuStatsResponse {
         success: false,
@@ -2927,13 +2899,11 @@ pub(crate) async fn collect_gpu_stats_individual(
 /// On cache miss or transient backend failure, falls back once to the remaining
 /// vendor probe chain and updates the cache when a working backend succeeds.
 pub(crate) async fn collect_gpu_stats_with_cache(
-    connection_id: &str,
     client: &crate::ssh::SshClient,
-    cache: &crate::connection_manager::GpuDetectionCache,
 ) -> GpuStatsResponse {
-    let cached = cache.get(connection_id).await;
-    if let Some(ref detected) = cached {
-        match detected.detection_method.as_str() {
+    let cache = &client.gpu_cache;
+    if let Some(cached) = cache.working_method().await {
+        match cached.as_str() {
             "none" => return no_gpu_stats_response(),
             method @ ("nvidia-smi" | "rocm-smi" | "sysfs") => {
                 if let Some(gpus) = query_gpu_stats_by_method(client, method).await {
@@ -2949,9 +2919,7 @@ pub(crate) async fn collect_gpu_stats_with_cache(
                         continue;
                     }
                     if let Some(gpus) = query_gpu_stats_by_method(client, fallback).await {
-                        cache
-                            .set(connection_id, detection_result_from_stats(fallback, &gpus))
-                            .await;
+                        cache.record_working_method(fallback).await;
                         return GpuStatsResponse {
                             success: true,
                             gpus,
@@ -2968,9 +2936,7 @@ pub(crate) async fn collect_gpu_stats_with_cache(
     // Cache miss (or unrecognized method) — run full probe chain once and cache winner.
     for method in ["nvidia-smi", "rocm-smi", "sysfs"] {
         if let Some(gpus) = query_gpu_stats_by_method(client, method).await {
-            cache
-                .set(connection_id, detection_result_from_stats(method, &gpus))
-                .await;
+            cache.record_working_method(method).await;
             return GpuStatsResponse {
                 success: true,
                 gpus,
@@ -2993,7 +2959,7 @@ pub async fn get_gpu_stats(
         .ok_or("Connection not found")?;
 
     let client = connection.read().await;
-    Ok(collect_gpu_stats_with_cache(&connection_id, &client, state.gpu_detection_cache()).await)
+    Ok(collect_gpu_stats_with_cache(&client).await)
 }
 
 // ========== WebSocket Port ==========
@@ -3584,98 +3550,133 @@ pub async fn rename_remote_item(
 
 // ========== Local Filesystem Commands ==========
 
+const LOCAL_RECURSIVE_FS_CONCURRENCY: usize = 4;
+
+static LOCAL_RECURSIVE_FS_SEMAPHORE: std::sync::OnceLock<tokio::sync::Semaphore> =
+    std::sync::OnceLock::new();
+
+fn local_recursive_fs_semaphore() -> &'static tokio::sync::Semaphore {
+    LOCAL_RECURSIVE_FS_SEMAPHORE
+        .get_or_init(|| tokio::sync::Semaphore::new(LOCAL_RECURSIVE_FS_CONCURRENCY))
+}
+
+async fn run_blocking_fs<F, T>(operation: &'static str, task: F) -> Result<T, String>
+where
+    F: FnOnce() -> Result<T, String> + Send + 'static,
+    T: Send + 'static,
+{
+    // Dropping a JoinHandle alone detaches even a queued write. If the caller
+    // goes away while the pool is busy, abort work that has not started yet.
+    // Already-running blocking operations must finish normally.
+    struct AbortQueued(tokio::task::AbortHandle);
+    impl Drop for AbortQueued {
+        fn drop(&mut self) {
+            self.0.abort();
+        }
+    }
+
+    let handle = tokio::task::spawn_blocking(task);
+    let _abort_queued = AbortQueued(handle.abort_handle());
+    handle
+        .await
+        .map_err(|e| format!("Local filesystem task '{}' failed: {}", operation, e))?
+}
+
 #[tauri::command]
 pub async fn list_local_files(path: String) -> Result<Vec<FileEntry>, String> {
-    use std::fs;
+    run_blocking_fs("list_local_files", move || {
+        use std::fs;
 
-    let dir_path = std::path::Path::new(&path);
-    if !dir_path.exists() {
-        return Err(format!("Path does not exist: {}", path));
-    }
-    if !dir_path.is_dir() {
-        return Err(format!("Path is not a directory: {}", path));
-    }
-
-    let read_dir = fs::read_dir(dir_path)
-        .map_err(|e| format!("Failed to read directory '{}': {}", path, e))?;
-
-    let mut entries: Vec<FileEntry> = Vec::new();
-    for item in read_dir {
-        let item = match item {
-            Ok(i) => i,
-            Err(_) => continue,
-        };
-
-        let name = item.file_name().to_string_lossy().to_string();
-        // Skip hidden files starting with . (optional, but common in FTP clients)
-        // Actually, let's show all files like FileZilla does
-
-        let metadata = match item.metadata() {
-            Ok(m) => m,
-            Err(_) => continue,
-        };
-
-        let file_type = if metadata.is_dir() {
-            FileEntryType::Directory
-        } else if metadata.file_type().is_symlink() {
-            FileEntryType::Symlink
-        } else {
-            FileEntryType::File
-        };
-
-        let size = metadata.len();
-
-        let modified = metadata.modified().ok().map(|t| {
-            let duration = t.duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
-            let secs = duration.as_secs() as i64;
-            format_unix_timestamp(secs)
-        });
-
-        #[cfg(unix)]
-        let permissions = {
-            use std::os::unix::fs::PermissionsExt;
-            let mode = metadata.permissions().mode();
-            Some(format_unix_permissions(mode))
-        };
-        #[cfg(not(unix))]
-        let permissions: Option<String> = None;
-
-        // Numeric uid/gid — the filesystem exposes ids, not names, without a
-        // passwd/group lookup. Symbolic names come from remote `ls -l` listings.
-        #[cfg(unix)]
-        let (owner, group): (Option<String>, Option<String>) = {
-            use std::os::unix::fs::MetadataExt;
-            (
-                Some(metadata.uid().to_string()),
-                Some(metadata.gid().to_string()),
-            )
-        };
-        #[cfg(not(unix))]
-        let (owner, group): (Option<String>, Option<String>) = (None, None);
-
-        entries.push(FileEntry {
-            name,
-            size,
-            modified,
-            permissions,
-            file_type,
-            owner,
-            group,
-        });
-    }
-
-    // Sort: directories first, then files, alphabetical within each group
-    entries.sort_by(|a, b| {
-        let a_is_dir = matches!(a.file_type, FileEntryType::Directory);
-        let b_is_dir = matches!(b.file_type, FileEntryType::Directory);
-        match (a_is_dir, b_is_dir) {
-            (true, false) => std::cmp::Ordering::Less,
-            (false, true) => std::cmp::Ordering::Greater,
-            _ => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
+        let dir_path = std::path::Path::new(&path);
+        if !dir_path.exists() {
+            return Err(format!("Path does not exist: {}", path));
         }
-    });
+        if !dir_path.is_dir() {
+            return Err(format!("Path is not a directory: {}", path));
+        }
 
-    Ok(entries)
+        let read_dir = fs::read_dir(dir_path)
+            .map_err(|e| format!("Failed to read directory '{}': {}", path, e))?;
+
+        let mut entries: Vec<FileEntry> = Vec::new();
+        for item in read_dir {
+            let item = match item {
+                Ok(i) => i,
+                Err(_) => continue,
+            };
+
+            let name = item.file_name().to_string_lossy().to_string();
+            // Skip hidden files starting with . (optional, but common in FTP clients)
+            // Actually, let's show all files like FileZilla does
+
+            let metadata = match item.metadata() {
+                Ok(m) => m,
+                Err(_) => continue,
+            };
+
+            let file_type = if metadata.is_dir() {
+                FileEntryType::Directory
+            } else if metadata.file_type().is_symlink() {
+                FileEntryType::Symlink
+            } else {
+                FileEntryType::File
+            };
+
+            let size = metadata.len();
+
+            let modified = metadata.modified().ok().map(|t| {
+                let duration = t.duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+                let secs = duration.as_secs() as i64;
+                format_unix_timestamp(secs)
+            });
+
+            #[cfg(unix)]
+            let permissions = {
+                use std::os::unix::fs::PermissionsExt;
+                let mode = metadata.permissions().mode();
+                Some(format_unix_permissions(mode))
+            };
+            #[cfg(not(unix))]
+            let permissions: Option<String> = None;
+
+            // Numeric uid/gid — the filesystem exposes ids, not names, without a
+            // passwd/group lookup. Symbolic names come from remote `ls -l` listings.
+            #[cfg(unix)]
+            let (owner, group): (Option<String>, Option<String>) = {
+                use std::os::unix::fs::MetadataExt;
+                (
+                    Some(metadata.uid().to_string()),
+                    Some(metadata.gid().to_string()),
+                )
+            };
+            #[cfg(not(unix))]
+            let (owner, group): (Option<String>, Option<String>) = (None, None);
+
+            entries.push(FileEntry {
+                name,
+                size,
+                modified,
+                permissions,
+                file_type,
+                owner,
+                group,
+            });
+        }
+
+        // Sort: directories first, then files, alphabetical within each group
+        entries.sort_by(|a, b| {
+            let a_is_dir = matches!(a.file_type, FileEntryType::Directory);
+            let b_is_dir = matches!(b.file_type, FileEntryType::Directory);
+            match (a_is_dir, b_is_dir) {
+                (true, false) => std::cmp::Ordering::Less,
+                (false, true) => std::cmp::Ordering::Greater,
+                _ => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
+            }
+        });
+
+        Ok(entries)
+    })
+    .await
 }
 
 /// Format a unix timestamp (seconds since epoch) into an ISO-like datetime string.
@@ -3766,27 +3767,48 @@ pub async fn get_home_directory() -> Result<String, String> {
 
 #[tauri::command]
 pub async fn delete_local_item(path: String, is_directory: bool) -> Result<(), String> {
-    use std::fs;
-    let p = std::path::Path::new(&path);
-    if !p.exists() {
-        return Err(format!("Path does not exist: {}", path));
-    }
-    if is_directory {
-        fs::remove_dir_all(p).map_err(|e| format!("Failed to delete directory '{}': {}", path, e))
+    let permit = if is_directory {
+        Some(
+            local_recursive_fs_semaphore()
+                .acquire()
+                .await
+                .map_err(|e| format!("Failed to acquire local filesystem permit: {}", e))?,
+        )
     } else {
-        fs::remove_file(p).map_err(|e| format!("Failed to delete file '{}': {}", path, e))
-    }
+        None
+    };
+
+    run_blocking_fs("delete_local_item", move || {
+        use std::fs;
+
+        let _permit = permit;
+        let p = std::path::Path::new(&path);
+        if !p.exists() {
+            return Err(format!("Path does not exist: {}", path));
+        }
+        if is_directory {
+            fs::remove_dir_all(p)
+                .map_err(|e| format!("Failed to delete directory '{}': {}", path, e))
+        } else {
+            fs::remove_file(p).map_err(|e| format!("Failed to delete file '{}': {}", path, e))
+        }
+    })
+    .await
 }
 
 #[tauri::command]
 pub async fn rename_local_item(old_path: String, new_path: String) -> Result<(), String> {
-    use std::fs;
-    let p = std::path::Path::new(&old_path);
-    if !p.exists() {
-        return Err(format!("Path does not exist: {}", old_path));
-    }
-    fs::rename(&old_path, &new_path)
-        .map_err(|e| format!("Failed to rename '{}' to '{}': {}", old_path, new_path, e))
+    run_blocking_fs("rename_local_item", move || {
+        use std::fs;
+
+        let p = std::path::Path::new(&old_path);
+        if !p.exists() {
+            return Err(format!("Path does not exist: {}", old_path));
+        }
+        fs::rename(&old_path, &new_path)
+            .map_err(|e| format!("Failed to rename '{}' to '{}': {}", old_path, new_path, e))
+    })
+    .await
 }
 
 fn validate_remote_relative_path(remote_relative_path: &str) -> Result<(), String> {
@@ -3847,8 +3869,13 @@ fn resolve_confined_local_path(
 
 #[tauri::command]
 pub async fn create_local_directory(path: String) -> Result<(), String> {
-    use std::fs;
-    fs::create_dir_all(&path).map_err(|e| format!("Failed to create directory '{}': {}", path, e))
+    run_blocking_fs("create_local_directory", move || {
+        use std::fs;
+
+        fs::create_dir_all(&path)
+            .map_err(|e| format!("Failed to create directory '{}': {}", path, e))
+    })
+    .await
 }
 
 #[tauri::command]
@@ -3858,13 +3885,19 @@ pub async fn create_local_directory_confined(
 ) -> Result<(), String> {
     let path =
         resolve_confined_local_path(std::path::Path::new(&destination_root), &relative_path)?;
-    std::fs::create_dir_all(&path)
-        .map_err(|e| format!("Failed to create directory '{}': {}", path.display(), e))
+    run_blocking_fs("create_local_directory_confined", move || {
+        std::fs::create_dir_all(&path)
+            .map_err(|e| format!("Failed to create directory '{}': {}", path.display(), e))
+    })
+    .await
 }
 
 #[tauri::command]
 pub async fn open_in_os(path: String) -> Result<(), String> {
-    open::that(&path).map_err(|e| format!("Failed to open '{}': {}", path, e))
+    run_blocking_fs("open_in_os", move || {
+        open::that(&path).map_err(|e| format!("Failed to open '{}': {}", path, e))
+    })
+    .await
 }
 
 /// Metadata for a local path. Returned by `stat_local_path` so the frontend can
@@ -3885,35 +3918,39 @@ pub struct LocalPathStat {
 
 #[tauri::command]
 pub async fn stat_local_path(path: String) -> Result<LocalPathStat, String> {
-    use std::fs;
-    let p = std::path::Path::new(&path);
-    // `symlink_metadata` never follows the link — works on Windows without the
-    // SE_CREATE_SYMBOLIC_LINK privilege.
-    let sym = match fs::symlink_metadata(p) {
-        Ok(m) => m,
-        Err(_) => {
-            return Ok(LocalPathStat {
-                exists: false,
-                is_directory: false,
-                is_symlink: false,
-                size: 0,
-            })
-        }
-    };
-    let is_symlink = sym.file_type().is_symlink();
-    // Follow the link; if the target is missing (broken link, unmounted share,
-    // etc.) fall back to the link's own metadata so `exists` stays true and we
-    // still surface the entry as a (zero-byte) file to the upload pipeline.
-    let md = match fs::metadata(p) {
-        Ok(m) => m,
-        Err(_) => sym,
-    };
-    Ok(LocalPathStat {
-        exists: true,
-        is_directory: md.is_dir(),
-        is_symlink,
-        size: if md.is_file() { md.len() } else { 0 },
+    run_blocking_fs("stat_local_path", move || {
+        use std::fs;
+
+        let p = std::path::Path::new(&path);
+        // `symlink_metadata` never follows the link — works on Windows without the
+        // SE_CREATE_SYMBOLIC_LINK privilege.
+        let sym = match fs::symlink_metadata(p) {
+            Ok(m) => m,
+            Err(_) => {
+                return Ok(LocalPathStat {
+                    exists: false,
+                    is_directory: false,
+                    is_symlink: false,
+                    size: 0,
+                })
+            }
+        };
+        let is_symlink = sym.file_type().is_symlink();
+        // Follow the link; if the target is missing (broken link, unmounted share,
+        // etc.) fall back to the link's own metadata so `exists` stays true and we
+        // still surface the entry as a (zero-byte) file to the upload pipeline.
+        let md = match fs::metadata(p) {
+            Ok(m) => m,
+            Err(_) => sym,
+        };
+        Ok(LocalPathStat {
+            exists: true,
+            is_directory: md.is_dir(),
+            is_symlink,
+            size: if md.is_file() { md.len() } else { 0 },
+        })
     })
+    .await
 }
 
 // ========== Directory Synchronization ==========
@@ -3934,102 +3971,112 @@ pub async fn list_local_files_recursive(
     path: String,
     exclude_patterns: Vec<String>,
 ) -> Result<Vec<SyncFileEntry>, String> {
-    use std::fs;
+    let permit = local_recursive_fs_semaphore()
+        .acquire()
+        .await
+        .map_err(|e| format!("Failed to acquire local filesystem permit: {}", e))?;
 
-    fn relative_path_to_string(path: &std::path::Path) -> String {
-        path.components()
-            .map(|component| component.as_os_str().to_string_lossy())
-            .filter(|component| !component.is_empty())
-            .collect::<Vec<_>>()
-            .join("/")
-    }
+    run_blocking_fs("list_local_files_recursive", move || {
+        use std::fs;
 
-    fn walk_dir(
-        base: &std::path::Path,
-        current: &std::path::Path,
-        exclude: &[String],
-        results: &mut Vec<SyncFileEntry>,
-    ) -> Result<(), String> {
-        let read_dir = fs::read_dir(current)
-            .map_err(|e| format!("Failed to read '{}': {}", current.display(), e))?;
+        let _permit = permit;
 
-        for item in read_dir {
-            let item = match item {
-                Ok(i) => i,
-                Err(_) => continue,
-            };
-            let name = item.file_name().to_string_lossy().to_string();
-
-            // Check exclude patterns
-            if matches_exclude(&name, exclude) {
-                continue;
-            }
-
-            let metadata = match item.metadata() {
-                Ok(m) => m,
-                Err(_) => continue,
-            };
-
-            let rel_path = item
-                .path()
-                .strip_prefix(base)
-                .unwrap_or(item.path().as_path())
-                .to_path_buf();
-            let rel_path = relative_path_to_string(&rel_path);
-
-            let file_type = if metadata.is_dir() {
-                FileEntryType::Directory
-            } else if metadata.file_type().is_symlink() {
-                FileEntryType::Symlink
-            } else {
-                FileEntryType::File
-            };
-
-            let modified = metadata.modified().ok().map(|t| {
-                let duration = t.duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
-                let secs = duration.as_secs() as i64;
-                format_unix_timestamp(secs)
-            });
-
-            results.push(SyncFileEntry {
-                relative_path: rel_path.clone(),
-                name: name.clone(),
-                size: metadata.len(),
-                modified,
-                file_type: file_type.clone(),
-            });
-
-            // Recurse into directories
-            if metadata.is_dir() {
-                walk_dir(base, &item.path(), exclude, results)?;
-            }
+        fn relative_path_to_string(path: &std::path::Path) -> String {
+            path.components()
+                .map(|component| component.as_os_str().to_string_lossy())
+                .filter(|component| !component.is_empty())
+                .collect::<Vec<_>>()
+                .join("/")
         }
-        Ok(())
-    }
 
-    let base_path = std::path::Path::new(&path);
-    if !base_path.exists() || !base_path.is_dir() {
-        return Err(format!(
-            "Path does not exist or is not a directory: {}",
-            path
-        ));
-    }
+        fn walk_dir(
+            base: &std::path::Path,
+            current: &std::path::Path,
+            exclude: &[String],
+            results: &mut Vec<SyncFileEntry>,
+        ) -> Result<(), String> {
+            let read_dir = fs::read_dir(current)
+                .map_err(|e| format!("Failed to read '{}': {}", current.display(), e))?;
 
-    let mut results = Vec::new();
-    walk_dir(base_path, base_path, &exclude_patterns, &mut results)?;
+            for item in read_dir {
+                let item = match item {
+                    Ok(i) => i,
+                    Err(_) => continue,
+                };
+                let name = item.file_name().to_string_lossy().to_string();
 
-    // Sort: directories first, then by relative path
-    results.sort_by(|a, b| {
-        let a_dir = matches!(a.file_type, FileEntryType::Directory);
-        let b_dir = matches!(b.file_type, FileEntryType::Directory);
-        match (a_dir, b_dir) {
-            (true, false) => std::cmp::Ordering::Less,
-            (false, true) => std::cmp::Ordering::Greater,
-            _ => a.relative_path.cmp(&b.relative_path),
+                // Check exclude patterns
+                if matches_exclude(&name, exclude) {
+                    continue;
+                }
+
+                let metadata = match item.metadata() {
+                    Ok(m) => m,
+                    Err(_) => continue,
+                };
+
+                let rel_path = item
+                    .path()
+                    .strip_prefix(base)
+                    .unwrap_or(item.path().as_path())
+                    .to_path_buf();
+                let rel_path = relative_path_to_string(&rel_path);
+
+                let file_type = if metadata.is_dir() {
+                    FileEntryType::Directory
+                } else if metadata.file_type().is_symlink() {
+                    FileEntryType::Symlink
+                } else {
+                    FileEntryType::File
+                };
+
+                let modified = metadata.modified().ok().map(|t| {
+                    let duration = t.duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+                    let secs = duration.as_secs() as i64;
+                    format_unix_timestamp(secs)
+                });
+
+                results.push(SyncFileEntry {
+                    relative_path: rel_path.clone(),
+                    name: name.clone(),
+                    size: metadata.len(),
+                    modified,
+                    file_type: file_type.clone(),
+                });
+
+                // Recurse into directories
+                if metadata.is_dir() {
+                    walk_dir(base, &item.path(), exclude, results)?;
+                }
+            }
+            Ok(())
         }
-    });
 
-    Ok(results)
+        let base_path = std::path::Path::new(&path);
+        if !base_path.exists() || !base_path.is_dir() {
+            return Err(format!(
+                "Path does not exist or is not a directory: {}",
+                path
+            ));
+        }
+
+        let mut results = Vec::new();
+        walk_dir(base_path, base_path, &exclude_patterns, &mut results)?;
+
+        // Sort: directories first, then by relative path
+        results.sort_by(|a, b| {
+            let a_dir = matches!(a.file_type, FileEntryType::Directory);
+            let b_dir = matches!(b.file_type, FileEntryType::Directory);
+            match (a_dir, b_dir) {
+                (true, false) => std::cmp::Ordering::Less,
+                (false, true) => std::cmp::Ordering::Greater,
+                _ => a.relative_path.cmp(&b.relative_path),
+            }
+        });
+
+        Ok(results)
+    })
+    .await
 }
 
 pub(crate) const SFTP_WALK_CONCURRENCY: usize = 8;
@@ -4596,6 +4643,137 @@ mod local_fs_tests {
             "relative paths should use forward slashes: {:?}",
             relative_paths
         );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn local_fs_runs_off_the_async_runtime_thread() {
+        let async_thread = std::thread::current().id();
+        let fs_thread = run_blocking_fs("thread-check", || Ok(std::thread::current().id()))
+            .await
+            .unwrap();
+        assert_ne!(async_thread, fs_thread);
+    }
+
+    #[test]
+    fn cancelled_queued_fs_operation_does_not_write() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .max_blocking_threads(1)
+            .build()
+            .unwrap();
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("must-not-be-created");
+        runtime.block_on(async {
+            let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
+            let (release_tx, release_rx) = std::sync::mpsc::channel();
+            let occupied = tokio::task::spawn_blocking(move || {
+                let _ = ready_tx.send(());
+                let _ = release_rx.recv();
+            });
+            ready_rx.await.unwrap();
+
+            let mut queued = Box::pin(create_local_directory(path.to_string_lossy().into_owned()));
+            assert!(futures::poll!(&mut queued).is_pending());
+            drop(queued);
+            release_tx.send(()).unwrap();
+            occupied.await.unwrap();
+        });
+        // Shutdown waits for all submitted blocking tasks; this is not a timing assertion.
+        drop(runtime);
+        assert!(!path.exists());
+    }
+
+    #[tokio::test]
+    async fn test_stat_local_path_file_dir_missing_and_symlink_fallback() {
+        let dir = create_test_dir();
+        let file_path = dir.path().join("file1.txt");
+        let file_stat = stat_local_path(file_path.to_string_lossy().to_string())
+            .await
+            .unwrap();
+        assert!(file_stat.exists);
+        assert!(!file_stat.is_directory);
+        assert!(!file_stat.is_symlink);
+        assert_eq!(file_stat.size, fs::metadata(&file_path).unwrap().len());
+
+        let dir_stat = stat_local_path(dir.path().join("subdir").to_string_lossy().to_string())
+            .await
+            .unwrap();
+        assert!(dir_stat.exists);
+        assert!(dir_stat.is_directory);
+        assert!(!dir_stat.is_symlink);
+        assert_eq!(dir_stat.size, 0);
+
+        let missing_stat = stat_local_path(
+            dir.path()
+                .join("does_not_exist")
+                .to_string_lossy()
+                .to_string(),
+        )
+        .await
+        .unwrap();
+        assert!(!missing_stat.exists);
+        assert!(!missing_stat.is_directory);
+        assert!(!missing_stat.is_symlink);
+        assert_eq!(missing_stat.size, 0);
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+
+            let valid_link = dir.path().join("link_to_file");
+            symlink(&file_path, &valid_link).unwrap();
+            let valid_stat = stat_local_path(valid_link.to_string_lossy().to_string())
+                .await
+                .unwrap();
+            assert!(valid_stat.exists);
+            assert!(!valid_stat.is_directory);
+            assert!(valid_stat.is_symlink);
+            assert_eq!(valid_stat.size, file_stat.size);
+
+            let broken_link = dir.path().join("broken_link");
+            symlink(dir.path().join("missing_target"), &broken_link).unwrap();
+            let broken_stat = stat_local_path(broken_link.to_string_lossy().to_string())
+                .await
+                .unwrap();
+            assert!(broken_stat.exists);
+            assert!(!broken_stat.is_directory);
+            assert!(broken_stat.is_symlink);
+            assert_eq!(broken_stat.size, 0);
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn test_local_recursive_fs_semaphore_bounds_concurrency_asynchronously() {
+        let dir = create_test_dir();
+        let path = dir.path().to_string_lossy().to_string();
+
+        // Exhaust all permits on the shared recursive FS semaphore.
+        let mut held_permits = Vec::with_capacity(LOCAL_RECURSIVE_FS_CONCURRENCY);
+        for _ in 0..LOCAL_RECURSIVE_FS_CONCURRENCY {
+            held_permits.push(local_recursive_fs_semaphore().acquire().await.unwrap());
+        }
+        assert_eq!(local_recursive_fs_semaphore().available_permits(), 0);
+
+        // Launch a recursive walk while permits are exhausted — it must wait
+        // asynchronously without blocking the single-worker runtime.
+        let mut walk = Box::pin(list_local_files_recursive(path, vec![]));
+        assert!(futures::poll!(&mut walk).is_pending());
+
+        // Release one permit; the already-polled walk should now complete.
+        held_permits.pop();
+        let entries = walk.await.unwrap();
+        assert!(entries
+            .iter()
+            .any(|e| e.relative_path == "subdir/nested.txt"));
+
+        // Drop remaining permits and confirm all permits can be re-acquired
+        // (i.e., none were leaked), even if other tests run concurrently.
+        drop(held_permits);
+        let all_permits = local_recursive_fs_semaphore()
+            .acquire_many(LOCAL_RECURSIVE_FS_CONCURRENCY as u32)
+            .await
+            .unwrap();
+        assert_eq!(local_recursive_fs_semaphore().available_permits(), 0);
+        drop(all_permits);
     }
 
     #[test]
@@ -5359,6 +5537,23 @@ worker\tUp 2 days
 ";
 
     #[test]
+    fn framing_does_not_split_paths_or_gpu_names_containing_delimiters() {
+        let name = "/var/log/prefix===RSHELL_LOG_SIZES===suffix.log";
+        let logs = SAMPLE_COMPOUND_LOG_DISCOVERY
+            .replace("/var/log/syslog", name)
+            .replace('\n', "\r\n");
+        let found = parse_discover_log_sources_output(&logs).unwrap();
+        assert!(found
+            .iter()
+            .any(|s| s.path == name && s.size_human.is_some()));
+        let name = "NVIDIA ===RSHELL_GPU_DETECT_END=== A100";
+        let gpu = SAMPLE_COMPOUND_GPU_NVIDIA_4X.replace("NVIDIA A100-SXM4-80GB", name);
+        let found = parse_gpu_detection_compound_output(&gpu).unwrap();
+        assert_eq!(found.gpus[0].name, name);
+        assert_eq!(found.gpus[0].cuda_version.as_deref(), Some("12.4"));
+    }
+
+    #[test]
     fn parse_gpu_detection_compound_output_handles_all_vendors_and_cpu_only() {
         let nv = parse_gpu_detection_compound_output(SAMPLE_COMPOUND_GPU_NVIDIA_4X)
             .expect("nvidia output should parse");
@@ -5471,8 +5666,7 @@ Cannot connect to the Docker daemon
             ("conn-none", SAMPLE_COMPOUND_GPU_NONE, false, "none", 0),
         ];
 
-        let cache = crate::connection_manager::GpuDetectionCache::new();
-        for (conn_id, payload, expected_avail, expected_method, expected_len) in scenarios {
+        for (_conn_id, payload, expected_avail, expected_method, expected_len) in scenarios {
             let payload_owned = payload.to_string();
             let (mut client, state) =
                 spawn_stats_test_server(std::time::Duration::ZERO, move |_cmd| {
@@ -5480,7 +5674,7 @@ Cannot connect to the Docker daemon
                 })
                 .await;
 
-            let first = detect_gpu_with_cache(conn_id, &client, &cache).await;
+            let first = detect_gpu_with_cache(&client).await;
             assert_eq!(
                 state
                     .channel_opens
@@ -5494,7 +5688,7 @@ Cannot connect to the Docker daemon
             assert_eq!(first.gpus.len(), expected_len);
 
             // Second call on the same connection reuses cache with 0 extra SSH channels.
-            let second = detect_gpu_with_cache(conn_id, &client, &cache).await;
+            let second = detect_gpu_with_cache(&client).await;
             assert_eq!(second, first);
             assert_eq!(
                 state
@@ -5539,15 +5733,7 @@ Cannot connect to the Docker daemon
 
     #[tokio::test]
     async fn get_gpu_stats_uses_one_channel_when_cached_and_recovers_on_miss_or_failure() {
-        let cache = crate::connection_manager::GpuDetectionCache::new();
-
         // 1. Cached AMD rocm-smi opens 1 SSH channel per poll.
-        cache
-            .set(
-                "rocm-conn",
-                parse_gpu_detection_compound_output(SAMPLE_COMPOUND_GPU_ROCM).unwrap(),
-            )
-            .await;
         let (mut rocm_client, rocm_state) =
             spawn_stats_test_server(std::time::Duration::ZERO, |cmd| {
                 if cmd.contains("rocm-smi") {
@@ -5557,7 +5743,13 @@ Cannot connect to the Docker daemon
                 }
             })
             .await;
-        let rocm_resp = collect_gpu_stats_with_cache("rocm-conn", &rocm_client, &cache).await;
+        rocm_client
+            .gpu_cache
+            .get_or_init(|| async {
+                parse_gpu_detection_compound_output(SAMPLE_COMPOUND_GPU_ROCM).unwrap()
+            })
+            .await;
+        let rocm_resp = collect_gpu_stats_with_cache(&rocm_client).await;
         assert!(rocm_resp.success);
         assert_eq!(rocm_resp.gpus.len(), 1);
         assert_eq!(
@@ -5569,12 +5761,6 @@ Cannot connect to the Docker daemon
         let _ = rocm_client.disconnect().await;
 
         // 2. Cached AMD sysfs opens 1 SSH channel per poll.
-        cache
-            .set(
-                "sysfs-conn",
-                parse_gpu_detection_compound_output(SAMPLE_COMPOUND_GPU_SYSFS_2X).unwrap(),
-            )
-            .await;
         let (mut sysfs_client, sysfs_state) =
             spawn_stats_test_server(std::time::Duration::ZERO, |cmd| {
                 if cmd.contains("gpu_busy_percent") {
@@ -5584,7 +5770,13 @@ Cannot connect to the Docker daemon
                 }
             })
             .await;
-        let sysfs_resp = collect_gpu_stats_with_cache("sysfs-conn", &sysfs_client, &cache).await;
+        sysfs_client
+            .gpu_cache
+            .get_or_init(|| async {
+                parse_gpu_detection_compound_output(SAMPLE_COMPOUND_GPU_SYSFS_2X).unwrap()
+            })
+            .await;
+        let sysfs_resp = collect_gpu_stats_with_cache(&sysfs_client).await;
         assert!(sysfs_resp.success);
         assert_eq!(sysfs_resp.gpus.len(), 2);
         assert_eq!(
@@ -5596,15 +5788,15 @@ Cannot connect to the Docker daemon
         let _ = sysfs_client.disconnect().await;
 
         // 3. Cached "none" opens 0 SSH channels.
-        cache
-            .set(
-                "cpu-conn",
-                parse_gpu_detection_compound_output(SAMPLE_COMPOUND_GPU_NONE).unwrap(),
-            )
-            .await;
         let (mut cpu_client, cpu_state) =
             spawn_stats_test_server(std::time::Duration::ZERO, |_cmd| (String::new(), 1)).await;
-        let cpu_resp = collect_gpu_stats_with_cache("cpu-conn", &cpu_client, &cache).await;
+        cpu_client
+            .gpu_cache
+            .get_or_init(|| async {
+                parse_gpu_detection_compound_output(SAMPLE_COMPOUND_GPU_NONE).unwrap()
+            })
+            .await;
+        let cpu_resp = collect_gpu_stats_with_cache(&cpu_client).await;
         assert!(!cpu_resp.success);
         assert_eq!(
             cpu_state
@@ -5624,17 +5816,17 @@ Cannot connect to the Docker daemon
                 }
             })
             .await;
-        let miss_resp = collect_gpu_stats_with_cache("miss-conn", &miss_client, &cache).await;
+        let miss_resp = collect_gpu_stats_with_cache(&miss_client).await;
         assert!(miss_resp.success);
         assert_eq!(
-            cache.get("miss-conn").await.unwrap().detection_method,
+            miss_client.gpu_cache.working_method().await.unwrap(),
             "sysfs"
         );
         let after_miss = miss_state
             .channel_opens
             .load(std::sync::atomic::Ordering::SeqCst);
         assert_eq!(after_miss, 3);
-        let next_resp = collect_gpu_stats_with_cache("miss-conn", &miss_client, &cache).await;
+        let next_resp = collect_gpu_stats_with_cache(&miss_client).await;
         assert!(next_resp.success);
         assert_eq!(
             miss_state
@@ -5646,12 +5838,6 @@ Cannot connect to the Docker daemon
         let _ = miss_client.disconnect().await;
 
         // 5. Transient failure of cached backend falls back once and updates cache.
-        cache
-            .set(
-                "fallback-conn",
-                parse_gpu_detection_compound_output(SAMPLE_COMPOUND_GPU_ROCM).unwrap(),
-            )
-            .await;
         let (mut fb_client, fb_state) = spawn_stats_test_server(std::time::Duration::ZERO, |cmd| {
             if cmd.contains("gpu_busy_percent") {
                 (SAMPLE_AMD_SYSFS_STATS.to_string(), 0)
@@ -5660,17 +5846,20 @@ Cannot connect to the Docker daemon
             }
         })
         .await;
-        let fb_resp = collect_gpu_stats_with_cache("fallback-conn", &fb_client, &cache).await;
+        fb_client
+            .gpu_cache
+            .get_or_init(|| async {
+                parse_gpu_detection_compound_output(SAMPLE_COMPOUND_GPU_ROCM).unwrap()
+            })
+            .await;
+        let fb_resp = collect_gpu_stats_with_cache(&fb_client).await;
         assert!(fb_resp.success);
-        assert_eq!(
-            cache.get("fallback-conn").await.unwrap().detection_method,
-            "sysfs"
-        );
+        assert_eq!(fb_client.gpu_cache.working_method().await.unwrap(), "sysfs");
         let after_fb = fb_state
             .channel_opens
             .load(std::sync::atomic::Ordering::SeqCst);
         assert_eq!(after_fb, 3); // rocm-smi (cached, failed) -> nvidia-smi -> sysfs
-        let steady_resp = collect_gpu_stats_with_cache("fallback-conn", &fb_client, &cache).await;
+        let steady_resp = collect_gpu_stats_with_cache(&fb_client).await;
         assert!(steady_resp.success);
         assert_eq!(
             fb_state
@@ -5840,9 +6029,9 @@ Cannot connect to the Docker daemon
             }
         })
         .await;
-        let gpu_cache = crate::connection_manager::GpuDetectionCache::new();
-        gpu_cache
-            .set("bench-amd-sysfs", amd_det_compound.clone())
+        stats_client
+            .gpu_cache
+            .get_or_init(|| async { amd_det_compound.clone() })
             .await;
 
         let b_ch = stats_state
@@ -5860,8 +6049,7 @@ Cannot connect to the Docker daemon
             .channel_opens
             .load(std::sync::atomic::Ordering::SeqCst);
         let c_t0 = std::time::Instant::now();
-        let stats_cached =
-            collect_gpu_stats_with_cache("bench-amd-sysfs", &stats_client, &gpu_cache).await;
+        let stats_cached = collect_gpu_stats_with_cache(&stats_client).await;
         let stats_cached_elapsed = c_t0.elapsed();
         let stats_cached_channels = stats_state
             .channel_opens

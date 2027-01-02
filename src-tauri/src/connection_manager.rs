@@ -1,4 +1,3 @@
-use crate::commands::GpuDetectionResult;
 use crate::desktop_protocol::{DesktopConnectRequest, DesktopProtocol, FrameUpdate};
 use crate::ftp_client::FtpClient;
 use crate::os_detect::OsInfoCache;
@@ -8,70 +7,10 @@ use crate::ssh::{PtyInput, PtySession, SshClient, SshConfig};
 use crate::vnc_client::VncClient;
 use anyhow::Result;
 use std::collections::HashMap;
-use std::future::Future;
 use std::sync::Arc;
-use tokio::sync::{mpsc, oneshot, Mutex, OnceCell, RwLock};
+use tokio::sync::RwLock;
+use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
-
-/// Per-connection GPU detection cache.
-///
-/// Mirrors `OsInfoCache`: uses one `OnceCell` per connection so concurrent
-/// `detect_gpu` callers coalesce onto a single in-flight probe, while also
-/// supporting fast non-blocking reads (`get`) and updates (`set`) from
-/// `get_gpu_stats` fallback paths.
-pub struct GpuDetectionCache {
-    cells: Arc<Mutex<HashMap<String, Arc<OnceCell<GpuDetectionResult>>>>>,
-}
-
-impl Default for GpuDetectionCache {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl GpuDetectionCache {
-    pub fn new() -> Self {
-        Self {
-            cells: Arc::new(Mutex::new(HashMap::new())),
-        }
-    }
-
-    /// Return the cached GPU detection result if already populated for `connection_id`.
-    pub async fn get(&self, connection_id: &str) -> Option<GpuDetectionResult> {
-        let cell = {
-            let cells = self.cells.lock().await;
-            cells.get(connection_id).cloned()
-        };
-        cell.and_then(|c| c.get().cloned())
-    }
-
-    /// Return the cached GPU detection result, running `init` at most once per connection.
-    pub async fn get_or_init<F, Fut>(&self, connection_id: &str, init: F) -> GpuDetectionResult
-    where
-        F: FnOnce() -> Fut,
-        Fut: Future<Output = GpuDetectionResult>,
-    {
-        let cell = {
-            let mut cells = self.cells.lock().await;
-            cells
-                .entry(connection_id.to_string())
-                .or_insert_with(|| Arc::new(OnceCell::new()))
-                .clone()
-        };
-        cell.get_or_init(init).await.clone()
-    }
-
-    /// Insert or replace the cached GPU detection result for `connection_id`.
-    pub async fn set(&self, connection_id: &str, result: GpuDetectionResult) {
-        let mut cells = self.cells.lock().await;
-        cells.insert(connection_id.to_string(), Arc::new(OnceCell::from(result)));
-    }
-
-    /// Remove cached GPU detection info when a connection is closed.
-    pub async fn remove(&self, connection_id: &str) {
-        self.cells.lock().await.remove(connection_id);
-    }
-}
 
 type DesktopClient = Arc<RwLock<Box<dyn DesktopProtocol>>>;
 type DesktopConnectionMap = Arc<RwLock<HashMap<String, DesktopClient>>>;
@@ -94,8 +33,6 @@ pub struct ConnectionManager {
     // (see type alias above for `desktop_connections`)
     /// Cached OS info per SSH connection (auto-detected on first monitoring call)
     os_info_cache: OsInfoCache,
-    /// Cached GPU detection info per SSH connection (populated by `detect_gpu` / `get_gpu_stats`)
-    gpu_detection_cache: GpuDetectionCache,
     /// Per-connection cancellation for in-flight file transfers.
     transfer_tokens: Arc<RwLock<HashMap<String, CancellationToken>>>,
 }
@@ -112,7 +49,6 @@ impl ConnectionManager {
             desktop_connections: Arc::new(RwLock::new(HashMap::new())),
             connection_types: Arc::new(RwLock::new(HashMap::new())),
             os_info_cache: OsInfoCache::new(),
-            gpu_detection_cache: GpuDetectionCache::new(),
             transfer_tokens: Arc::new(RwLock::new(HashMap::new())),
         }
     }
@@ -206,7 +142,6 @@ impl ConnectionManager {
                 tracing::info!("Cancelled PTY session while closing {}", connection_id);
             }
             self.os_info_cache.remove(connection_id).await;
-            self.gpu_detection_cache.remove(connection_id).await;
             client
         };
         if let Some(client) = client {
@@ -219,11 +154,6 @@ impl ConnectionManager {
     /// Access the OS info cache (for distro-aware monitoring commands).
     pub fn os_info_cache(&self) -> &OsInfoCache {
         &self.os_info_cache
-    }
-
-    /// Access the per-connection GPU detection cache.
-    pub fn gpu_detection_cache(&self) -> &GpuDetectionCache {
-        &self.gpu_detection_cache
     }
 
     /// Close every SSH/SFTP/FTP/desktop connection and cancel PTY + transfers.
@@ -1355,83 +1285,5 @@ mod tests {
         release_task.await.unwrap();
         // SshClient::new() has no live session so create_pty_session returns Err("Not connected").
         assert!(pty_task.await.unwrap().is_err());
-    }
-
-    #[tokio::test]
-    async fn test_close_connection_evicts_gpu_detection_cache_for_reprobe() {
-        use crate::commands::{GpuDetectionResult, GpuInfo, GpuVendor};
-        use std::sync::atomic::{AtomicUsize, Ordering};
-
-        let mgr = ConnectionManager::new();
-        let conn_id = "gpu-conn-1";
-        let probes = Arc::new(AtomicUsize::new(0));
-
-        // First probe populates the cache.
-        let p1 = probes.clone();
-        let first = mgr
-            .gpu_detection_cache()
-            .get_or_init(conn_id, || async move {
-                p1.fetch_add(1, Ordering::SeqCst);
-                GpuDetectionResult {
-                    available: true,
-                    vendor: GpuVendor::Nvidia,
-                    gpus: vec![GpuInfo {
-                        index: 0,
-                        name: "NVIDIA A100".to_string(),
-                        vendor: GpuVendor::Nvidia,
-                        driver_version: Some("550.54.15".to_string()),
-                        cuda_version: Some("12.4".to_string()),
-                    }],
-                    detection_method: "nvidia-smi".to_string(),
-                }
-            })
-            .await;
-        assert_eq!(first.detection_method, "nvidia-smi");
-        assert_eq!(probes.load(Ordering::SeqCst), 1);
-
-        // Repeat call hits the cache without re-probing.
-        let p2 = probes.clone();
-        let cached = mgr
-            .gpu_detection_cache()
-            .get_or_init(conn_id, || async move {
-                p2.fetch_add(1, Ordering::SeqCst);
-                GpuDetectionResult {
-                    available: false,
-                    vendor: GpuVendor::Unknown,
-                    gpus: Vec::new(),
-                    detection_method: "none".to_string(),
-                }
-            })
-            .await;
-        assert_eq!(cached, first);
-        assert_eq!(probes.load(Ordering::SeqCst), 1);
-        assert_eq!(mgr.gpu_detection_cache().get(conn_id).await, Some(first));
-
-        // Closing the connection evicts the cached entry.
-        mgr.close_connection(conn_id).await.unwrap();
-        assert_eq!(mgr.gpu_detection_cache().get(conn_id).await, None);
-
-        // A subsequent connection reusing the same ID probes cleanly.
-        let p3 = probes.clone();
-        let second = mgr
-            .gpu_detection_cache()
-            .get_or_init(conn_id, || async move {
-                p3.fetch_add(1, Ordering::SeqCst);
-                GpuDetectionResult {
-                    available: true,
-                    vendor: GpuVendor::Amd,
-                    gpus: vec![GpuInfo {
-                        index: 0,
-                        name: "AMD GPU 0".to_string(),
-                        vendor: GpuVendor::Amd,
-                        driver_version: None,
-                        cuda_version: None,
-                    }],
-                    detection_method: "sysfs".to_string(),
-                }
-            })
-            .await;
-        assert_eq!(second.detection_method, "sysfs");
-        assert_eq!(probes.load(Ordering::SeqCst), 2);
     }
 }

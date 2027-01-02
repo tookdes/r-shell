@@ -40,6 +40,9 @@
   },
   "app": {
     "title": "R-Shell",
+    "documentTitleDefault": "R-Shell - SSH Client",
+    "documentTitleWithContext": "{{name}} - {{appName}}",
+    "untitledFile": "Untitled",
     "description": "Modern SSH / SFTP / FTP client built with Tauri",
     "connectionsRestored": "Connections Restored",
     "connectionsRestoredDesc": "{{restoredCount}} connection(s) restored, {{failedCount}} failed",
@@ -1240,9 +1243,27 @@
     "failedToKillProcessWithError": "Failed to kill process: {{error}}",
     "unknownError": "Unknown error",
     "failedToKillProcess": "Failed to kill process: {{error}}",
-    "gpuIndex": "GPU {{index}}"
+    "gpuIndex": "GPU {{index}}",
+    "gpuIndexUtilization": "GPU {{index}} utilization",
+    "gpuIndexVram": "GPU {{index}} VRAM",
+    "chartGpuUsageHistory": "GPU {{index}} usage history",
+    "chartGpuTempHistory": "GPU {{index}} temperature history",
+    "chartNetworkHistory": "Network usage history",
+    "chartSummaryNoData": "No telemetry samples available yet.",
+    "chartSummaryGpuEntry": "GPU {{index}}: {{current}}% (range {{min}}%–{{max}}%)",
+    "chartSummaryGpuEntryCurrentOnly": "GPU {{index}}: {{current}}%",
+    "chartSummarySingleGpuUsage": "GPU {{gpuCurrent}}% (range {{gpuMin}}%–{{gpuMax}}%), VRAM {{vramCurrent}}% (range {{vramMin}}%–{{vramMax}}%)",
+    "chartSummaryGpuTemp": "Current {{current}}°C, range {{min}}°C–{{max}}°C",
+    "chartSummaryNetwork": "Download {{downloadCurrent}} (peak {{downloadPeak}}), Upload {{uploadCurrent}} (peak {{uploadPeak}})",
+    "chartSummaryNetworkCurrentOnly": "Download {{downloadCurrent}}, Upload {{uploadCurrent}}",
+    "chartSummaryLatency": "Current {{current}} ms, range {{min}}–{{max}} ms, average {{avg}} ms",
+    "a11y": {
+      "selectGpu": "Select GPU",
+      "selectInterface": "Select network interface"
+    }
   },
   "logMonitor": {
+    "intervalSeconds": "{{seconds}}s",
     "noSourcesDiscovered": "No log sources discovered",
     "failedToDiscoverSources": "Failed to discover log sources",
     "failedToLoadLog": "Failed to load log",
@@ -1277,7 +1298,9 @@
       "logSource": "Log source",
       "searchLogs": "Search logs",
       "clearSearch": "Clear search",
-      "lineCount": "Number of log lines"
+      "lineCount": "Number of log lines",
+      "refreshInterval": "Auto-refresh interval: {{interval}}",
+      "toggleScrollLock": "Auto-scroll to bottom"
     }
   },
   "logViewer": {
