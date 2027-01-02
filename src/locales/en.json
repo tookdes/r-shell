@@ -404,6 +404,7 @@
       "resetToDefaults": "Reset to Defaults",
       "save": "Save Settings"
     },
+    "resetConfirmTitle": "Reset Settings",
     "resetConfirm": "Are you sure you want to reset all settings to defaults?",
     "theme": {
       "dark": "Dark",
@@ -642,6 +643,16 @@
       "enterFileName": "Enter file name:",
       "fileInfo": "File: {{name}}\nSize: {{size}}\nModified: {{modified}}\nPermissions: {{permissions}}",
       "copyPathFailed": "Failed to copy path"
+    },
+    "prompt": {
+      "newFolderTitle": "New Folder",
+      "folderNameLabel": "Folder name",
+      "folderNamePlaceholder": "Enter folder name",
+      "folderNameRequired": "Folder name is required.",
+      "newFileTitle": "New File",
+      "fileNameLabel": "File name",
+      "fileNamePlaceholder": "Enter file name",
+      "fileNameRequired": "File name is required."
     },
     "toolbar": {
       "back": "Back",
@@ -1007,8 +1018,15 @@
       "copyPathFailed": "Failed to copy path"
     },
     "prompt": {
+      "renameTitle": "Rename Item",
       "rename": "New name:",
-      "directoryName": "Directory name:"
+      "renamePlaceholder": "Enter new name",
+      "nameRequired": "Name is required.",
+      "nameUnchanged": "Enter a different name.",
+      "createDirectoryTitle": "New Directory",
+      "directoryName": "Directory name:",
+      "directoryNamePlaceholder": "Enter directory name",
+      "directoryNameRequired": "Directory name is required."
     },
     "gridLabel": "{{mode}} files",
     "resizeColumn": "Resize {{column}} column"

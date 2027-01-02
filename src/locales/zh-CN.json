@@ -404,6 +404,7 @@
       "resetToDefaults": "重置为默认值",
       "save": "保存设置"
     },
+    "resetConfirmTitle": "重置设置",
     "resetConfirm": "确定要将所有设置重置为默认值吗？",
     "theme": {
       "dark": "深色",
@@ -642,6 +643,16 @@
       "enterFileName": "请输入文件名称：",
       "fileInfo": "文件：{{name}}\n大小：{{size}}\n修改时间：{{modified}}\n权限：{{permissions}}",
       "copyPathFailed": "复制路径失败"
+    },
+    "prompt": {
+      "newFolderTitle": "新建文件夹",
+      "folderNameLabel": "文件夹名称",
+      "folderNamePlaceholder": "请输入文件夹名称",
+      "folderNameRequired": "请输入文件夹名称。",
+      "newFileTitle": "新建文件",
+      "fileNameLabel": "文件名称",
+      "fileNamePlaceholder": "请输入文件名称",
+      "fileNameRequired": "请输入文件名称。"
     },
     "toolbar": {
       "back": "后退",
@@ -1007,8 +1018,15 @@
       "copyPathFailed": "复制路径失败"
     },
     "prompt": {
+      "renameTitle": "重命名项目",
       "rename": "新名称：",
-      "directoryName": "目录名称："
+      "renamePlaceholder": "请输入新名称",
+      "nameRequired": "请输入名称。",
+      "nameUnchanged": "请输入不同的名称。",
+      "createDirectoryTitle": "新建目录",
+      "directoryName": "目录名称：",
+      "directoryNamePlaceholder": "请输入目录名称",
+      "directoryNameRequired": "请输入目录名称。"
     },
     "gridLabel": "{{mode}}文件",
     "resizeColumn": "调整 {{column}} 列宽"

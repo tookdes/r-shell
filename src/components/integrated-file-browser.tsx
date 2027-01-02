@@ -80,6 +80,7 @@ import {
   ActionMenuTriggerButton,
 } from './ui/action-menu';
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "./ui/alert-dialog";
+import { PromptDialog } from "./ui/prompt-dialog";
 import { toast } from 'sonner';
 import { isEditableTarget } from '@/lib/keyboard-shortcuts';
 import { filterFilesByName, sortIntegratedFiles } from '@/lib/file-sorting';
@@ -226,6 +227,9 @@ export function IntegratedFileBrowser({ connectionId, host: _host, isConnected, 
   const [renamingFile, setRenamingFile] = useState<FileItem | null>(null);
   const [newFileName, setNewFileName] = useState('');
   const [deletingFile, setDeletingFile] = useState<FileItem | null>(null);
+  const [promptDialogMode, setPromptDialogMode] = useState<'folder' | 'file' | null>(null);
+  const promptReturnFocusRef = useRef<HTMLElement | null>(null);
+  const browserRootRef = useRef<HTMLDivElement>(null);
   const [directoryTransfer, setDirectoryTransfer] = useState<{
     sourcePath: string;
     destinationRoot: string;
@@ -1128,23 +1132,29 @@ export function IntegratedFileBrowser({ connectionId, host: _host, isConnected, 
     }
   };
 
-  const handleCreateFolder = async () => {
-    const folderName = prompt(t('fileBrowser.toast.enterFolderName'));
-    if (folderName) {
-      try {
-        const folderPath = remoteChildPath(currentPath, folderName);
-        await invoke<boolean>('create_directory', {
-          connectionId,
-          path: folderPath
-        });
-        toast.success(t('fileBrowser.toast.folderCreated', { name: folderName }));
-        void loadFiles();
-      } catch (error) {
-        console.error('Failed to create folder:', error);
-        toast.error(t('fileBrowser.toast.folderCreateFailed'), {
-          description: error instanceof Error ? error.message : t('fileBrowser.toast.folderCreateFailedDesc'),
-        });
-      }
+  const openCreateFolderPrompt = (fromMenu = false) => {
+    promptReturnFocusRef.current = fromMenu
+      ? (browserRootRef.current?.querySelector<HTMLElement>('[data-directory-actions-trigger="true"]') ?? null)
+      : null;
+    setPromptDialogMode('folder');
+  };
+
+  const handleCreateFolderSubmit = async (rawName: string) => {
+    const folderName = rawName.trim();
+    if (!folderName) return;
+    try {
+      const folderPath = remoteChildPath(currentPath, folderName);
+      await invoke<boolean>('create_directory', {
+        connectionId,
+        path: folderPath
+      });
+      toast.success(t('fileBrowser.toast.folderCreated', { name: folderName }));
+      void loadFiles();
+    } catch (error) {
+      console.error('Failed to create folder:', error);
+      toast.error(t('fileBrowser.toast.folderCreateFailed'), {
+        description: error instanceof Error ? error.message : t('fileBrowser.toast.folderCreateFailedDesc'),
+      });
     }
   };
 
@@ -1277,24 +1287,29 @@ export function IntegratedFileBrowser({ connectionId, host: _host, isConnected, 
     }));
   };
 
-  const handleNewFile = async () => {
-    const fileName = prompt(t('fileBrowser.toast.enterFileName'));
-    if (fileName) {
-      try {
-        const filePath = remoteChildPath(currentPath, fileName);
-        await invoke<boolean>('create_file', {
-          connectionId,
-          path: filePath,
-          content: ''
-        });
-        toast.success(t('fileBrowser.toast.fileCreated', { name: fileName }));
-        void loadFiles();
-      } catch (error) {
-        console.error('Failed to create file:', error);
-        toast.error(t('fileBrowser.toast.fileCreateFailed'), {
-          description: error instanceof Error ? error.message : t('fileBrowser.toast.fileCreateFailedDesc'),
-        });
-      }
+  const openNewFilePrompt = () => {
+    promptReturnFocusRef.current =
+      browserRootRef.current?.querySelector<HTMLElement>('[data-directory-actions-trigger="true"]') ?? null;
+    setPromptDialogMode('file');
+  };
+
+  const handleNewFileSubmit = async (rawName: string) => {
+    const fileName = rawName.trim();
+    if (!fileName) return;
+    try {
+      const filePath = remoteChildPath(currentPath, fileName);
+      await invoke<boolean>('create_file', {
+        connectionId,
+        path: filePath,
+        content: ''
+      });
+      toast.success(t('fileBrowser.toast.fileCreated', { name: fileName }));
+      void loadFiles();
+    } catch (error) {
+      console.error('Failed to create file:', error);
+      toast.error(t('fileBrowser.toast.fileCreateFailed'), {
+        description: error instanceof Error ? error.message : t('fileBrowser.toast.fileCreateFailedDesc'),
+      });
     }
   };
 
@@ -1519,11 +1534,11 @@ export function IntegratedFileBrowser({ connectionId, host: _host, isConnected, 
 
   const emptySpaceMenuContent = (
     <>
-      <ActionMenuItem onClick={handleNewFile}>
+      <ActionMenuItem onClick={openNewFilePrompt}>
         <File className="mr-2 h-4 w-4" />
         {t('fileBrowser.contextMenu.newFile')}
       </ActionMenuItem>
-      <ActionMenuItem onClick={handleCreateFolder}>
+      <ActionMenuItem onClick={() => openCreateFolderPrompt(true)}>
         <FolderPlus className="mr-2 h-4 w-4" />
         {t('fileBrowser.contextMenu.newFolder')}
       </ActionMenuItem>
@@ -1561,7 +1576,7 @@ export function IntegratedFileBrowser({ connectionId, host: _host, isConnected, 
   );
 
   return (
-    <div className={`h-full flex flex-col bg-background border-t border-border ${resizingColumn ? 'cursor-col-resize select-none' : ''}`}>
+    <div ref={browserRootRef} className={`h-full flex flex-col bg-background border-t border-border ${resizingColumn ? 'cursor-col-resize select-none' : ''}`}>
       <ActionMenu menuContent={emptySpaceMenuContent} contentClassName="w-48">
       {/* File Browser Toolbar */}
       <div className="relative z-10 pt-2 pb-1">
@@ -1703,7 +1718,7 @@ export function IntegratedFileBrowser({ connectionId, host: _host, isConnected, 
             className="h-6 shrink-0 rounded-md px-2"
             aria-label={t('fileBrowser.toolbar.newFolder')}
             title={t('fileBrowser.toolbar.newFolder')}
-            onClick={handleCreateFolder}
+            onClick={() => openCreateFolderPrompt(false)}
           >
             <FolderPlus className="h-3.5 w-3.5" />
           </IconButton>
@@ -1733,6 +1748,7 @@ export function IntegratedFileBrowser({ connectionId, host: _host, isConnected, 
             className="h-6 w-6 shrink-0 rounded-md"
             aria-label={t('fileBrowser.toolbar.directoryActions')}
             title={t('fileBrowser.toolbar.directoryActions')}
+            data-directory-actions-trigger="true"
             revealOnHover={false}
           />
 
@@ -2203,6 +2219,52 @@ export function IntegratedFileBrowser({ connectionId, host: _host, isConnected, 
           onComplete={() => {}}
         />
       )}
+
+      {/* Create Folder / Create File Prompt Dialog */}
+      <PromptDialog
+        open={promptDialogMode !== null}
+        onOpenChange={(open) => {
+          if (!open) setPromptDialogMode(null);
+        }}
+        title={
+          promptDialogMode === 'file'
+            ? t('fileBrowser.prompt.newFileTitle')
+            : t('fileBrowser.prompt.newFolderTitle')
+        }
+        label={
+          promptDialogMode === 'file'
+            ? t('fileBrowser.prompt.fileNameLabel')
+            : t('fileBrowser.prompt.folderNameLabel')
+        }
+        placeholder={
+          promptDialogMode === 'file'
+            ? t('fileBrowser.prompt.fileNamePlaceholder')
+            : t('fileBrowser.prompt.folderNamePlaceholder')
+        }
+        submitLabel={t('common.create')}
+        cancelLabel={t('common.cancel')}
+        validate={(value) => {
+          if (!value.trim()) {
+            return promptDialogMode === 'file'
+              ? t('fileBrowser.prompt.fileNameRequired')
+              : t('fileBrowser.prompt.folderNameRequired');
+          }
+          return null;
+        }}
+        onSubmit={(value) =>
+          promptDialogMode === 'file'
+            ? handleNewFileSubmit(value)
+            : handleCreateFolderSubmit(value)
+        }
+        onCloseAutoFocus={(event) => {
+          const target = promptReturnFocusRef.current;
+          promptReturnFocusRef.current = null;
+          if (target && target.isConnected) {
+            event.preventDefault();
+            target.focus();
+          }
+        }}
+      />
 
       {/* Delete Confirmation Dialog */}
       <AlertDialog open={!!deletingFile} onOpenChange={(open) => !open && setDeletingFile(null)}>
