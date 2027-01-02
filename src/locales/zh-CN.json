@@ -1240,7 +1240,11 @@
     "failedToKillProcessWithError": "终止进程失败：{{error}}",
     "unknownError": "未知错误",
     "failedToKillProcess": "终止进程失败：{{error}}",
-    "gpuIndex": "GPU {{index}}"
+    "gpuIndex": "GPU {{index}}",
+    "a11y": {
+      "selectGpu": "选择 GPU",
+      "selectInterface": "选择网络接口"
+    }
   },
   "logMonitor": {
     "noSourcesDiscovered": "未发现日志源",
@@ -1277,7 +1281,9 @@
       "logSource": "日志源",
       "searchLogs": "搜索日志",
       "clearSearch": "清除搜索",
-      "lineCount": "日志行数"
+      "lineCount": "日志行数",
+      "refreshInterval": "自动刷新间隔：{{seconds}}秒",
+      "toggleScrollLock": "自动滚动到底部"
     }
   },
   "logViewer": {

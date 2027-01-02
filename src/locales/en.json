@@ -1240,7 +1240,11 @@
     "failedToKillProcessWithError": "Failed to kill process: {{error}}",
     "unknownError": "Unknown error",
     "failedToKillProcess": "Failed to kill process: {{error}}",
-    "gpuIndex": "GPU {{index}}"
+    "gpuIndex": "GPU {{index}}",
+    "a11y": {
+      "selectGpu": "Select GPU",
+      "selectInterface": "Select network interface"
+    }
   },
   "logMonitor": {
     "noSourcesDiscovered": "No log sources discovered",
@@ -1277,7 +1281,9 @@
       "logSource": "Log source",
       "searchLogs": "Search logs",
       "clearSearch": "Clear search",
-      "lineCount": "Number of log lines"
+      "lineCount": "Number of log lines",
+      "refreshInterval": "Auto-refresh interval: {{seconds}}s",
+      "toggleScrollLock": "Auto-scroll to bottom"
     }
   },
   "logViewer": {

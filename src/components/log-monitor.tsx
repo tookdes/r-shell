@@ -782,10 +782,11 @@ export function LogMonitor({
                 <Button
                   variant="ghost"
                   size="sm"
+                  aria-label={t('logMonitor.a11y.refreshInterval', { seconds: refreshInterval })}
                   className="h-7 px-1.5 text-[10px] shrink-0 gap-0.5"
                 >
                   {refreshInterval}s
-                  <ChevronDown className="h-2.5 w-2.5" />
+                  <ChevronDown className="h-2.5 w-2.5" aria-hidden="true" />
                 </Button>
               </PopoverTrigger>
               <PopoverContent className="w-auto p-1" side="bottom" align="end">
@@ -1100,16 +1101,19 @@ export function LogMonitor({
 
             <Tooltip>
               <TooltipTrigger asChild>
-                <button
-                  className="hover:text-foreground transition-colors"
-                  onClick={() => setScrollLocked(!scrollLocked)}
+                <IconToggle
+                  size="sm"
+                  pressed={scrollLocked}
+                  onPressedChange={setScrollLocked}
+                  aria-label={t('logMonitor.a11y.toggleScrollLock')}
+                  className="h-6 w-6 p-0 text-muted-foreground hover:text-foreground data-[state=on]:bg-transparent data-[state=on]:text-foreground"
                 >
                   {scrollLocked ? (
                     <Lock className="h-3 w-3" />
                   ) : (
                     <Unlock className="h-3 w-3" />
                   )}
-                </button>
+                </IconToggle>
               </TooltipTrigger>
               <TooltipContent side="top">
                 {scrollLocked
