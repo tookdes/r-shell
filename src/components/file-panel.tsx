@@ -51,6 +51,7 @@ import {
 } from "@/lib/file-entry-types";
 import { useWebviewFileDrop } from "@/lib/use-webview-file-drop";
 import { SortableColumnHeader } from "./ui/sortable-column-header";
+import { PromptDialog } from "./ui/prompt-dialog";
 import { useRovingFileGrid } from "@/hooks/use-roving-file-grid";
 import { filterAndSortFileEntries } from "@/lib/file-sorting";
 
@@ -128,6 +129,17 @@ export const FilePanel = forwardRef<FilePanelRef, FilePanelProps>(
     const { t } = useTranslation();
     const [currentPath, setCurrentPath] = useState(initialPath ?? "/");
     const [entries, setEntries] = useState<FileEntry[]>([]);
+    const [promptState, setPromptState] = useState<
+      { mode: "rename"; oldName: string } | { mode: "createDir" } | null
+    >(null);
+    const promptReturnFocusRef = useRef<HTMLElement | null>(null);
+    const pendingRenamedEntryRef = useRef<string | null>(null);
+    // Opening a non-blocking prompt authorizes only the original panel target.
+    const promptEpoch = useRef(0);
+    React.useLayoutEffect(() => {
+      setPromptState(null);
+      return () => { promptEpoch.current++; };
+    }, [currentPath, mode, disabled, onRename, onCreateDirectory]);
     const [loading, setLoading] = useState(false);
     const [showOverlay, setShowOverlay] = useState(false);
     const overlayTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -371,15 +383,34 @@ export const FilePanel = forwardRef<FilePanelRef, FilePanelProps>(
       }
     };
 
-    const handleRename = async (oldName: string) => {
+    const findEntryRow = (name: string): HTMLElement | null => {
+      const rows = containerRef.current?.querySelectorAll<HTMLElement>("tr[data-entry-name]");
+      if (!rows) return null;
+      for (const row of rows) {
+        if (row.dataset.entryName === name) return row;
+      }
+      return null;
+    };
+
+    const handleRename = (oldName: string) => {
       if (!onRename) return;
-      const newName = prompt(t('filePanel.prompt.rename'), oldName);
-      if (!newName || newName === oldName) return;
+      promptReturnFocusRef.current = findEntryRow(oldName);
+      pendingRenamedEntryRef.current = null;
+      setPromptState({ mode: "rename", oldName });
+    };
+
+    const submitRename = async (oldName: string, rawNewName: string) => {
+      if (!onRename) return;
+      const epoch = promptEpoch.current;
+      const newName = rawNewName;
+      if (!newName.trim() || newName === oldName) return;
       try {
         await onRename(
           pathJoin(currentPath, oldName),
           pathJoin(currentPath, newName),
         );
+        if (promptEpoch.current !== epoch) return;
+        pendingRenamedEntryRef.current = newName;
         toast.success(t('filePanel.toast.renamed'), { description: `${oldName} → ${newName}` });
         loadDirectory(currentPath);
       } catch (err) {
@@ -389,12 +420,23 @@ export const FilePanel = forwardRef<FilePanelRef, FilePanelProps>(
       }
     };
 
-    const handleCreateDir = async () => {
+    const handleCreateDir = (fromMenu = false) => {
       if (!onCreateDirectory) return;
-      const name = prompt(t('filePanel.prompt.directoryName'));
-      if (!name) return;
+      promptReturnFocusRef.current = fromMenu
+        ? (containerRef.current?.querySelector<HTMLElement>('[data-directory-actions-trigger="true"]') ?? null)
+        : null;
+      pendingRenamedEntryRef.current = null;
+      setPromptState({ mode: "createDir" });
+    };
+
+    const submitCreateDir = async (rawName: string) => {
+      if (!onCreateDirectory) return;
+      const epoch = promptEpoch.current;
+      const name = rawName;
+      if (!name.trim()) return;
       try {
         await onCreateDirectory(pathJoin(currentPath, name));
+        if (promptEpoch.current !== epoch) return;
         toast.success(t('filePanel.toast.directoryCreated'), { description: name });
         loadDirectory(currentPath);
       } catch (err) {
@@ -560,7 +602,7 @@ export const FilePanel = forwardRef<FilePanelRef, FilePanelProps>(
 
     const directoryMenuContent = (
       <>
-        <ActionMenuItem onClick={handleCreateDir}>
+        <ActionMenuItem onClick={() => handleCreateDir(true)}>
           <FolderPlus className="h-3.5 w-3.5 mr-2" />
           {t('filePanel.contextMenu.createDirectory')}
         </ActionMenuItem>
@@ -678,7 +720,7 @@ export const FilePanel = forwardRef<FilePanelRef, FilePanelProps>(
             aria-label={t('filePanel.toolbar.newFolder')}
             title={t('filePanel.toolbar.newFolder')}
             disabled={disabled}
-            onClick={handleCreateDir}
+            onClick={() => handleCreateDir(false)}
           >
             <FolderPlus className="h-3.5 w-3.5" />
           </IconButton>
@@ -688,6 +730,7 @@ export const FilePanel = forwardRef<FilePanelRef, FilePanelProps>(
             className="h-6 w-6"
             aria-label={t('filePanel.toolbar.directoryActions')}
             title={t('filePanel.toolbar.directoryActions')}
+            data-directory-actions-trigger="true"
             revealOnHover={false}
             disabled={disabled}
           />
@@ -867,6 +910,7 @@ export const FilePanel = forwardRef<FilePanelRef, FilePanelProps>(
                           <ActionMenuContextArea>
                             <tr
                               {...rowProps}
+                              data-entry-name={entry.name}
                               className={`group border-b border-border cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset ${isSelected ? `${selectedBg} font-medium` : "hover:bg-muted/40"}`}
                               onClick={(e) => {
                                 onFocus();
@@ -960,6 +1004,73 @@ export const FilePanel = forwardRef<FilePanelRef, FilePanelProps>(
             {currentPath}
           </span>
         </div>
+
+        <PromptDialog
+          open={promptState !== null}
+          onOpenChange={(open) => {
+            if (!open) setPromptState(null);
+          }}
+          title={
+            promptState?.mode === "rename"
+              ? t('filePanel.prompt.renameTitle')
+              : t('filePanel.prompt.createDirectoryTitle')
+          }
+          label={
+            promptState?.mode === "rename"
+              ? t('filePanel.prompt.rename')
+              : t('filePanel.prompt.directoryName')
+          }
+          initialValue={promptState?.mode === "rename" ? promptState.oldName : ""}
+          placeholder={
+            promptState?.mode === "rename"
+              ? t('filePanel.prompt.renamePlaceholder')
+              : t('filePanel.prompt.directoryNamePlaceholder')
+          }
+          submitLabel={
+            promptState?.mode === "rename"
+              ? t('common.rename')
+              : t('common.create')
+          }
+          cancelLabel={t('common.cancel')}
+          selectAllOnOpen={promptState?.mode === "rename"}
+          validate={(value) => {
+            const trimmed = value.trim();
+            if (!trimmed) {
+              return promptState?.mode === "rename"
+                ? t('filePanel.prompt.nameRequired')
+                : t('filePanel.prompt.directoryNameRequired');
+            }
+            if (promptState?.mode === "rename" && value === promptState.oldName) {
+              return t('filePanel.prompt.nameUnchanged');
+            }
+            return null;
+          }}
+          onSubmit={(value) => {
+            if (promptState?.mode === "rename") {
+              return submitRename(promptState.oldName, value);
+            }
+            return submitCreateDir(value);
+          }}
+          onCloseAutoFocus={(event) => {
+            const target = promptReturnFocusRef.current;
+            const renamedName = pendingRenamedEntryRef.current;
+            promptReturnFocusRef.current = null;
+            pendingRenamedEntryRef.current = null;
+
+            if (target && target.isConnected) {
+              event.preventDefault();
+              target.focus();
+              return;
+            }
+            if (renamedName) {
+              const renamedRow = findEntryRow(renamedName);
+              if (renamedRow && renamedRow.isConnected) {
+                event.preventDefault();
+                renamedRow.focus();
+              }
+            }
+          }}
+        />
       </section>
     );
   },

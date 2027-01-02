@@ -241,6 +241,7 @@ function ActionMenuContextArea({
     contentClassName,
     openFromKeyboard,
     handleContextOpenChange,
+    handleCloseAutoFocus,
   } = useActionMenuContext("ActionMenuContextArea");
 
   const child = React.Children.only(children);
@@ -281,7 +282,11 @@ function ActionMenuContextArea({
       <ContextMenuTrigger asChild disabled={disabled}>
         {clonedChild}
       </ContextMenuTrigger>
-      <ContextMenuContent className={contentClassName} {...menuEventBoundary}>
+      <ContextMenuContent
+        className={contentClassName}
+        onCloseAutoFocus={handleCloseAutoFocus}
+        {...menuEventBoundary}
+      >
         <ActionMenuKindContext.Provider value="context">
           {menuContent}
         </ActionMenuKindContext.Provider>

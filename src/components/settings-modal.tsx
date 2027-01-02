@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
 import { changeLanguage, getLanguagePreference, AUTO } from '@/lib/i18n';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from './ui/dialog';
+import { ConfirmDialog } from './ui/confirm-dialog';
 import { Button } from './ui/button';
 import { Input } from './ui/input';
 import { Label } from './ui/label';
@@ -244,50 +245,57 @@ export function SettingsModal({ open, onOpenChange, onAppearanceChange, onCheckF
     return true;
   };
 
+  const [resetConfirmOpen, setResetConfirmOpen] = useState(false);
+  const [backgroundImageError, setBackgroundImageError] = useState<string | null>(null);
+
   const handleReset = () => {
-    if (confirm(t('settings.resetConfirm'))) {
-      // Reset terminal appearance
-      setTerminalAppearance(defaultAppearanceSettings);
-      setEditorConfig(DEFAULT_EDITOR_CONFIG);
-      
-      // Reset other settings to default values
-      setSettings({
-        fontSize: 14,
-        fontFamily: 'JetBrains Mono',
-        colorScheme: 'dark',
-        cursorStyle: 'block',
-        scrollbackLines: 10000,
-        defaultProtocol: 'SSH',
-        connectionTimeout: 30,
-        keepAliveInterval: 60,
-        autoReconnect: true,
-        hostKeyVerification: true,
-        savePasswords: true,
-        savePasswordsExplicit: true,
-        autoLockTimeout: 30,
-        theme: 'dark',
-        showConnectionManager: true,
-        showSystemMonitor: true,
-        showStatusBar: true,
-        enableNotifications: true,
-        newSession: DEFAULT_APP_KEYBOARD_SHORTCUTS.newSession,
-        closeSession: DEFAULT_APP_KEYBOARD_SHORTCUTS.closeSession,
-        nextTab: DEFAULT_APP_KEYBOARD_SHORTCUTS.nextTab,
-        previousTab: DEFAULT_APP_KEYBOARD_SHORTCUTS.previousTab,
-        logLevel: 'info',
-        maxLogSize: 100,
-        checkUpdates: true,
-        updateProxy: '',
-        telemetry: false
-      });
-      
-      // Apply default theme
-      applyTheme('dark');
-    }
+    setResetConfirmOpen(true);
+  };
+
+  const handleConfirmReset = () => {
+    // Reset terminal appearance
+    setTerminalAppearance(defaultAppearanceSettings);
+    setEditorConfig(DEFAULT_EDITOR_CONFIG);
+    setBackgroundImageError(null);
+    
+    // Reset other settings to default values
+    setSettings({
+      fontSize: 14,
+      fontFamily: 'JetBrains Mono',
+      colorScheme: 'dark',
+      cursorStyle: 'block',
+      scrollbackLines: 10000,
+      defaultProtocol: 'SSH',
+      connectionTimeout: 30,
+      keepAliveInterval: 60,
+      autoReconnect: true,
+      hostKeyVerification: true,
+      savePasswords: true,
+      savePasswordsExplicit: true,
+      autoLockTimeout: 30,
+      theme: 'dark',
+      showConnectionManager: true,
+      showSystemMonitor: true,
+      showStatusBar: true,
+      enableNotifications: true,
+      newSession: DEFAULT_APP_KEYBOARD_SHORTCUTS.newSession,
+      closeSession: DEFAULT_APP_KEYBOARD_SHORTCUTS.closeSession,
+      nextTab: DEFAULT_APP_KEYBOARD_SHORTCUTS.nextTab,
+      previousTab: DEFAULT_APP_KEYBOARD_SHORTCUTS.previousTab,
+      logLevel: 'info',
+      maxLogSize: 100,
+      checkUpdates: true,
+      updateProxy: '',
+      telemetry: false
+    });
+    
+    // Apply default theme
+    applyTheme('dark');
   };
 
   // --- Scrollable tab bar logic ---
   const backgroundImageInputId = React.useId();
+  const backgroundImageErrorId = React.useId();
   const backgroundImageInputRef = useRef<HTMLInputElement>(null);
   const tabListRef = useRef<HTMLDivElement>(null);
   const [canScrollLeft, setCanScrollLeft] = useState(false);
@@ -302,7 +310,11 @@ export function SettingsModal({ open, onOpenChange, onAppearanceChange, onCheckF
   }, []);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      setResetConfirmOpen(false);
+      setBackgroundImageError(null);
+      return;
+    }
     const el = tabListRef.current;
     if (!el) return;
     checkScroll();
@@ -345,6 +357,7 @@ export function SettingsModal({ open, onOpenChange, onAppearanceChange, onCheckF
   ] as const;
 
   return (
+    <>
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="top-[50%] left-[50%] -translate-x-1/2 -translate-y-1/2 w-[900px] h-[680px] max-w-[90vw] max-h-[90vh] flex flex-col p-0 gap-0">
         <DialogHeader className="px-6 pt-6 pb-4 border-b border-border">
@@ -613,49 +626,75 @@ export function SettingsModal({ open, onOpenChange, onAppearanceChange, onCheckF
                     <Label htmlFor={backgroundImageInputId} className="text-base font-medium">{t('settings.terminal.backgroundImage')}</Label>
                   </div>
                   
-                  <div className="flex items-center gap-3">
-                    <input
-                      type="file"
-                      accept="image/*"
-                      className="hidden"
-                      id={backgroundImageInputId}
-                      ref={backgroundImageInputRef}
-                      onChange={(e) => {
-                        const file = e.target.files?.[0];
-                        if (file) {
-                          // Check file size (max 5MB)
-                          if (file.size > 5 * 1024 * 1024) {
-                            alert(t('settings.terminal.imageSizeWarning'));
-                            return;
+                  <div className="space-y-2">
+                    <div className="flex items-center gap-3">
+                      <input
+                        type="file"
+                        accept="image/*"
+                        className="hidden"
+                        id={backgroundImageInputId}
+                        ref={backgroundImageInputRef}
+                        aria-describedby={backgroundImageError ? backgroundImageErrorId : undefined}
+                        aria-invalid={backgroundImageError ? true : undefined}
+                        onChange={(e) => {
+                          const file = e.target.files?.[0];
+                          if (file) {
+                            // Check file size (max 5MB)
+                            if (file.size > 5 * 1024 * 1024) {
+                              setBackgroundImageError(t('settings.terminal.imageSizeWarning'));
+                              e.target.value = '';
+                              return;
+                            }
+                            setBackgroundImageError(null);
+                            const reader = new FileReader();
+                            reader.onload = (event) => {
+                              const dataUrl = event.target?.result as string;
+                              updateTerminalAppearance('backgroundImage', dataUrl);
+                            };
+                            reader.readAsDataURL(file);
+                            e.target.value = '';
                           }
-                          const reader = new FileReader();
-                          reader.onload = (event) => {
-                            const dataUrl = event.target?.result as string;
-                            updateTerminalAppearance('backgroundImage', dataUrl);
-                          };
-                          reader.readAsDataURL(file);
-                        }
-                      }}
-                    />
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      onClick={() => backgroundImageInputRef.current?.click()}
-                      className="gap-2"
-                    >
-                      <Upload className="h-4 w-4" />
-                      {terminalAppearance.backgroundImage ? t('settings.terminal.changeImage') : t('settings.terminal.uploadImage')}
-                    </Button>
-                    {terminalAppearance.backgroundImage && (
+                        }}
+                      />
                       <Button
-                        variant="ghost"
+                        type="button"
+                        variant="outline"
                         size="sm"
-                        onClick={() => updateTerminalAppearance('backgroundImage', '')}
-                        className="gap-2 text-destructive hover:text-destructive"
+                        aria-describedby={backgroundImageError ? backgroundImageErrorId : undefined}
+                        aria-invalid={backgroundImageError ? true : undefined}
+                        onClick={() => backgroundImageInputRef.current?.click()}
+                        className="gap-2"
                       >
-                        <X className="h-4 w-4" />
-                        {t('settings.terminal.remove')}
+                        <Upload className="h-4 w-4" />
+                        {terminalAppearance.backgroundImage ? t('settings.terminal.changeImage') : t('settings.terminal.uploadImage')}
                       </Button>
+                      {terminalAppearance.backgroundImage && (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => {
+                            setBackgroundImageError(null);
+                            if (backgroundImageInputRef.current) {
+                              backgroundImageInputRef.current.value = '';
+                            }
+                            updateTerminalAppearance('backgroundImage', '');
+                          }}
+                          className="gap-2 text-destructive hover:text-destructive"
+                        >
+                          <X className="h-4 w-4" />
+                          {t('settings.terminal.remove')}
+                        </Button>
+                      )}
+                    </div>
+                    {backgroundImageError && (
+                      <p
+                        id={backgroundImageErrorId}
+                        role="alert"
+                        className="text-xs text-destructive"
+                      >
+                        {backgroundImageError}
+                      </p>
                     )}
                   </div>
 
@@ -1468,5 +1507,17 @@ export function SettingsModal({ open, onOpenChange, onAppearanceChange, onCheckF
         </div>
       </DialogContent>
     </Dialog>
+
+    <ConfirmDialog
+      open={resetConfirmOpen}
+      onOpenChange={setResetConfirmOpen}
+      title={t('settings.resetConfirmTitle')}
+      description={t('settings.resetConfirm')}
+      confirmLabel={t('common.reset')}
+      cancelLabel={t('common.cancel')}
+      variant="destructive"
+      onConfirm={handleConfirmReset}
+    />
+    </>
   );
 }
