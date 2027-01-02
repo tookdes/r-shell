@@ -16,6 +16,7 @@ import { toast } from "sonner";
 import {
   Dialog,
   DialogContent,
+  DialogDescription,
   DialogHeader,
   DialogTitle,
   DialogFooter,
@@ -430,6 +431,11 @@ export function DirectoryTransferDialog({
               ? t('directoryTransferDialog.title.upload')
               : t('directoryTransferDialog.title.download')}
           </DialogTitle>
+          <DialogDescription>
+            {direction === "upload"
+              ? t('directoryTransferDialog.description.upload')
+              : t('directoryTransferDialog.description.download')}
+          </DialogDescription>
         </DialogHeader>
 
         {/* Path info */}

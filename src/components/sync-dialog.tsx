@@ -14,6 +14,7 @@ import { toast } from "sonner";
 import {
   Dialog,
   DialogContent,
+  DialogDescription,
   DialogHeader,
   DialogTitle,
   DialogFooter,
@@ -495,6 +496,9 @@ export function SyncDialog({
             <ArrowRightLeft className="h-5 w-5" />
             {t('syncDialog.title')}
           </DialogTitle>
+          <DialogDescription>
+            {t('syncDialog.description')}
+          </DialogDescription>
         </DialogHeader>
 
         {/* ── Paths ── */}

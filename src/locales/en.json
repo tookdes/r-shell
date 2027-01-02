@@ -155,6 +155,7 @@
       "domain": "Domain (optional)",
       "displayResolution": "Display Resolution",
       "colorDepth": "Color Depth",
+      "privateKeyAlternatives": "Private key required: provide a file path or PEM text.",
       "privateKeyData": "Or paste private key (PEM)",
       "startupCommand": "Startup command"
     },
@@ -254,7 +255,11 @@
     "error": {
       "connectionNameRequired": "Connection name is required.",
       "hostRequired": "Host is required.",
-      "usernameRequired": "Username is required."
+      "usernameRequired": "Username is required.",
+      "summary_one": "Please fix {{count}} validation error before connecting.",
+      "summary_other": "Please fix {{count}} validation errors before connecting.",
+      "tabErrorCount_one": "({{count}} error)",
+      "tabErrorCount_other": "({{count}} errors)"
     }
   },
   "settings": {
@@ -1024,6 +1029,10 @@
     "title": {
       "upload": "Upload Directory",
       "download": "Download Directory"
+    },
+    "description": {
+      "upload": "Upload files and subdirectories from the local folder to the remote host.",
+      "download": "Download files and subdirectories from the remote host to the local folder."
     },
     "label": {
       "source": "Source:",
