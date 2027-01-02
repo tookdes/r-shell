@@ -3,6 +3,7 @@ import { initReactI18next } from 'react-i18next';
 import { invoke } from '@tauri-apps/api/core';
 import en from '@/locales/en.json';
 import zhCN from '@/locales/zh-CN.json';
+import { syncDocumentLanguage } from './document-metadata';
 
 /** Keys used by the native macOS menu bar */
 const NATIVE_MENU_KEYS = [
@@ -88,6 +89,7 @@ i18n.use(initReactI18next).init({
   interpolation: { escapeValue: false },
   returnNull: false,
 });
+syncDocumentLanguage(INITIAL_LANG);
 
 /**
  * Resolve a preference value to a concrete i18n language code.
@@ -107,7 +109,11 @@ async function resolvePreference(pref: string): Promise<string> {
 
 /** Apply a concrete language code to i18next without touching storage. */
 function applyCode(code: string): void {
-  if (i18n.language !== code) void i18n.changeLanguage(code);
+  if (i18n.language !== code) {
+    void i18n.changeLanguage(code);
+  } else {
+    syncDocumentLanguage(code);
+  }
 }
 
 /**
@@ -139,9 +145,21 @@ export function getLanguagePreference(): string {
   return readPreference();
 }
 
-// Sync native menu whenever language changes (covers both changeLanguage() and
-// any programmatic i18n.changeLanguage() calls) plus once on startup.
-i18n.on('languageChanged', () => { void syncNativeMenu(); });
+// Sync document language and native menu whenever language changes (covers both
+// changeLanguage() and any programmatic i18n.changeLanguage() calls) plus once on startup.
+i18n.on('languageChanged', (lng: string) => {
+  syncDocumentLanguage(lng || i18n.language);
+  void syncNativeMenu();
+});
 void syncNativeMenu();
+
+// Keep detached windows in sync when language preference changes in another window.
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+  window.addEventListener('storage', (event: StorageEvent) => {
+    if (event.key === null || event.key === STORAGE_KEY) {
+      void applyLanguageFromPreference();
+    }
+  });
+}
 
 export default i18n;

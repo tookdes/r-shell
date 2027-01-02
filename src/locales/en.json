@@ -40,6 +40,9 @@
   },
   "app": {
     "title": "R-Shell",
+    "documentTitleDefault": "R-Shell - SSH Client",
+    "documentTitleWithContext": "{{name}} - {{appName}}",
+    "untitledFile": "Untitled",
     "description": "Modern SSH / SFTP / FTP client built with Tauri",
     "connectionsRestored": "Connections Restored",
     "connectionsRestoredDesc": "{{restoredCount}} connection(s) restored, {{failedCount}} failed",
