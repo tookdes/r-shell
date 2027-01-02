@@ -24,6 +24,8 @@ import { Button } from "./ui/button";
 import { Progress } from "./ui/progress";
 import { ScrollArea } from "./ui/scroll-area";
 import { Badge } from "./ui/badge";
+import { LiveRegion } from "./ui/live-region";
+import { useStatusAnnouncer } from "@/hooks/use-status-announcer";
 import {
   Upload,
   Download,
@@ -96,12 +98,15 @@ export function DirectoryTransferDialog({
   });
   const cancelRef = useRef(false);
   const startedRef = useRef(false);
+  const announcer = useStatusAnnouncer();
 
   // Auto-start transfer when dialog opens
   useEffect(() => {
     if (open && !startedRef.current) {
       startedRef.current = true;
       cancelRef.current = false;
+      announcer.resetTransitions();
+      announcer.resetProgress("directory-transfer");
       setProgress({ ...initialProgress });
       runTransfer();
     }
@@ -362,6 +367,49 @@ export function DirectoryTransferDialog({
   const progressPercent =
     totalItems > 0 ? Math.round((processedItems / totalItems) * 100) : 0;
 
+  useEffect(() => {
+    if (!open) return;
+
+    switch (progress.phase) {
+      case "enumerating":
+        announcer.announceTransition(
+          "enumerating",
+          t("directoryTransferDialog.status.enumerating"),
+        );
+        break;
+      case "transferring":
+        announcer.announceTransition(
+          "transferring",
+          t("directoryTransferDialog.status.preparing"),
+        );
+        announcer.announceProgress(
+          progressPercent,
+          (milestone) =>
+            t("directoryTransferDialog.announce.progress", {
+              percent: milestone,
+            }),
+          { key: "directory-transfer" },
+        );
+        break;
+      case "completed":
+        announcer.announceTransition(
+          "completed",
+          t("directoryTransferDialog.status.complete"),
+        );
+        break;
+      case "cancelled":
+        announcer.announceTransition(
+          "cancelled",
+          t("directoryTransferDialog.status.cancelled"),
+        );
+        break;
+      case "error":
+        // Spoken by the pre-mounted assertive LiveRegion below to avoid duplicate alerts.
+        announcer.announceTransition("error", "");
+        break;
+    }
+  }, [open, progress.phase, progressPercent, announcer, t]);
+
   const _dirName = sourcePath.split("/").filter(Boolean).pop() ?? sourcePath;
 
   return (
@@ -395,43 +443,50 @@ export function DirectoryTransferDialog({
         {/* Progress section */}
         <div className="space-y-2 shrink-0">
           {/* Status */}
-          <div className="flex items-center gap-2">
-            {progress.phase === "enumerating" && (
-              <>
-                <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" />
-                <span className="text-sm text-muted-foreground">
-                  {t('directoryTransferDialog.status.enumerating')}
-                </span>
-              </>
-            )}
-            {progress.phase === "transferring" && (
-              <>
-                {direction === "upload" ? (
-                  <Upload className="h-4 w-4 text-blue-500" />
-                ) : (
-                  <Download className="h-4 w-4 text-green-500" />
-                )}
-                <span className="text-sm">
-                  {progress.currentItem ?? t('directoryTransferDialog.status.preparing')}
-                </span>
-              </>
-            )}
-            {progress.phase === "completed" && (
-              <>
-                <CheckCircle2 className="h-4 w-4 text-green-500" />
-                <span className="text-sm text-green-600 dark:text-green-400">
-                  {t('directoryTransferDialog.status.complete')}
-                </span>
-              </>
-            )}
-            {progress.phase === "cancelled" && (
-              <>
-                <X className="h-4 w-4 text-muted-foreground" />
-                <span className="text-sm text-muted-foreground">
-                  {t('directoryTransferDialog.status.cancelled')}
-                </span>
-              </>
-            )}
+          {progress.phase !== "error" && (
+            <div className="flex items-center gap-2">
+              {progress.phase === "enumerating" && (
+                <>
+                  <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" />
+                  <span className="text-sm text-muted-foreground">
+                    {t('directoryTransferDialog.status.enumerating')}
+                  </span>
+                </>
+              )}
+              {progress.phase === "transferring" && (
+                <>
+                  {direction === "upload" ? (
+                    <Upload className="h-4 w-4 text-blue-500" />
+                  ) : (
+                    <Download className="h-4 w-4 text-green-500" />
+                  )}
+                  <span className="text-sm">
+                    {progress.currentItem ?? t('directoryTransferDialog.status.preparing')}
+                  </span>
+                </>
+              )}
+              {progress.phase === "completed" && (
+                <>
+                  <CheckCircle2 className="h-4 w-4 text-green-500" />
+                  <span className="text-sm text-green-600 dark:text-green-400">
+                    {t('directoryTransferDialog.status.complete')}
+                  </span>
+                </>
+              )}
+              {progress.phase === "cancelled" && (
+                <>
+                  <X className="h-4 w-4 text-muted-foreground" />
+                  <span className="text-sm text-muted-foreground">
+                    {t('directoryTransferDialog.status.cancelled')}
+                  </span>
+                </>
+              )}
+            </div>
+          )}
+          <LiveRegion
+            politeness="assertive"
+            className={progress.phase === "error" ? "flex items-center gap-2" : "sr-only"}
+          >
             {progress.phase === "error" && (
               <>
                 <AlertCircle className="h-4 w-4 text-destructive" />
@@ -440,7 +495,7 @@ export function DirectoryTransferDialog({
                 </span>
               </>
             )}
-          </div>
+          </LiveRegion>
 
           {/* Progress bar */}
           {progress.phase === "transferring" && (

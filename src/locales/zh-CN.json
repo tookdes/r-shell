@@ -766,7 +766,8 @@
     "checkFailedFallback": "检查更新失败。",
     "downloadFailedFallback": "更新下载失败。",
     "installFailedFallback": "更新安装失败。",
-    "availableFallback": "新版本可用，包含改进和修复。"
+    "availableFallback": "新版本可用，包含改进和修复。",
+    "announceDownloadProgress": "更新下载已完成 {{percent}}%"
   },
   "syncDialog": {
     "title": "目录同步",
@@ -847,7 +848,10 @@
     "compareButton": "比较",
     "syncingItem": "正在同步：{{item}}",
     "recompareButton": "重新比较",
-    "selectEntry": "选择 {{path}}"
+    "selectEntry": "选择 {{path}}",
+    "announceComparisonComplete_one": "比较完成：{{count}} 个待同步项",
+    "announceComparisonComplete_other": "比较完成：{{count}} 个待同步项",
+    "announceProgress": "同步已完成 {{percent}}%"
   },
   "directoryTransfer": {
     "title": "目录传输",
@@ -1045,6 +1049,9 @@
       "complete_download": "下载完成：{{processedFiles}} 个文件，{{processedDirs}} 个目录",
       "failed": "传输完成，共 {{errorCount}} 个错误",
       "error": "目录传输失败"
+    },
+    "announce": {
+      "progress": "传输已完成 {{percent}}%"
     }
   },
   "statusBar": {
@@ -1155,7 +1162,9 @@
     "useRegex": "使用正则表达式",
     "previousMatch": "上一个匹配 (Shift+F3)",
     "nextMatch": "下一个匹配 (F3)",
-    "close": "关闭 (Esc)"
+    "close": "关闭 (Esc)",
+    "matchFound": "找到匹配项",
+    "noMatchFound": "未找到匹配项"
   },
   "ptyTerminal": {
     "terminalNotConnected": "终端未连接",
@@ -1277,7 +1286,8 @@
       "logSource": "日志源",
       "searchLogs": "搜索日志",
       "clearSearch": "清除搜索",
-      "lineCount": "日志行数"
+      "lineCount": "日志行数",
+      "announceFilteredLines": "正在显示 {{filtered}} / {{total}} 行"
     }
   },
   "logViewer": {

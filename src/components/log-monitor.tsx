@@ -42,6 +42,7 @@ import { Button } from "./ui/button";
 import { IconButton } from "./ui/icon-button";
 import { IconToggle } from "./ui/icon-toggle";
 import { Input } from "./ui/input";
+import { useStatusAnnouncer } from "@/hooks/use-status-announcer";
 import {
   type LogLevel,
   LOG_LEVELS,
@@ -257,6 +258,8 @@ export function LogMonitor({
   const discoveredForRef = useRef<string | null>(null);
   const attemptRef = useRef(0);
   const [retryNonce, setRetryNonce] = useState(0);
+  const announcer = useStatusAnnouncer({ debounceMs: 300 });
+  const wasLoadingRef = useRef(false);
 
   // ── Source discovery ──
 
@@ -514,6 +517,55 @@ export function LogMonitor({
     }
     return counts;
   }, [parsedLines]);
+
+  // ── Accessible status announcements ──
+
+  useEffect(() => {
+    if (!active) return;
+    if (isLoading && !wasLoadingRef.current) {
+      announcer.announceTransition("loading", t("logMonitor.loadingLogs"));
+    } else if (!isLoading && wasLoadingRef.current) {
+      announcer.resetTransitions();
+      if (selectedSourceId && rawLines.length === 0) {
+        announcer.announcePolite(t("logMonitor.noLogContent"));
+      }
+    }
+    wasLoadingRef.current = isLoading;
+  }, [active, isLoading, selectedSourceId, rawLines.length, announcer, t]);
+
+  const filterSignature = useMemo(() => {
+    const levels = Array.from(activeFilters).sort().join(",");
+    return `${searchTerm}\0${isRegex ? "1" : "0"}\0${levels}`;
+  }, [searchTerm, isRegex, activeFilters]);
+  const prevFilterSignatureRef = useRef(filterSignature);
+
+  useEffect(() => {
+    if (prevFilterSignatureRef.current === filterSignature) return;
+    prevFilterSignatureRef.current = filterSignature;
+    if (!active || !selectedSourceId) return;
+
+    const message =
+      filteredLines.length === 0
+        ? rawLines.length > 0
+          ? t("logMonitor.noMatchingLines")
+          : t("logMonitor.noLogContent")
+        : filteredLines.length === parsedLines.length
+          ? t("logMonitor.nLines", { count: parsedLines.length })
+          : t("logMonitor.a11y.announceFilteredLines", {
+              filtered: filteredLines.length,
+              total: parsedLines.length,
+            });
+    announcer.announceDebounced(message);
+  }, [
+    filterSignature,
+    active,
+    selectedSourceId,
+    filteredLines.length,
+    parsedLines.length,
+    rawLines.length,
+    announcer,
+    t,
+  ]);
 
   // ── Event handlers ──
 
