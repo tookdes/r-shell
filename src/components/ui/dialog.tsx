@@ -48,6 +48,16 @@ const DialogOverlay = React.forwardRef<
 });
 DialogOverlay.displayName = DialogPrimitive.Overlay.displayName;
 
+/**
+ * Accessible modal dialog surface.
+ *
+ * Accessibility requirement (WCAG 2.2 SC 3.3.2 / Radix Dialog):
+ * Every `<DialogContent>` MUST render both a `<DialogTitle>` and a
+ * `<DialogDescription>` (typically inside `<DialogHeader>`) so Radix
+ * automatically links `aria-labelledby` and `aria-describedby` for screen
+ * readers. Use `className="sr-only"` on `<DialogDescription>` only when a
+ * visual subtitle is not desired.
+ */
 function DialogContent({
   className,
   children,

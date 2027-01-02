@@ -50,6 +50,7 @@ import { toast } from 'sonner';
 import { dispatchTerminalCommand, type TerminalCommand } from './lib/terminal-commands';
 import { announce } from './lib/live-announcer';
 import { backupConnectionsNow, restoreConnectionsIfEmpty } from './lib/connection-backup';
+import { useTabCloseFocus } from './hooks/use-tab-close-focus';
 
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from './components/ui/resizable';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from './components/ui/tabs';
@@ -127,6 +128,10 @@ function AppContent() {
   const restoreCancelRef = useRef(false);
   const restoreCancelButtonRef = useRef<HTMLButtonElement | null>(null);
   const mainContentRef = useRef<HTMLElement | null>(null);
+  const { prepareTabCloseFocus } = useTabCloseFocus({
+    groups: state.groups,
+    mainContentRef,
+  });
 
 
   // Layout management
@@ -260,7 +265,7 @@ function AppContent() {
     };
   }, [setLeftSidebarVisible, setRightSidebarVisible]);
 
-  const handleTabClose = useCallback(async (tabId: string) => {
+  const disconnectAndRemoveTab = useCallback(async (tabId: string) => {
     // Mark it gone synchronously so any in-flight connect completion is stale
     // even before React commits the reducer update.
     liveTabIdsRef.current.delete(tabId);
@@ -297,6 +302,14 @@ function AppContent() {
     }
   }, [state.groups, dispatch]);
 
+  const handleTabClose = useCallback(async (
+    tabId: string,
+    options?: { fromShortcut?: boolean },
+  ) => {
+    prepareTabCloseFocus([tabId], options);
+    await disconnectAndRemoveTab(tabId);
+  }, [prepareTabCloseFocus, disconnectAndRemoveTab]);
+
   // Keyboard shortcuts: layout + split view
   const splitViewShortcuts = useMemo(() => {
     const groupIds = Object.keys(state.groups);
@@ -329,7 +342,7 @@ function AppContent() {
         },
         closeTab: () => {
           if (activeGroup && activeGroup.activeTabId) {
-            void handleTabClose(activeGroup.activeTabId);
+            void handleTabClose(activeGroup.activeTabId, { fromShortcut: true });
           }
         },
         nextTab: () => {
@@ -975,10 +988,12 @@ function AppContent() {
   }, [state.groups, dispatch]);
 
   const closeMultipleTabs = useCallback(async (tabIds: string[]) => {
+    if (tabIds.length === 0) return;
+    prepareTabCloseFocus(tabIds);
     for (const tabId of tabIds) {
-      await handleTabClose(tabId);
+      await disconnectAndRemoveTab(tabId);
     }
-  }, [handleTabClose]);
+  }, [prepareTabCloseFocus, disconnectAndRemoveTab]);
 
   // Close every tab in a group. Runs backend cleanup for file-browser
   // sessions first (CLOSE_ALL_TABS is reducer-only and would otherwise
@@ -986,6 +1001,7 @@ function AppContent() {
   const handleCloseAllTabs = useCallback(async (groupId: string) => {
     const group = state.groups[groupId];
     if (!group) return;
+    prepareTabCloseFocus(group.tabs.map((tab) => tab.id), { groupId });
     for (const tab of group.tabs) {
       liveTabIdsRef.current.delete(tab.id);
       try {
@@ -1008,7 +1024,7 @@ function AppContent() {
       }
     }
     dispatch({ type: 'CLOSE_ALL_TABS', groupId });
-  }, [state.groups, dispatch]);
+  }, [state.groups, dispatch, prepareTabCloseFocus]);
 
   const handleNewTab = useCallback((folderPath?: unknown) => {
     setConnectionInitialFolder(folderPathFromArg(folderPath));

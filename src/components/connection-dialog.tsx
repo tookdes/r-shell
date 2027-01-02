@@ -21,6 +21,7 @@ import { buildTransportInvokeFields } from '../lib/connection-transport-settings
 import { encryptConnectionSecrets } from '../lib/secrets';
 import { toast } from 'sonner';
 import {
+  AlertCircle,
   Server,
   Shield,
   Key,
@@ -163,9 +164,31 @@ export function ConnectionDialog({
   const [isConnecting, setIsConnecting] = useState(false);
   const [isCancelling, setIsCancelling] = useState(false);
   const privateKeyErrorId = React.useId();
+  type ConnectionDialogTab = 'connection' | 'authentication' | 'proxy' | 'advanced';
+  type ValidationField = 'name' | 'host' | 'username' | 'password' | 'privateKey';
+  const [activeTab, setActiveTab] = useState<ConnectionDialogTab>('connection');
   const [fieldErrors, setFieldErrors] = useState<
-    Partial<Record<'name' | 'host' | 'username' | 'password' | 'privateKey', string>>
+    Partial<Record<ValidationField, string>>
   >({});
+  const [pendingFocusField, setPendingFocusField] = useState<{
+    field: ValidationField;
+    seq: number;
+  } | null>(null);
+  const pendingFocusRef = useRef<ValidationField | null>(null);
+  const fieldInputRefs = useRef<Record<ValidationField, HTMLInputElement | null>>({
+    name: null,
+    host: null,
+    username: null,
+    password: null,
+    privateKey: null,
+  });
+  const registerFieldRef = (field: ValidationField) => (node: HTMLInputElement | null) => {
+    fieldInputRefs.current[field] = node;
+    if (node && pendingFocusRef.current === field) {
+      pendingFocusRef.current = null;
+      node.focus();
+    }
+  };
   const [_savedProfiles, setSavedProfiles] = useState<ConnectionProfile[]>([]);
   const [_showSaveProfile, setShowSaveProfile] = useState(false);
   const [saveAsConnection, setSaveAsConnection] = useState(true);
@@ -175,12 +198,24 @@ export function ConnectionDialog({
   const connectionIdRef = useRef<string | null>(null);
   const cancelRequestedRef = useRef(false);
 
+  const requiresUsername = config.authMethod !== 'anonymous' && config.protocol !== 'VNC';
+  const connectionErrorCount = (['name', 'host', 'username'] as const).filter((field) =>
+    Boolean(fieldErrors[field]),
+  ).length;
+  const authErrorCount = (['password', 'privateKey'] as const).filter((field) =>
+    Boolean(fieldErrors[field]),
+  ).length;
+  const totalErrorCount = connectionErrorCount + authErrorCount;
+
   // Reset connection state and load saved profiles when dialog opens/closes
   useEffect(() => {
     if (open) {
       // Reset connection state when dialog opens
       resetConnectionState();
+      setActiveTab('connection');
       setFieldErrors({});
+      pendingFocusRef.current = null;
+      setPendingFocusField(null);
 
       setSavedProfiles(ConnectionProfileManager.getProfiles());
 
@@ -220,8 +255,29 @@ export function ConnectionDialog({
       // Reset connection state when dialog closes
       resetConnectionState();
       setFieldErrors({});
+      pendingFocusRef.current = null;
+      setPendingFocusField(null);
     }
   }, [open, editingConnection, initialFolder]);
+
+  // Focus the first invalid control if it is already mounted (e.g. same-tab validation error).
+  // When switching tabs, Radix Presence may mount the panel on a follow-up render, which is
+  // handled deterministically by `registerFieldRef` as soon as the input mounts.
+  useEffect(() => {
+    if (!open || !pendingFocusField) return;
+    const fieldTab: ConnectionDialogTab =
+      pendingFocusField.field === 'password' || pendingFocusField.field === 'privateKey'
+        ? 'authentication'
+        : 'connection';
+    if (activeTab !== fieldTab) return;
+
+    const targetEl = fieldInputRefs.current[pendingFocusField.field];
+    if (targetEl) {
+      pendingFocusRef.current = null;
+      targetEl.focus();
+      setPendingFocusField(null);
+    }
+  }, [open, activeTab, pendingFocusField]);
 
   const _handleSaveProfile = () => {
     try {
@@ -289,10 +345,8 @@ export function ConnectionDialog({
     const connectionId = editingConnection?.id || `connection-${Date.now()}`;
     connectionIdRef.current = connectionId;
 
-    // Basic validation — anonymous FTP doesn't require a username
-    // VNC also doesn't require a username
-    const requiresUsername = config.authMethod !== 'anonymous' && config.protocol !== 'VNC';
-    const nextErrors: Partial<Record<'name' | 'host' | 'username' | 'password' | 'privateKey', string>> = {};
+    // Validate all required fields across connection and authentication tabs in a single pass.
+    const nextErrors: Partial<Record<ValidationField, string>> = {};
     if (!config.name.trim()) {
       nextErrors.name = t('connectionDialog.error.connectionNameRequired');
     }
@@ -302,37 +356,52 @@ export function ConnectionDialog({
     if (requiresUsername && !config.username.trim()) {
       nextErrors.username = t('connectionDialog.error.usernameRequired');
     }
-    if (Object.keys(nextErrors).length > 0) {
-      setFieldErrors(nextErrors);
-      toast.error(t('connectionDialog.toast.missingFields'), {
-        description: requiresUsername
-          ? t('connectionDialog.toast.missingFieldsDesc')
-          : t('connectionDialog.toast.missingFieldsNoUsernameDesc'),
-      });
-      resetConnectionState();
-      return;
-    }
-
-    // Validate authentication method specific fields
     if (config.authMethod === 'password' && !config.password) {
-      setFieldErrors({ password: t('connectionDialog.toast.passwordRequiredDesc') });
-      toast.error(t('connectionDialog.toast.passwordRequired'), {
-        description: t('connectionDialog.toast.passwordRequiredDesc'),
-      });
-      resetConnectionState();
-      return;
+      nextErrors.password = t('connectionDialog.toast.passwordRequiredDesc');
+    }
+    if (config.authMethod === 'publickey' && !config.privateKeyPath && !config.privateKeyData) {
+      nextErrors.privateKey = t('connectionDialog.toast.privateKeyRequiredDesc');
     }
 
-    if (config.authMethod === 'publickey' && !config.privateKeyPath && !config.privateKeyData) {
-      setFieldErrors({ privateKey: t('connectionDialog.toast.privateKeyRequiredDesc') });
-      toast.error(t('connectionDialog.toast.privateKeyRequired'), {
-        description: t('connectionDialog.toast.privateKeyRequiredDesc'),
-      });
+    const fieldOrder: ValidationField[] = ['name', 'host', 'username', 'password', 'privateKey'];
+    const firstInvalidField = fieldOrder.find((field) => Boolean(nextErrors[field]));
+
+    if (firstInvalidField) {
+      const targetTab: ConnectionDialogTab =
+        firstInvalidField === 'password' || firstInvalidField === 'privateKey'
+          ? 'authentication'
+          : 'connection';
+
+      setFieldErrors(nextErrors);
+      pendingFocusRef.current = firstInvalidField;
+      setActiveTab(targetTab);
+      setPendingFocusField((prev) => ({
+        field: firstInvalidField,
+        seq: (prev?.seq ?? 0) + 1,
+      }));
+
+      if (nextErrors.name || nextErrors.host || nextErrors.username) {
+        toast.error(t('connectionDialog.toast.missingFields'), {
+          description: requiresUsername
+            ? t('connectionDialog.toast.missingFieldsDesc')
+            : t('connectionDialog.toast.missingFieldsNoUsernameDesc'),
+        });
+      } else if (nextErrors.password) {
+        toast.error(t('connectionDialog.toast.passwordRequired'), {
+          description: t('connectionDialog.toast.passwordRequiredDesc'),
+        });
+      } else if (nextErrors.privateKey) {
+        toast.error(t('connectionDialog.toast.privateKeyRequired'), {
+          description: t('connectionDialog.toast.privateKeyRequiredDesc'),
+        });
+      }
       resetConnectionState();
       return;
     }
 
     setFieldErrors({});
+    pendingFocusRef.current = null;
+    setPendingFocusField(null);
 
     if (!isProtocolImplemented(config.protocol)) {
       if (isRdpProtocol(config.protocol)) {
@@ -756,7 +825,11 @@ const handleCancelConnectionAttempt = async () => {
           </DialogTitle>
         </DialogHeader>
 
-        <Tabs defaultValue="connection" className="flex-1 flex flex-col overflow-hidden">
+        <Tabs
+          value={activeTab}
+          onValueChange={(value) => setActiveTab(value as ConnectionDialogTab)}
+          className="flex-1 flex flex-col overflow-hidden"
+        >
           <TabsList className="w-full justify-start rounded-none border-b border-border bg-transparent h-auto p-0 px-4 overflow-x-auto">
             <TabsTrigger
               value="connection"
@@ -764,6 +837,14 @@ const handleCancelConnectionAttempt = async () => {
             >
               <Server className="h-3.5 w-3.5" />
               <span>{t('connectionDialog.tab.connection')}</span>
+              {connectionErrorCount > 0 && (
+                <span className="ml-1 inline-flex items-center">
+                  <span aria-hidden="true" className="h-2 w-2 rounded-full bg-destructive" />
+                  <span className="sr-only">
+                    {t('connectionDialog.error.tabErrorCount', { count: connectionErrorCount })}
+                  </span>
+                </span>
+              )}
             </TabsTrigger>
             <TabsTrigger
               value="authentication"
@@ -771,6 +852,14 @@ const handleCancelConnectionAttempt = async () => {
             >
               <Shield className="h-3.5 w-3.5" />
               <span>{t('connectionDialog.tab.auth')}</span>
+              {authErrorCount > 0 && (
+                <span className="ml-1 inline-flex items-center">
+                  <span aria-hidden="true" className="h-2 w-2 rounded-full bg-destructive" />
+                  <span className="sr-only">
+                    {t('connectionDialog.error.tabErrorCount', { count: authErrorCount })}
+                  </span>
+                </span>
+              )}
             </TabsTrigger>
             <TabsTrigger
               value="proxy"
@@ -788,6 +877,16 @@ const handleCancelConnectionAttempt = async () => {
             </TabsTrigger>
           </TabsList>
 
+          {totalErrorCount > 0 && (
+            <div
+              role="alert"
+              className="mx-6 mt-3 flex items-start gap-2 rounded-md border border-destructive/50 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+            >
+              <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span>{t('connectionDialog.error.summary', { count: totalErrorCount })}</span>
+            </div>
+          )}
+
           <TabsContent value="connection" className="flex-1 overflow-y-auto px-6 py-4 space-y-4 mt-0">
             <Card>
               <CardHeader>
@@ -801,9 +900,10 @@ const handleCancelConnectionAttempt = async () => {
               </CardHeader>
               <CardContent className="space-y-4">
                 <div className="grid grid-cols-2 gap-4">
-                  <FormField label={t('connectionDialog.label.connectionName')} error={fieldErrors.name}>
+                  <FormField label={t('connectionDialog.label.connectionName')} error={fieldErrors.name} required>
                     {(controlProps) => (
                       <Input
+                        ref={registerFieldRef('name')}
                         {...controlProps}
                         placeholder={t('connectionDialog.placeholder.connectionName')}
                         value={config.name}
@@ -849,9 +949,11 @@ const handleCancelConnectionAttempt = async () => {
                     className="col-span-2"
                     label={t('connectionDialog.label.host')}
                     error={fieldErrors.host}
+                    required
                   >
                     {(controlProps) => (
                       <Input
+                        ref={registerFieldRef('host')}
                         {...controlProps}
                         placeholder={t('connectionDialog.placeholder.host')}
                         value={config.host}
@@ -873,9 +975,14 @@ const handleCancelConnectionAttempt = async () => {
 
                 {/* Username — hidden for VNC (VNC uses password-only auth) */}
                 {config.protocol !== 'VNC' && (
-                  <FormField label={t('connectionDialog.label.username')} error={fieldErrors.username}>
+                  <FormField
+                    label={t('connectionDialog.label.username')}
+                    error={fieldErrors.username}
+                    required={requiresUsername}
+                  >
                     {(controlProps) => (
                       <Input
+                        ref={registerFieldRef('username')}
                         {...controlProps}
                         placeholder={t('connectionDialog.placeholder.username')}
                         value={config.username}
@@ -994,9 +1101,10 @@ const handleCancelConnectionAttempt = async () => {
                 </FormField>
 
                 {config.authMethod === 'password' && (
-                  <FormField label={t('connectionDialog.label.password')} error={fieldErrors.password}>
+                  <FormField label={t('connectionDialog.label.password')} error={fieldErrors.password} required>
                     {(controlProps) => (
                       <PasswordInput
+                        ref={registerFieldRef('password')}
                         {...controlProps}
                         placeholder={t('connectionDialog.placeholder.password')}
                         value={config.password}
@@ -1008,9 +1116,15 @@ const handleCancelConnectionAttempt = async () => {
 
                 {config.authMethod === 'publickey' && (
                   <div className="space-y-4">
-                    <FormField label={t('connectionDialog.label.privateKey')} error={fieldErrors.privateKey} errorId={privateKeyErrorId}>
+                    <FormField
+                      label={t('connectionDialog.label.privateKey')}
+                      error={fieldErrors.privateKey}
+                      errorId={privateKeyErrorId}
+                      required
+                    >
                       {(controlProps) => (
                         <Input
+                          ref={registerFieldRef('privateKey')}
                           {...controlProps}
                           placeholder={t('connectionDialog.placeholder.privateKey')}
                           value={config.privateKeyPath}

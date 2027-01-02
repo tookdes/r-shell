@@ -251,7 +251,11 @@
     "error": {
       "connectionNameRequired": "连接名称不能为空。",
       "hostRequired": "主机地址不能为空。",
-      "usernameRequired": "用户名不能为空。"
+      "usernameRequired": "用户名不能为空。",
+      "summary_one": "连接前请修复 {{count}} 个表单验证错误。",
+      "summary_other": "连接前请修复 {{count}} 个表单验证错误。",
+      "tabErrorCount_one": "（{{count}} 个错误）",
+      "tabErrorCount_other": "（{{count}} 个错误）"
     }
   },
   "settings": {
@@ -1017,6 +1021,10 @@
     "title": {
       "upload": "上传目录",
       "download": "下载目录"
+    },
+    "description": {
+      "upload": "将本地文件夹中的文件和子目录上传到远程主机。",
+      "download": "将远程主机上的文件和子目录下载到本地文件夹。"
     },
     "label": {
       "source": "来源：",
