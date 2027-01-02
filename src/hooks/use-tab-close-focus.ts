@@ -21,6 +21,7 @@ export interface PrepareTabCloseFocusOptions {
 }
 
 interface PendingTabCloseFocus {
+  origin: Element | null;
   closingTabIds: string[];
   target: TabCloseFocusTarget;
 }
@@ -183,6 +184,7 @@ export function useTabCloseFocus({
 
       const target = computeTabCloseFocusTarget(groups, closingTabIds, options?.groupId);
       pendingRef.current = {
+        origin: document.activeElement,
         closingTabIds: [...closingTabIds],
         target,
       };
@@ -199,6 +201,11 @@ export function useTabCloseFocus({
     if (!allRemoved) return;
 
     pendingRef.current = null;
+    // Disconnect is asynchronous. A new, still-mounted focus target belongs to
+    // the user; only restore the old focus if it is still there or was lost.
+    const active = document.activeElement;
+    if (active && active !== document.body && active !== document.documentElement &&
+        active !== pending.origin && active.isConnected) return;
 
     if (pending.target.type === 'tab') {
       const targetEl = document.getElementById(`terminal-tab-${pending.target.tabId}`);

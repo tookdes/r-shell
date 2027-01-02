@@ -152,6 +152,7 @@
       "domain": "域（可选）",
       "displayResolution": "显示分辨率",
       "colorDepth": "色彩深度",
+      "privateKeyAlternatives": "私钥必填：提供文件路径或粘贴 PEM 内容即可。",
       "privateKeyData": "或粘贴私钥（PEM）",
       "startupCommand": "启动命令"
     },

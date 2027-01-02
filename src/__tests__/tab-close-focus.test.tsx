@@ -293,6 +293,24 @@ describe('Tab-close post-commit focus restoration', () => {
     });
   });
 
+  it('keeps the newer focus if the user moves into another input during async close', async () => {
+    let resolveDisconnect!: () => void;
+    render(
+      <TestWorkspaceHarness
+        initialTabs={[makeTab('t1', 'Alpha'), makeTab('t2', 'Beta')]}
+        asyncCloseResolver={() => new Promise<void>((resolve) => { resolveDisconnect = resolve; })}
+      />,
+    );
+    const closing = screen.getByRole('button', { name: 'Close Alpha' });
+    closing.focus();
+    fireEvent.click(closing);
+    const sidebar = screen.getByRole('textbox', { name: 'Sidebar search' });
+    sidebar.focus();
+    await act(async () => { resolveDisconnect(); });
+    expect(document.getElementById('terminal-tab-t1')).toBeNull();
+    expect(document.activeElement).toBe(sidebar);
+  });
+
   it('restores focus when closing via action menu (Close Others and Close All)', async () => {
     render(
       <TestWorkspaceHarness

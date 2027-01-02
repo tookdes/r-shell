@@ -1116,37 +1116,39 @@ const handleCancelConnectionAttempt = async () => {
 
                 {config.authMethod === 'publickey' && (
                   <div className="space-y-4">
-                    <FormField
-                      label={t('connectionDialog.label.privateKey')}
-                      error={fieldErrors.privateKey}
-                      errorId={privateKeyErrorId}
-                      required
-                    >
-                      {(controlProps) => (
-                        <Input
-                          ref={registerFieldRef('privateKey')}
-                          {...controlProps}
-                          placeholder={t('connectionDialog.placeholder.privateKey')}
-                          value={config.privateKeyPath}
-                          onChange={(e) => updateConfig({ privateKeyPath: e.target.value })}
-                        />
-                      )}
-                    </FormField>
-                    <FormField label={t('connectionDialog.label.privateKeyData')}>
-                      {(controlProps) => (
-                        <textarea
-                          {...controlProps}
-                          aria-invalid={fieldErrors.privateKey ? true : undefined}
-                          aria-describedby={fieldErrors.privateKey ? privateKeyErrorId : undefined}
-                          className="flex min-h-[88px] w-full rounded-md border border-input bg-transparent px-3 py-2 text-xs font-mono shadow-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring aria-invalid:border-destructive"
-                          placeholder={t('connectionDialog.placeholder.privateKeyData')}
-                          value={config.privateKeyData || ''}
-                          onChange={(e) => updateConfig({ privateKeyData: e.target.value })}
-                          spellCheck={false}
-                          autoComplete="off"
-                        />
-                      )}
-                    </FormField>
+                    <fieldset className="min-w-0 space-y-4">
+                      <legend className="sr-only">{t('connectionDialog.label.privateKeyAlternatives')}</legend>
+                      <FormField
+                        label={t('connectionDialog.label.privateKey')}
+                        error={fieldErrors.privateKey}
+                        errorId={privateKeyErrorId}
+                      >
+                        {(controlProps) => (
+                          <Input
+                            ref={registerFieldRef('privateKey')}
+                            {...controlProps}
+                            placeholder={t('connectionDialog.placeholder.privateKey')}
+                            value={config.privateKeyPath}
+                            onChange={(e) => updateConfig({ privateKeyPath: e.target.value })}
+                          />
+                        )}
+                      </FormField>
+                      <FormField label={t('connectionDialog.label.privateKeyData')}>
+                        {(controlProps) => (
+                          <textarea
+                            {...controlProps}
+                            aria-invalid={fieldErrors.privateKey ? true : undefined}
+                            aria-describedby={fieldErrors.privateKey ? privateKeyErrorId : undefined}
+                            className="flex min-h-[88px] w-full rounded-md border border-input bg-transparent px-3 py-2 text-xs font-mono shadow-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring aria-invalid:border-destructive"
+                            placeholder={t('connectionDialog.placeholder.privateKeyData')}
+                            value={config.privateKeyData || ''}
+                            onChange={(e) => updateConfig({ privateKeyData: e.target.value })}
+                            spellCheck={false}
+                            autoComplete="off"
+                          />
+                        )}
+                      </FormField>
+                    </fieldset>
                     <FormField label={t('connectionDialog.label.passphrase')}>
                       {(controlProps) => (
                         <PasswordInput

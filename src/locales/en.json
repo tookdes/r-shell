@@ -152,6 +152,7 @@
       "domain": "Domain (optional)",
       "displayResolution": "Display Resolution",
       "colorDepth": "Color Depth",
+      "privateKeyAlternatives": "Private key required: provide a file path or PEM text.",
       "privateKeyData": "Or paste private key (PEM)",
       "startupCommand": "Startup command"
     },

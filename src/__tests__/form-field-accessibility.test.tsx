@@ -294,6 +294,8 @@ describe('ConnectionDialog accessibility and validation', () => {
       expect(control.getAttribute('aria-describedby')).toBe(error.id);
     }
     fireEvent.change(pem, { target: { value: 'placeholder' } });
+    expect((file as HTMLInputElement).validity.valueMissing).toBe(false);
+    expect(file.getAttribute('aria-required')).toBeNull();
     expect(screen.queryByRole('alert')).toBeNull();
     for (const control of [file, pem]) {
       expect(control.hasAttribute('aria-describedby')).toBe(false);
@@ -393,7 +395,8 @@ describe('ConnectionDialog accessibility and validation', () => {
       expect(document.activeElement).toBe(privateKeyInput);
     });
     expect(privateKeyInput.getAttribute('aria-invalid')).toBe('true');
-    expect(privateKeyInput.getAttribute('aria-required')).toBe('true');
+    expect(privateKeyInput.closest('fieldset')?.querySelector('legend')?.textContent).toMatch(/path or PEM/i);
+    expect(privateKeyInput.getAttribute('aria-required')).toBeNull();
   });
 
   it('exposes required semantics on mandatory fields and omits aria-required on anonymous FTP username', () => {
