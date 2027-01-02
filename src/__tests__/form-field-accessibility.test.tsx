@@ -7,6 +7,7 @@ import { Slider } from '@/components/ui/slider';
 import { Switch } from '@/components/ui/switch';
 import { SettingsModal } from '@/components/settings-modal';
 import { ConnectionDialog } from '@/components/connection-dialog';
+import { DirectoryTransferDialog } from '@/components/directory-transfer-dialog';
 import { SyncDialog } from '@/components/sync-dialog';
 import { TerminalSearchBar } from '@/components/terminal/terminal-search-bar';
 import { FilePanel } from '@/components/file-panel';
@@ -81,7 +82,7 @@ afterEach(() => {
 });
 
 /** Radix Tabs triggers activate on mousedown in jsdom. */
-function activateTab(name: string) {
+function activateTab(name: string | RegExp) {
   fireEvent.mouseDown(screen.getByRole('tab', { name }));
 }
 
@@ -150,6 +151,31 @@ describe('FormField primitive', () => {
 
     const toggle = screen.getByRole('switch', { name: 'Auto Reconnect' });
     expect(toggle.getAttribute('aria-describedby')).toBe(screen.getByText('Reconnect automatically').id);
+  });
+
+  it('forwards required and aria-required="true" and renders an aria-hidden visual marker when required', () => {
+    const { container } = render(
+      <div>
+        <FormField label="Host" required>
+          {(controlProps) => <Input {...controlProps} />}
+        </FormField>
+        <FormField label="Port">
+          {(controlProps) => <Input {...controlProps} />}
+        </FormField>
+      </div>,
+    );
+
+    const hostInput = screen.getByLabelText('Host') as HTMLInputElement;
+    const portInput = screen.getByLabelText('Port') as HTMLInputElement;
+
+    expect(hostInput.required).toBe(true);
+    expect(hostInput.getAttribute('aria-required')).toBe('true');
+    expect(portInput.required).toBe(false);
+    expect(portInput.getAttribute('aria-required')).toBeNull();
+
+    const asterisks = container.querySelectorAll('span[aria-hidden="true"]');
+    expect(asterisks.length).toBe(1);
+    expect(asterisks[0].textContent).toBe('*');
   });
 });
 
@@ -260,13 +286,16 @@ describe('ConnectionDialog accessibility and validation', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Connect' }));
     const file = screen.getByLabelText('Private Key File');
     const pem = screen.getByLabelText('Or paste private key (PEM)');
-    const error = screen.getByRole('alert');
+    const error = screen.getByText('Enter the path to your SSH private key file or paste its PEM contents.');
+    expect(error.getAttribute('role')).toBe('alert');
     expect(error.id).toBeTruthy();
     for (const control of [file, pem]) {
       expect(control.getAttribute('aria-invalid')).toBe('true');
       expect(control.getAttribute('aria-describedby')).toBe(error.id);
     }
     fireEvent.change(pem, { target: { value: 'placeholder' } });
+    expect((file as HTMLInputElement).validity.valueMissing).toBe(false);
+    expect(file.getAttribute('aria-required')).toBeNull();
     expect(screen.queryByRole('alert')).toBeNull();
     for (const control of [file, pem]) {
       expect(control.hasAttribute('aria-describedby')).toBe(false);
@@ -306,7 +335,7 @@ describe('ConnectionDialog accessibility and validation', () => {
     expect(nameInput.getAttribute('aria-invalid')).toBeNull();
 
     // Auth tab
-    activateTab('Auth');
+    activateTab(/^Auth/);
     expect(screen.getByRole('combobox', { name: 'Authentication Method' })).toBeTruthy();
     expect(screen.getByLabelText('Password')).toBeTruthy();
     expect(screen.getByLabelText('Startup command')).toBeTruthy();
@@ -321,6 +350,80 @@ describe('ConnectionDialog accessibility and validation', () => {
     expect(screen.getByRole('switch', { name: 'Keep Alive' })).toBeTruthy();
     expect(screen.getByLabelText('Interval (seconds)')).toBeTruthy();
     expect(screen.getByLabelText('Max Count')).toBeTruthy();
+  });
+
+  it('switches from connection tab to authentication tab and focuses missing password on submit', async () => {
+    render(<ConnectionDialog open onOpenChange={() => {}} onConnect={() => {}} />);
+
+    fireEvent.change(screen.getByLabelText('Connection Name'), { target: { value: 'Prod' } });
+    fireEvent.change(screen.getByLabelText('Host'), { target: { value: 'prod.example.com' } });
+    fireEvent.change(screen.getByLabelText('Username'), { target: { value: 'deploy' } });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Connect' }));
+
+    const passwordInput = await screen.findByLabelText('Password');
+    await waitFor(() => {
+      expect(document.activeElement).toBe(passwordInput);
+    });
+    expect(passwordInput.getAttribute('aria-invalid')).toBe('true');
+    expect(passwordInput.getAttribute('aria-required')).toBe('true');
+
+    const authTab = screen.getByRole('tab', { name: /Auth/ });
+    expect(authTab.getAttribute('data-state')).toBe('active');
+    expect(authTab.textContent).toContain('(1 error)');
+
+    expect(screen.getByText('Please fix 1 validation error before connecting.').closest('[role="alert"]')).toBeTruthy();
+  });
+
+  it('switches from connection tab to authentication tab and focuses missing private key on submit', async () => {
+    render(<ConnectionDialog open onOpenChange={() => {}} onConnect={() => {}} />);
+
+    // Select Public Key auth then return to Connection tab
+    activateTab('Auth');
+    fireEvent.keyDown(screen.getByRole('combobox', { name: 'Authentication Method' }), { key: 'Enter' });
+    fireEvent.keyDown(screen.getByRole('option', { name: 'Public Key' }), { key: 'Enter' });
+    activateTab('Connection');
+
+    fireEvent.change(screen.getByLabelText('Connection Name'), { target: { value: 'Prod' } });
+    fireEvent.change(screen.getByLabelText('Host'), { target: { value: 'prod.example.com' } });
+    fireEvent.change(screen.getByLabelText('Username'), { target: { value: 'deploy' } });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Connect' }));
+
+    const privateKeyInput = await screen.findByLabelText('Private Key File');
+    await waitFor(() => {
+      expect(document.activeElement).toBe(privateKeyInput);
+    });
+    expect(privateKeyInput.getAttribute('aria-invalid')).toBe('true');
+    expect(privateKeyInput.closest('fieldset')?.querySelector('legend')?.textContent).toMatch(/path or PEM/i);
+    expect(privateKeyInput.getAttribute('aria-required')).toBeNull();
+  });
+
+  it('exposes required semantics on mandatory fields and omits aria-required on anonymous FTP username', () => {
+    const { rerender } = render(<ConnectionDialog open onOpenChange={() => {}} onConnect={() => {}} />);
+
+    expect(screen.getByLabelText('Connection Name').getAttribute('aria-required')).toBe('true');
+    expect(screen.getByLabelText('Host').getAttribute('aria-required')).toBe('true');
+    expect(screen.getByLabelText('Username').getAttribute('aria-required')).toBe('true');
+    expect(screen.getByLabelText('Port').getAttribute('aria-required')).toBeNull();
+
+    // Switch protocol to FTP and authMethod to Anonymous
+    fireEvent.keyDown(screen.getByRole('combobox', { name: 'Protocol' }), { key: 'Enter' });
+    fireEvent.keyDown(screen.getByRole('option', { name: 'FTP' }), { key: 'Enter' });
+    activateTab('Auth');
+    fireEvent.keyDown(screen.getByRole('combobox', { name: 'Authentication Method' }), { key: 'Enter' });
+    fireEvent.keyDown(screen.getByRole('option', { name: 'Anonymous' }), { key: 'Enter' });
+    activateTab('Connection');
+
+    expect(screen.getByLabelText('Username').getAttribute('aria-required')).toBeNull();
+    expect((screen.getByLabelText('Username') as HTMLInputElement).required).toBe(false);
+
+    // Reopening resets activeTab to connection
+    activateTab('Auth');
+    expect(screen.getByRole('tab', { name: 'Auth' }).getAttribute('data-state')).toBe('active');
+    rerender(<ConnectionDialog open={false} onOpenChange={() => {}} onConnect={() => {}} />);
+    rerender(<ConnectionDialog open onOpenChange={() => {}} onConnect={() => {}} />);
+    expect(screen.getByRole('tab', { name: 'Connection' }).getAttribute('data-state')).toBe('active');
   });
 });
 
@@ -359,6 +462,14 @@ describe('SyncDialog accessibility', () => {
       />,
     );
 
+    const dialog = screen.getByRole('dialog');
+    const describedBy = dialog.getAttribute('aria-describedby');
+    expect(describedBy).toBeTruthy();
+    const descriptionEl = document.getElementById(describedBy!);
+    expect(descriptionEl?.textContent).toBe(
+      'Compare and synchronize directories between local and remote systems.',
+    );
+
     expect(screen.getByRole('combobox', { name: 'Direction' })).toBeTruthy();
     expect(screen.getByRole('combobox', { name: 'Compare by' })).toBeTruthy();
     expect(screen.getByLabelText('Exclude')).toBeTruthy();
@@ -369,6 +480,48 @@ describe('SyncDialog accessibility', () => {
       name: 'Select nested/report.txt',
     });
     expect(rowCheckbox).toBeTruthy();
+  });
+});
+
+describe('DirectoryTransferDialog accessibility', () => {
+  it('links DialogDescription via aria-describedby for upload and download transfers', async () => {
+    mocks.invoke.mockResolvedValue([]);
+
+    const { rerender } = render(
+      <DirectoryTransferDialog
+        open={true}
+        onOpenChange={() => {}}
+        direction="upload"
+        connectionId="conn-1"
+        sourcePath="/local/project"
+        destPath="/remote/project"
+      />,
+    );
+
+    const uploadDialog = screen.getByRole('dialog');
+    const uploadDescId = uploadDialog.getAttribute('aria-describedby');
+    expect(uploadDescId).toBeTruthy();
+    expect(document.getElementById(uploadDescId!)?.textContent).toBe(
+      'Upload files and subdirectories from the local folder to the remote host.',
+    );
+
+    rerender(
+      <DirectoryTransferDialog
+        open={true}
+        onOpenChange={() => {}}
+        direction="download"
+        connectionId="conn-1"
+        sourcePath="/remote/project"
+        destPath="/local/project"
+      />,
+    );
+
+    const downloadDialog = screen.getByRole('dialog');
+    const downloadDescId = downloadDialog.getAttribute('aria-describedby');
+    expect(downloadDescId).toBeTruthy();
+    expect(document.getElementById(downloadDescId!)?.textContent).toBe(
+      'Download files and subdirectories from the remote host to the local folder.',
+    );
   });
 });
 

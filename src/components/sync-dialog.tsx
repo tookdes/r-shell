@@ -6,7 +6,7 @@
  *
  * Flow: Configure → Compare → Review → Sync
  */
-import React, { useState, useCallback, useRef } from "react";
+import React, { useState, useCallback, useRef, useEffect, useId } from "react";
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
 import { invoke } from "@tauri-apps/api/core";
@@ -14,6 +14,7 @@ import { toast } from "sonner";
 import {
   Dialog,
   DialogContent,
+  DialogDescription,
   DialogHeader,
   DialogTitle,
   DialogFooter,
@@ -27,6 +28,8 @@ import { FormField } from "./ui/form-field";
 import { Switch } from "./ui/switch";
 import { ScrollArea } from "./ui/scroll-area";
 import { Badge } from "./ui/badge";
+import { LiveRegion } from "./ui/live-region";
+import { useStatusAnnouncer } from "@/hooks/use-status-announcer";
 import {
   Select,
   SelectContent,
@@ -132,6 +135,7 @@ export function SyncDialog({
   onSyncComplete,
 }: SyncDialogProps) {
   const { t } = useTranslation();
+  const progressLabelId = useId();
   // Config
   const [config, setConfig] = useState<SyncConfig>({ ...DEFAULT_SYNC_CONFIG });
   const [excludeInput, setExcludeInput] = useState(
@@ -147,9 +151,19 @@ export function SyncDialog({
     ...INITIAL_SYNC_PROGRESS,
   });
   const cancelRef = useRef(false);
+  const announcer = useStatusAnnouncer();
+  const lastBusyPhaseRef = useRef<"comparing" | "syncing" | null>(null);
 
   // Filter for result table
   const [showSkipped, setShowSkipped] = useState(false);
+
+  useEffect(() => {
+    if (!open) {
+      announcer.resetTransitions();
+      announcer.resetProgress("sync-dialog");
+      lastBusyPhaseRef.current = null;
+    }
+  }, [open, announcer]);
 
   // ── Parse exclude patterns ──
   const parseExcludes = useCallback(() => {
@@ -419,6 +433,61 @@ export function SyncDialog({
       ? Math.round((progress.processedItems / progress.totalItems) * 100)
       : 0;
 
+  useEffect(() => {
+    if (!open) return;
+
+    switch (progress.phase) {
+      case "comparing":
+        lastBusyPhaseRef.current = "comparing";
+        announcer.resetProgress("sync-dialog");
+        announcer.announceTransition("comparing", t("syncDialog.comparing"));
+        break;
+      case "syncing":
+        lastBusyPhaseRef.current = "syncing";
+        announcer.announceTransition("syncing", t("syncDialog.syncing"));
+        announcer.announceProgress(
+          progressPercent,
+          (milestone) =>
+            t("syncDialog.announceProgress", { percent: milestone }),
+          { key: "sync-dialog" },
+        );
+        break;
+      case "completed":
+        if (lastBusyPhaseRef.current === "comparing") {
+          const message =
+            entries.length === 0
+              ? t("syncDialog.noDifferences")
+              : displayEntries.length === 0
+                ? t("syncDialog.allIdentical")
+                : t("syncDialog.announceComparisonComplete", {
+                    count: displayEntries.length,
+                  });
+          announcer.announceTransition("compare-completed", message);
+        } else if (lastBusyPhaseRef.current === "syncing") {
+          announcer.announceTransition(
+            "sync-completed",
+            t("syncDialog.syncComplete"),
+          );
+        }
+        break;
+      case "cancelled":
+        announcer.announceTransition("cancelled", t("syncDialog.syncCancelled"));
+        break;
+      case "error":
+        // Spoken by the pre-mounted assertive LiveRegion below.
+        announcer.announceTransition("error", "");
+        break;
+    }
+  }, [
+    open,
+    progress.phase,
+    progressPercent,
+    entries.length,
+    displayEntries.length,
+    announcer,
+    t,
+  ]);
+
   return (
     <Dialog open={open} onOpenChange={isBusy ? undefined : onOpenChange}>
       <DialogContent className={`!top-0 !left-0 !translate-x-0 !translate-y-0 !inset-0 !m-auto !flex !flex-col sm:!max-w-3xl !max-h-[85vh] overflow-hidden ${compared ? "!h-[85vh]" : "!h-fit"}`}>
@@ -427,6 +496,9 @@ export function SyncDialog({
             <ArrowRightLeft className="h-5 w-5" />
             {t('syncDialog.title')}
           </DialogTitle>
+          <DialogDescription>
+            {t('syncDialog.description')}
+          </DialogDescription>
         </DialogHeader>
 
         {/* ── Paths ── */}
@@ -786,7 +858,7 @@ export function SyncDialog({
         {isBusy && (
           <div className="space-y-1 shrink-0">
             <div className="flex items-center justify-between text-xs text-muted-foreground">
-              <span>
+              <span id={progressLabelId}>
                 {progress.phase === "comparing"
                   ? t('syncDialog.comparing')
                   : t('syncDialog.syncingItem', { item: progress.currentItem ?? "" })}
@@ -795,9 +867,24 @@ export function SyncDialog({
                 {progress.processedItems}/{progress.totalItems}
               </span>
             </div>
-            <Progress value={progressPercent} className="h-1.5" />
+            <Progress
+              value={progressPercent}
+              aria-labelledby={progressLabelId}
+              className="h-1.5"
+            />
           </div>
         )}
+
+        <LiveRegion
+          politeness="assertive"
+          className={
+            progress.phase === "error" && progress.error
+              ? "text-xs text-destructive shrink-0"
+              : "sr-only"
+          }
+        >
+          {progress.phase === "error" && progress.error ? progress.error : null}
+        </LiveRegion>
 
         {/* ── Footer ── */}
         <DialogFooter className="gap-2 sm:gap-2 shrink-0">

@@ -128,7 +128,55 @@ describe('i18n language preference', () => {
     await changeLanguage('zh-CN');
     // Simulate the app restarting: i18n resets to en, but storage holds zh-CN.
     await i18n.changeLanguage('en');
+    expect(document.documentElement.lang).toBe('en');
     await applyLanguageFromPreference();
     expect(i18n.language).toBe('zh-CN');
+    expect(document.documentElement.lang).toBe('zh-CN');
+  });
+
+  it('syncs document.documentElement.lang on language changes', async () => {
+    await changeLanguage('en');
+    expect(document.documentElement.lang).toBe('en');
+
+    await changeLanguage('zh-CN');
+    expect(document.documentElement.lang).toBe('zh-CN');
+
+    await changeLanguage('en');
+    expect(document.documentElement.lang).toBe('en');
+  });
+
+  it('re-applies language preference on cross-window storage events for r-shell-language', async () => {
+    await changeLanguage('en');
+    expect(i18n.language).toBe('en');
+    expect(document.documentElement.lang).toBe('en');
+
+    // Simulate another window updating r-shell-language in localStorage.
+    localStorage.setItem('r-shell-language', 'zh-CN');
+    window.dispatchEvent(
+      new StorageEvent('storage', {
+        key: 'r-shell-language',
+        oldValue: 'en',
+        newValue: 'zh-CN',
+      }),
+    );
+
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(i18n.language).toBe('zh-CN');
+    expect(document.documentElement.lang).toBe('zh-CN');
+
+    // Unrelated storage keys should not alter the active language.
+    localStorage.setItem('r-shell-language', 'en');
+    window.dispatchEvent(
+      new StorageEvent('storage', {
+        key: 'unrelated-key',
+        oldValue: null,
+        newValue: 'value',
+      }),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(i18n.language).toBe('zh-CN');
+
+    // Clean up back to English for subsequent tests.
+    await changeLanguage('en');
   });
 });

@@ -14,6 +14,7 @@ vi.mock('sonner', () => ({
 vi.mock('../components/ui/dialog', () => ({
   Dialog: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
   DialogContent: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
+  DialogDescription: ({ children }: { children: React.ReactNode }) => <p>{children}</p>,
   DialogHeader: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
   DialogTitle: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
   DialogFooter: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
@@ -93,5 +94,67 @@ describe('SyncDialog remote downloads', () => {
       });
     });
     expect(mocks.invoke.mock.calls.some(([command]) => command === 'download_remote_file')).toBe(false);
+  });
+
+  it('announces comparing, identical results, and pre-mounts assertive error alert', async () => {
+    const { resetAnnouncer } = await import('../lib/live-announcer');
+    resetAnnouncer();
+    const rafSpy = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => {
+      cb(0);
+      return 1;
+    });
+
+    // Identical files on both sides
+    mocks.invoke.mockImplementation(async (command: string) => {
+      if (command === 'list_local_files_recursive' || command === 'list_remote_files_recursive') {
+        return [{
+          relative_path: 'same.txt',
+          name: 'same.txt',
+          size: 10,
+          modified: '2026-01-01T00:00:00Z',
+          file_type: 'File',
+        }];
+      }
+      return undefined;
+    });
+
+    render(
+      <SyncDialog
+        open
+        onOpenChange={() => {}}
+        connectionId="conn-1"
+        localPath="C:/Downloads/release"
+        remotePath="/srv/release"
+        onLoadLocalDir={async () => []}
+        onLoadRemoteDir={async () => []}
+        onCreateRemoteDir={async () => {}}
+        onDeleteRemoteItem={async () => {}}
+        onSyncComplete={() => {}}
+      />,
+    );
+
+    // Pre-mounted assertive alert region exists before any error
+    const inlineAlert = screen.getByRole('alert');
+    expect(inlineAlert.getAttribute('aria-live')).toBe('assertive');
+    expect(inlineAlert.textContent).toBe('');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Compare' }));
+
+    await waitFor(() => {
+      expect(document.querySelector('[role="status"]')?.textContent).toContain('All files are identical');
+    });
+
+    // Now trigger a comparison failure
+    mocks.invoke.mockRejectedValueOnce(new Error('network unreachable'));
+    fireEvent.click(screen.getByRole('button', { name: 'Re-compare' }));
+
+    await waitFor(() => {
+      expect(screen.getByRole('alert')).toBe(inlineAlert);
+      expect(inlineAlert.textContent).toBe('network unreachable');
+    });
+    expect(document.querySelectorAll('[role="alert"]')).toHaveLength(1);
+
+    rafSpy.mockRestore();
+    resetAnnouncer();
   });
 });

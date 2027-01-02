@@ -3,6 +3,8 @@ import { useTranslation } from 'react-i18next';
 import { SearchAddon } from '@xterm/addon-search';
 import { Input } from '@/components/ui/input';
 import { IconButton } from '@/components/ui/icon-button';
+import { LiveRegion } from '@/components/ui/live-region';
+import { cn } from '@/components/ui/utils';
 
 import { ChevronUp, ChevronDown, X, CaseSensitive, Regex } from 'lucide-react';
 
@@ -27,7 +29,10 @@ export function TerminalSearchBar({ searchAddon, visible, focusTrigger, onClose,
   const [useRegex, setUseRegex] = useState(false);
   const [_currentIndex, _setCurrentIndex] = useState(0);
   const [_totalMatches, _setTotalMatches] = useState(0);
+  const [searchStatus, setSearchStatus] = useState<'idle' | 'found' | 'not-found'>('idle');
+  const [liveMessage, setLiveMessage] = useState('');
   const inputRef = React.useRef<HTMLInputElement>(null);
+  const statusRafRef = React.useRef<number | null>(null);
 
   useEffect(() => {
     onSearchStateChange?.({ query, caseSensitive, regex: useRegex });
@@ -56,6 +61,20 @@ export function TerminalSearchBar({ searchAddon, visible, focusTrigger, onClose,
     }
   }, [visible, focusTrigger]);
 
+  const cancelRepeat = useCallback(() => {
+    if (statusRafRef.current !== null) {
+      cancelAnimationFrame(statusRafRef.current);
+      statusRafRef.current = null;
+    }
+  }, []);
+  const resetSearchStatus = useCallback(() => {
+    cancelRepeat();
+    setSearchStatus('idle');
+    setLiveMessage('');
+  }, [cancelRepeat]);
+
+  useEffect(() => cancelRepeat, [cancelRepeat]);
+
   const performSearch = useCallback((direction: 'next' | 'previous' = 'next') => {
     if (!query) return;
 
@@ -70,13 +89,25 @@ export function TerminalSearchBar({ searchAddon, visible, focusTrigger, onClose,
 
     // Note: xterm SearchAddon doesn't provide match count/index
     // This is a limitation of the addon. We can only show if match was found.
-    if (found) {
-      // Update UI to show search is active
-      console.log('Match found');
+    const nextStatus = found ? 'found' : 'not-found';
+    const nextMessage = found
+      ? t('terminalSearchBar.matchFound')
+      : t('terminalSearchBar.noMatchFound');
+
+    setSearchStatus(nextStatus);
+    cancelRepeat();
+    if (nextMessage === liveMessage) {
+      // Repeat after a committed empty message. Keep scheduling outside the
+      // state updater, which React may re-run in StrictMode.
+      setLiveMessage('');
+      statusRafRef.current = requestAnimationFrame(() => {
+        statusRafRef.current = null;
+        setLiveMessage(nextMessage);
+      });
     } else {
-      console.log('No match found');
+      setLiveMessage(nextMessage);
     }
-  }, [query, caseSensitive, useRegex, searchAddon]);
+  }, [query, caseSensitive, useRegex, searchAddon, t, liveMessage, cancelRepeat]);
 
   const handleSearch = useCallback((e: React.FormEvent) => {
     e.preventDefault();
@@ -108,8 +139,9 @@ export function TerminalSearchBar({ searchAddon, visible, focusTrigger, onClose,
   useEffect(() => {
     if (!visible) {
       setQuery('');
+      resetSearchStatus();
     }
-  }, [visible]);
+  }, [visible, resetSearchStatus]);
 
   if (!visible) return null;
 
@@ -128,11 +160,28 @@ export function TerminalSearchBar({ searchAddon, visible, focusTrigger, onClose,
           aria-label={t('terminalSearchBar.findInTerminal')}
           placeholder={t('terminalSearchBar.findInTerminal')}
           value={query}
-          onChange={(e) => setQuery(e.target.value)}
+          onChange={(e) => {
+            setQuery(e.target.value);
+            resetSearchStatus();
+          }}
           onKeyDown={handleKeyDown}
           onFocus={(e) => e.target.select()}
           className="w-64 h-8"
         />
+
+        <LiveRegion
+          politeness="polite"
+          className={cn(
+            'text-xs whitespace-nowrap',
+            searchStatus === 'not-found'
+              ? 'text-destructive'
+              : searchStatus === 'found'
+                ? 'text-muted-foreground'
+                : 'sr-only',
+          )}
+        >
+          {liveMessage}
+        </LiveRegion>
         
         <div className="flex items-center gap-1">
           <IconButton
@@ -140,7 +189,7 @@ export function TerminalSearchBar({ searchAddon, visible, focusTrigger, onClose,
             variant={caseSensitive ? "default" : "ghost"}
             size="icon"
             className="h-8 w-8"
-            onClick={() => setCaseSensitive(!caseSensitive)}
+            onClick={() => { resetSearchStatus(); setCaseSensitive(!caseSensitive); }}
             aria-label={t('terminalSearchBar.matchCase')}
             aria-pressed={caseSensitive}
             title={t('terminalSearchBar.matchCase')}
@@ -153,7 +202,7 @@ export function TerminalSearchBar({ searchAddon, visible, focusTrigger, onClose,
             variant={useRegex ? "default" : "ghost"}
             size="icon"
             className="h-8 w-8"
-            onClick={() => setUseRegex(!useRegex)}
+            onClick={() => { resetSearchStatus(); setUseRegex(!useRegex); }}
             aria-label={t('terminalSearchBar.useRegex')}
             aria-pressed={useRegex}
             title={t('terminalSearchBar.useRegex')}

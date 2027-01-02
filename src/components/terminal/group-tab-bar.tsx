@@ -1,4 +1,4 @@
-import React, { useState, useCallback, useLayoutEffect, useRef, useEffect } from 'react';
+import React, { useState, useCallback, useLayoutEffect, useMemo, useRef, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import { X, Plus, Copy, RefreshCw, ArrowLeft, ArrowRight, XCircle, ArrowUp, ArrowDown, MoveRight, FolderSync, Terminal, Monitor, FileCode } from 'lucide-react';
 import type { TerminalTab, SplitDirection } from '../../lib/terminal-group-types';
@@ -26,6 +26,7 @@ import {
 } from '../ui/action-menu';
 import { DEFAULT_APP_KEYBOARD_SHORTCUTS, formatKeyboardShortcut } from '@/lib/keyboard-shortcuts';
 import { announce } from '@/lib/live-announcer';
+import { useTabCloseFocus } from '@/hooks/use-tab-close-focus';
 
 // ── Module-level drag state (shared across all GroupTabBar instances) ──
 
@@ -109,8 +110,13 @@ export function GroupTabBar({
     DEFAULT_APP_KEYBOARD_SHORTCUTS.moveTabRight,
     navigator.platform.toUpperCase().includes('MAC'),
   );
-  const { dispatch } = useTerminalGroups();
+  const { state, dispatch } = useTerminalGroups();
   const { onCloseTabs } = useTerminalCallbacks();
+  const focusGroups = useMemo(
+    () => state?.groups ?? { [groupId]: { id: groupId, tabs, activeTabId } },
+    [state?.groups, groupId, tabs, activeTabId],
+  );
+  const { prepareTabCloseFocus } = useTabCloseFocus({ groups: focusGroups });
   const [dropIndex, setDropIndex] = useState<number | null>(null);
   const [isDragOver, setIsDragOver] = useState(false);
   const [dragGhost, setDragGhost] = useState<{ x: number; y: number; name: string } | null>(null);
@@ -309,23 +315,31 @@ export function GroupTabBar({
   }, []);
 
   const handleTabClose = useCallback(
-    (tabId: string) => {
+    (tabId: string, fromActionMenu = false) => {
+      prepareTabCloseFocus([tabId], { groupId, fromActionMenu });
       if (onCloseTab) {
         void onCloseTab(tabId);
         return;
       }
       dispatch({ type: 'REMOVE_TAB', groupId, tabId });
     },
-    [dispatch, groupId, onCloseTab],
+    [dispatch, groupId, onCloseTab, prepareTabCloseFocus],
   );
 
-  const handleCloseAllTabs = useCallback(() => {
-    if (onCloseAllTabs) {
-      void onCloseAllTabs(groupId);
-    } else {
-      dispatch({ type: 'CLOSE_ALL_TABS', groupId });
-    }
-  }, [onCloseAllTabs, dispatch, groupId]);
+  const handleCloseAllTabs = useCallback(
+    (fromActionMenu = false) => {
+      prepareTabCloseFocus(
+        tabs.map((item) => item.id),
+        { groupId, fromActionMenu },
+      );
+      if (onCloseAllTabs) {
+        void onCloseAllTabs(groupId);
+      } else {
+        dispatch({ type: 'CLOSE_ALL_TABS', groupId });
+      }
+    },
+    [onCloseAllTabs, dispatch, groupId, tabs, prepareTabCloseFocus],
+  );
 
   const handleTabSelect = useCallback(
     (tabId: string) => {
@@ -404,7 +418,7 @@ export function GroupTabBar({
                   )}
                   {(index > 0 || index < tabs.length - 1) && <ActionMenuSeparator />}
                   {/* Close */}
-                  <ActionMenuItem onClick={() => handleTabClose(tab.id)}>
+                  <ActionMenuItem onClick={() => handleTabClose(tab.id, true)}>
                     <X className="mr-2 h-4 w-4" />
                     {t('contextMenu.closeTab')}
                     <ActionMenuShortcut>{formattedCloseTabShortcut}</ActionMenuShortcut>
@@ -413,6 +427,7 @@ export function GroupTabBar({
                   {tabs.length > 1 && (
                     <ActionMenuItem onClick={() => {
                       const ids = tabs.filter((item) => item.id !== tab.id).map((item) => item.id);
+                      prepareTabCloseFocus(ids, { groupId, fromActionMenu: true });
                       if (onCloseTabs) {
                         void onCloseTabs(ids);
                       } else {
@@ -427,6 +442,7 @@ export function GroupTabBar({
                   {index < tabs.length - 1 && (
                     <ActionMenuItem onClick={() => {
                       const ids = tabs.slice(index + 1).map((item) => item.id);
+                      prepareTabCloseFocus(ids, { groupId, fromActionMenu: true });
                       if (onCloseTabs) {
                         void onCloseTabs(ids);
                       } else {
@@ -441,6 +457,7 @@ export function GroupTabBar({
                   {index > 0 && (
                     <ActionMenuItem onClick={() => {
                       const ids = tabs.slice(0, index).map((item) => item.id);
+                      prepareTabCloseFocus(ids, { groupId, fromActionMenu: true });
                       if (onCloseTabs) {
                         void onCloseTabs(ids);
                       } else {
@@ -453,7 +470,7 @@ export function GroupTabBar({
                   )}
                   {/* Close All */}
                   {tabs.length > 0 && (
-                    <ActionMenuItem onClick={handleCloseAllTabs}>
+                    <ActionMenuItem onClick={() => handleCloseAllTabs(true)}>
                       <XCircle className="mr-2 h-4 w-4" />
                       {t('contextMenu.closeAllTabs')}
                     </ActionMenuItem>

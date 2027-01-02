@@ -40,6 +40,9 @@
   },
   "app": {
     "title": "R-Shell",
+    "documentTitleDefault": "R-Shell - SSH 客户端",
+    "documentTitleWithContext": "{{name}} - {{appName}}",
+    "untitledFile": "未命名",
     "description": "基于 Tauri 构建的现代 SSH/SFTP/FTP 客户端",
     "connectionsRestored": "连接已恢复",
     "connectionsRestoredDesc": "{{restoredCount}} 个连接已恢复，{{failedCount}} 个失败",
@@ -152,6 +155,7 @@
       "domain": "域（可选）",
       "displayResolution": "显示分辨率",
       "colorDepth": "色彩深度",
+      "privateKeyAlternatives": "私钥必填：提供文件路径或粘贴 PEM 内容即可。",
       "privateKeyData": "或粘贴私钥（PEM）",
       "startupCommand": "启动命令"
     },
@@ -251,7 +255,11 @@
     "error": {
       "connectionNameRequired": "连接名称不能为空。",
       "hostRequired": "主机地址不能为空。",
-      "usernameRequired": "用户名不能为空。"
+      "usernameRequired": "用户名不能为空。",
+      "summary_one": "连接前请修复 {{count}} 个表单验证错误。",
+      "summary_other": "连接前请修复 {{count}} 个表单验证错误。",
+      "tabErrorCount_one": "（{{count}} 个错误）",
+      "tabErrorCount_other": "（{{count}} 个错误）"
     }
   },
   "settings": {
@@ -777,7 +785,8 @@
     "checkFailedFallback": "检查更新失败。",
     "downloadFailedFallback": "更新下载失败。",
     "installFailedFallback": "更新安装失败。",
-    "availableFallback": "新版本可用，包含改进和修复。"
+    "availableFallback": "新版本可用，包含改进和修复。",
+    "announceDownloadProgress": "更新下载已完成 {{percent}}%"
   },
   "syncDialog": {
     "title": "目录同步",
@@ -858,7 +867,10 @@
     "compareButton": "比较",
     "syncingItem": "正在同步：{{item}}",
     "recompareButton": "重新比较",
-    "selectEntry": "选择 {{path}}"
+    "selectEntry": "选择 {{path}}",
+    "announceComparisonComplete_one": "比较完成：{{count}} 个待同步项",
+    "announceComparisonComplete_other": "比较完成：{{count}} 个待同步项",
+    "announceProgress": "同步已完成 {{percent}}%"
   },
   "directoryTransfer": {
     "title": "目录传输",
@@ -1036,6 +1048,10 @@
       "upload": "上传目录",
       "download": "下载目录"
     },
+    "description": {
+      "upload": "将本地文件夹中的文件和子目录上传到远程主机。",
+      "download": "将远程主机上的文件和子目录下载到本地文件夹。"
+    },
     "label": {
       "source": "来源：",
       "dest": "目标："
@@ -1063,6 +1079,9 @@
       "complete_download": "下载完成：{{processedFiles}} 个文件，{{processedDirs}} 个目录",
       "failed": "传输完成，共 {{errorCount}} 个错误",
       "error": "目录传输失败"
+    },
+    "announce": {
+      "progress": "传输已完成 {{percent}}%"
     }
   },
   "statusBar": {
@@ -1173,7 +1192,9 @@
     "useRegex": "使用正则表达式",
     "previousMatch": "上一个匹配 (Shift+F3)",
     "nextMatch": "下一个匹配 (F3)",
-    "close": "关闭 (Esc)"
+    "close": "关闭 (Esc)",
+    "matchFound": "找到匹配项",
+    "noMatchFound": "未找到匹配项"
   },
   "ptyTerminal": {
     "terminalNotConnected": "终端未连接",
@@ -1258,9 +1279,27 @@
     "failedToKillProcessWithError": "终止进程失败：{{error}}",
     "unknownError": "未知错误",
     "failedToKillProcess": "终止进程失败：{{error}}",
-    "gpuIndex": "GPU {{index}}"
+    "gpuIndex": "GPU {{index}}",
+    "gpuIndexUtilization": "GPU {{index}} 使用率",
+    "gpuIndexVram": "GPU {{index}} 显存",
+    "chartGpuUsageHistory": "GPU {{index}} 使用历史",
+    "chartGpuTempHistory": "GPU {{index}} 温度历史",
+    "chartNetworkHistory": "网络使用历史",
+    "chartSummaryNoData": "暂无遥测采样数据。",
+    "chartSummaryGpuEntry": "GPU {{index}}：{{current}}%（范围 {{min}}%–{{max}}%）",
+    "chartSummaryGpuEntryCurrentOnly": "GPU {{index}}：{{current}}%",
+    "chartSummarySingleGpuUsage": "GPU {{gpuCurrent}}%（范围 {{gpuMin}}%–{{gpuMax}}%），显存 {{vramCurrent}}%（范围 {{vramMin}}%–{{vramMax}}%）",
+    "chartSummaryGpuTemp": "当前 {{current}}°C，范围 {{min}}°C–{{max}}°C",
+    "chartSummaryNetwork": "下载 {{downloadCurrent}}（峰值 {{downloadPeak}}），上传 {{uploadCurrent}}（峰值 {{uploadPeak}}）",
+    "chartSummaryNetworkCurrentOnly": "下载 {{downloadCurrent}}，上传 {{uploadCurrent}}",
+    "chartSummaryLatency": "当前 {{current}} ms，范围 {{min}}–{{max}} ms，平均 {{avg}} ms",
+    "a11y": {
+      "selectGpu": "选择 GPU",
+      "selectInterface": "选择网络接口"
+    }
   },
   "logMonitor": {
+    "intervalSeconds": "{{seconds}}秒",
     "noSourcesDiscovered": "未发现日志源",
     "failedToDiscoverSources": "发现日志源失败",
     "failedToLoadLog": "加载日志失败",
@@ -1295,7 +1334,10 @@
       "logSource": "日志源",
       "searchLogs": "搜索日志",
       "clearSearch": "清除搜索",
-      "lineCount": "日志行数"
+      "lineCount": "日志行数",
+      "announceFilteredLines": "正在显示 {{filtered}} / {{total}} 行",
+      "refreshInterval": "自动刷新间隔：{{interval}}",
+      "toggleScrollLock": "自动滚动到底部"
     }
   },
   "logViewer": {

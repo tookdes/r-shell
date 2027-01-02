@@ -25,6 +25,7 @@ vi.mock('sonner', () => ({
 vi.mock('../components/ui/dialog', () => ({
   Dialog: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
   DialogContent: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
+  DialogDescription: ({ children }: { children: React.ReactNode }) => <p>{children}</p>,
   DialogHeader: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
   DialogTitle: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
   DialogFooter: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
@@ -212,5 +213,83 @@ describe('DirectoryTransferDialog download', () => {
     expect(await screen.findByText('Cancelled')).toBeTruthy();
     expect(mocks.invoke).toHaveBeenCalledTimes(1);
     expect(onComplete).not.toHaveBeenCalled();
+  });
+
+  it('does not replay the last completion when the dialog is reopened', async () => {
+    const { resetAnnouncer } = await import('../lib/live-announcer');
+    resetAnnouncer();
+    const frames: FrameRequestCallback[] = [];
+    const raf = vi.spyOn(window, 'requestAnimationFrame').mockImplementation(cb => { frames.push(cb); return frames.length; });
+    try {
+      mocks.invoke.mockResolvedValueOnce([]).mockResolvedValueOnce(undefined);
+      const dialog = (open: boolean) => <DirectoryTransferDialog open={open} onOpenChange={() => {}}
+        direction="download" connectionId="conn-1" sourcePath="/a/b" destPath="/b" onComplete={() => {}} />;
+      const { rerender } = render(dialog(true));
+      await waitFor(() => expect(mocks.success).toHaveBeenCalledOnce());
+      act(() => { for (const cb of frames.splice(0)) cb(0); });
+      rerender(dialog(false));
+      mocks.invoke.mockImplementationOnce(() => new Promise(() => {}));
+      rerender(dialog(true));
+      act(() => { for (const cb of frames.splice(0)) cb(0); });
+      expect(document.querySelector('[role="status"]')?.textContent).toBe('Enumerating files…');
+    } finally {
+      raf.mockRestore();
+      resetAnnouncer();
+    }
+  });
+
+  it('pre-mounts an assertive alert region and announces phases and errors without duplicate assertive speech', async () => {
+    const { resetAnnouncer } = await import('../lib/live-announcer');
+    resetAnnouncer();
+    const rafSpy = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => {
+      cb(0);
+      return 1;
+    });
+
+    let rejectEnum: ((err: Error) => void) | undefined;
+    mocks.invoke.mockImplementationOnce(
+      () => new Promise((_, reject) => {
+        rejectEnum = reject;
+      }),
+    );
+
+    render(
+      <DirectoryTransferDialog
+        open
+        onOpenChange={() => {}}
+        direction="download"
+        connectionId="conn-1"
+        sourcePath="/root/private"
+        destPath="C:/Downloads/private"
+        onComplete={() => {}}
+      />,
+    );
+
+    // Inline alert region is pre-mounted while enumerating (empty before error)
+    const inlineAlert = screen.getByRole('alert');
+    expect(inlineAlert.getAttribute('aria-live')).toBe('assertive');
+    expect(inlineAlert.getAttribute('aria-atomic')).toBe('true');
+    expect(inlineAlert.textContent).toBe('');
+
+    // Enumerating phase announced politely via live-announcer
+    await waitFor(() => {
+      expect(document.querySelector('[role="status"]')?.textContent).toBe('Enumerating files…');
+    });
+
+    // Trigger failure
+    await act(async () => {
+      rejectEnum?.(new Error('permission denied'));
+    });
+
+    await waitFor(() => {
+      expect(screen.getByRole('alert')).toBe(inlineAlert);
+      expect(inlineAlert.textContent).toContain('Transfer failed');
+    });
+
+    // Only one assertive alert region exists (no duplicate global live-announcer alert)
+    expect(document.querySelectorAll('[role="alert"]')).toHaveLength(1);
+
+    rafSpy.mockRestore();
+    resetAnnouncer();
   });
 });

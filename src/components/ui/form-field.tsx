@@ -7,6 +7,8 @@ import { cn } from "./utils";
 
 export interface FormFieldControlProps {
   id?: string;
+  required?: boolean;
+  "aria-required"?: true;
   "aria-labelledby"?: string;
   "aria-describedby"?: string;
   "aria-invalid"?: true;
@@ -18,6 +20,7 @@ export interface FormFieldContextValue {
   descriptionId: string;
   errorId: string;
   invalid: boolean;
+  required: boolean;
   controlProps: FormFieldControlProps;
 }
 
@@ -37,6 +40,8 @@ export interface FormFieldProps {
   error?: React.ReactNode;
   /** ID for a single validation message shared by related controls. */
   errorId?: string;
+  /** Marks the control as required (`required` + `aria-required="true"`) and renders a decorative visual marker next to the label. */
+  required?: boolean;
   orientation?: "vertical" | "horizontal";
   /**
    * Association strategy between `<Label>` and the form control:
@@ -60,6 +65,7 @@ function FormField({
   description,
   error,
   errorId: sharedErrorId,
+  required = false,
   orientation = "vertical",
   labeling = "htmlFor",
   className,
@@ -84,6 +90,7 @@ function FormField({
 
   const controlProps: FormFieldControlProps = {
     ...(labeling === "htmlFor" ? { id: controlId } : { "aria-labelledby": labelId }),
+    ...(required ? { required: true, "aria-required": true as const } : {}),
     ...(describedBy ? { "aria-describedby": describedBy } : {}),
     ...(hasError ? { "aria-invalid": true as const } : {}),
   };
@@ -95,16 +102,17 @@ function FormField({
       descriptionId,
       errorId,
       invalid: hasError,
+      required,
       controlProps,
     }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [controlId, labelId, descriptionId, errorId, hasError, labeling, describedBy],
+    [controlId, labelId, descriptionId, errorId, hasError, required, labeling, describedBy],
   );
 
   const renderedChildren =
     typeof children === "function" ? children(controlProps) : children;
 
-  const labelElement = (
+  const labelNode = (
     <Label
       id={labelId}
       htmlFor={labeling === "htmlFor" ? controlId : undefined}
@@ -112,6 +120,20 @@ function FormField({
     >
       {label}
     </Label>
+  );
+
+  const labelElement = required ? (
+    <div className="inline-flex items-center gap-1">
+      {labelNode}
+      <span
+        aria-hidden="true"
+        className="text-destructive text-sm leading-none select-none"
+      >
+        *
+      </span>
+    </div>
+  ) : (
+    labelNode
   );
 
   const descriptionElement = hasDescription ? (

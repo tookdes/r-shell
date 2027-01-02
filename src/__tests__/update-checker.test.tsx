@@ -40,10 +40,6 @@ vi.mock('../components/ui/alert-dialog', () => ({
   AlertDialogFooter: ({ children }: { children: React.ReactNode }) => <>{children}</>,
 }));
 
-vi.mock('../components/ui/progress', () => ({
-  Progress: ({ value }: { value: number }) => <div data-testid="progress" data-value={value} />,
-}));
-
 vi.mock('../components/ui/button', () => ({
   Button: ({ children, onClick, disabled, ...rest }: React.ButtonHTMLAttributes<HTMLButtonElement> & { children: React.ReactNode }) => (
     <button onClick={onClick} disabled={disabled} {...rest}>{children}</button>
@@ -355,6 +351,44 @@ describe('UpdateChecker', () => {
       expect(screen.getByText('Update ready to install')).toBeTruthy();
     });
 
+    it('exposes accessible name and numeric value on download progress bar', async () => {
+      mockCheck.mockResolvedValue(makeUpdate('5.0.0'));
+
+      let emitEvent!: (e: any) => void;
+      let finishDownload!: () => void;
+      mockDownload.mockImplementation(
+        (onEvent: (e: any) => void) =>
+          new Promise<void>((resolve) => {
+            emitEvent = onEvent;
+            finishDownload = resolve;
+          }),
+      );
+
+      render(<UpdateChecker />);
+      await waitFor(() => expect(screen.getByRole('dialog')).toBeTruthy());
+
+      await act(async () => {
+        screen.getByText('Download update').click();
+      });
+
+      await act(async () => {
+        emitEvent({ event: 'Started', data: { contentLength: 1000 } });
+        emitEvent({ event: 'Progress', data: { chunkLength: 420 } });
+      });
+
+      const progressBar = screen.getByRole('progressbar', { name: 'Downloading update...' });
+      expect(progressBar.getAttribute('aria-valuenow')).toBe('42');
+      expect(progressBar.getAttribute('aria-valuemin')).toBe('0');
+      expect(progressBar.getAttribute('aria-valuemax')).toBe('100');
+
+      await act(async () => {
+        emitEvent({ event: 'Finished' });
+        finishDownload();
+      });
+
+      await waitFor(() => expect(screen.getByText('Restart now')).toBeTruthy());
+    });
+
     it('shows error toast when download fails', async () => {
       mockCheck.mockResolvedValue(makeUpdate('5.0.0'));
       mockDownload.mockRejectedValue(new Error('disk full'));
@@ -441,6 +475,87 @@ describe('UpdateChecker', () => {
 
       // Dialog should be gone
       expect(screen.queryByRole('dialog')).toBeNull();
+    });
+  });
+
+  // ── Live region accessibility ─────────────────────────────────────────
+
+  describe('live region accessibility', () => {
+    it('pre-mounts polite status and assertive alert regions and avoids duplicate assertive speech on error', async () => {
+      const { resetAnnouncer } = await import('../lib/live-announcer');
+      resetAnnouncer();
+      const rafSpy = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => {
+        cb(0);
+        return 1;
+      });
+
+      mockCheck.mockResolvedValue(makeUpdate('6.0.0'));
+      mockDownload.mockRejectedValue(new Error('disk full'));
+
+      render(<UpdateChecker />);
+      await waitFor(() => expect(screen.getByRole('dialog')).toBeTruthy());
+
+      // Both live regions are pre-mounted while dialog is open
+      const inlineAlert = screen.getByRole('alert');
+      const inlineStatus = screen.getByRole('status');
+      expect(inlineAlert.getAttribute('aria-live')).toBe('assertive');
+      expect(inlineAlert.getAttribute('aria-atomic')).toBe('true');
+      expect(inlineAlert.textContent).toBe('');
+      expect(inlineStatus.getAttribute('aria-live')).toBe('polite');
+      expect(inlineStatus.textContent).toBe('');
+
+      // Trigger download failure
+      await act(async () => {
+        screen.getByText('Download update').click();
+        await new Promise((r) => setTimeout(r, 50));
+      });
+
+      await waitFor(() => {
+        expect(screen.getByRole('alert')).toBe(inlineAlert);
+        expect(inlineAlert.textContent).toBe('disk full');
+      });
+
+      // Only the inline alert exists — no duplicate global live-announcer alert
+      expect(document.querySelectorAll('[role="alert"]')).toHaveLength(1);
+
+      rafSpy.mockRestore();
+      resetAnnouncer();
+    });
+
+    it('announces ready-to-restart status in the pre-mounted polite live region', async () => {
+      const { resetAnnouncer } = await import('../lib/live-announcer');
+      resetAnnouncer();
+      const rafSpy = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => {
+        cb(0);
+        return 1;
+      });
+
+      mockCheck.mockResolvedValue(makeUpdate('6.1.0'));
+      mockDownload.mockImplementation(async (onEvent: (e: any) => void) => {
+        onEvent({ event: 'Started', data: { contentLength: 100 } });
+        onEvent({ event: 'Progress', data: { chunkLength: 50 } });
+        onEvent({ event: 'Finished' });
+      });
+
+      render(<UpdateChecker />);
+      await waitFor(() => expect(screen.getByRole('dialog')).toBeTruthy());
+
+      const inlineStatus = screen.getByRole('status');
+      expect(inlineStatus.textContent).toBe('');
+
+      await act(async () => {
+        screen.getByText('Download update').click();
+        await new Promise((r) => setTimeout(r, 50));
+      });
+
+      await waitFor(() => {
+        expect(inlineStatus.textContent).toBe(
+          'The update has been downloaded. Restart now to finish installing.',
+        );
+      });
+
+      rafSpy.mockRestore();
+      resetAnnouncer();
     });
   });
 });
