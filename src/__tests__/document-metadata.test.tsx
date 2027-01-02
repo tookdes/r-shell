@@ -1,7 +1,7 @@
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, render, waitFor } from '@testing-library/react';
-import i18n, { AUTO, changeLanguage } from '../lib/i18n';
+import i18n, { AUTO, applyLanguageFromPreference, changeLanguage } from '../lib/i18n';
 import {
   formatDocumentTitle,
   formatFileViewerTitle,
@@ -285,6 +285,34 @@ describe('FileViewerWindow document metadata sync', () => {
     await waitFor(() => {
       expect(document.title).toBe('nginx.conf - R-Shell');
     });
+  });
+
+  it('preserves the exact file name and path after one URL decoding pass', async () => {
+    const name = ' %2F report%20 final ';
+    const path = '/docs/' + name;
+    const query = new URLSearchParams({ mode: 'file-viewer', connectionId: 'test', filePath: path, fileName: name });
+    window.history.replaceState({}, '', '/?' + query);
+    render(<FileViewerWindow />);
+    await waitFor(() => {
+      expect(mocks.fileEditorProps[mocks.fileEditorProps.length - 1]).toMatchObject({ fileName: name, filePath: path });
+      expect(document.title).toBe('%2F report%20 final - R-Shell');
+    });
+  });
+
+  it('does not let a slow AUTO lookup undo a newer explicit preference in another window', async () => {
+    localStorage.setItem('r-shell-language', AUTO);
+    let resolveLocale!: (value: string) => void;
+    const oldLocale = new Promise<string>((resolve) => { resolveLocale = resolve; });
+    mocks.invoke.mockImplementation((cmd: string) =>
+      cmd === 'get_system_locale' ? oldLocale : Promise.resolve(undefined));
+    const first = applyLanguageFromPreference();
+    localStorage.setItem('r-shell-language', 'en');
+    window.dispatchEvent(new StorageEvent('storage', { key: 'r-shell-language', newValue: 'en' }));
+    await Promise.resolve();
+    resolveLocale('zh-CN');
+    await first;
+    expect(document.documentElement.lang).toBe('en');
+    expect(i18n.language).toBe('en');
   });
 
   it('uses localized untitled fallback when fileName is omitted', async () => {

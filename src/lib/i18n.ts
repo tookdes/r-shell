@@ -116,6 +116,15 @@ function applyCode(code: string): void {
   }
 }
 
+// Resolving AUTO crosses an async native boundary. Only the latest request
+// in this window may apply, including changes received from other windows.
+let preferenceGeneration = 0;
+async function applyPreference(pref: string): Promise<void> {
+  const generation = ++preferenceGeneration;
+  const code = await resolvePreference(pref);
+  if (generation === preferenceGeneration) applyCode(code);
+}
+
 /**
  * Change the language preference.
  *
@@ -128,7 +137,7 @@ export async function changeLanguage(lang: string): Promise<void> {
   try {
     localStorage.setItem(STORAGE_KEY, pref);
   } catch { /* ignore */ }
-  applyCode(await resolvePreference(pref));
+  await applyPreference(pref);
 }
 
 /**
@@ -137,7 +146,7 @@ export async function changeLanguage(lang: string): Promise<void> {
  * picked up on the next app start. Safe in browsers (Tauri call fails silently).
  */
 export async function applyLanguageFromPreference(): Promise<void> {
-  applyCode(await resolvePreference(readPreference()));
+  await applyPreference(readPreference());
 }
 
 /** The user's stored preference: {@link AUTO} or a concrete language code. */
