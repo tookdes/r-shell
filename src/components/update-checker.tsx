@@ -14,6 +14,8 @@ import {
 } from './ui/alert-dialog';
 import { Progress } from './ui/progress';
 import { Button } from './ui/button';
+import { LiveRegion } from './ui/live-region';
+import { useStatusAnnouncer } from '@/hooks/use-status-announcer';
 import { APP_SETTINGS_STORAGE_KEY } from '@/lib/keyboard-shortcuts';
 import { normalizeUpdateProxy } from '@/lib/update-proxy';
 
@@ -64,6 +66,7 @@ export function UpdateChecker({ checkSignal }: UpdateCheckerProps) {
   const downloadTotalRef = useRef<number | null>(null);
   const downloadedBytesRef = useRef(0);
   const busyRef = useRef(false);
+  const announcer = useStatusAnnouncer();
 
   const busy = status === 'downloading' || status === 'installing' || status === 'checking';
   const readyToInstall = status === 'ready' || status === 'installing';
@@ -71,6 +74,38 @@ export function UpdateChecker({ checkSignal }: UpdateCheckerProps) {
   useEffect(() => {
     busyRef.current = busy;
   }, [busy]);
+
+  useEffect(() => {
+    if (!dialogOpen) {
+      announcer.resetTransitions();
+      announcer.resetProgress('update-download');
+      return;
+    }
+
+    switch (status) {
+      case 'idle':
+      case 'available':
+        announcer.resetTransitions();
+        announcer.resetProgress('update-download');
+        break;
+      case 'downloading':
+        announcer.announceTransition('downloading', t('updateChecker.downloading'));
+        announcer.announceProgress(
+          progress,
+          (milestone) => t('updateChecker.announceDownloadProgress', { percent: milestone }),
+          { key: 'update-download' },
+        );
+        break;
+      case 'installing':
+        announcer.announceTransition('installing', t('updateChecker.restarting'));
+        break;
+      case 'ready':
+      case 'error':
+        // Spoken by the pre-mounted polite/assertive LiveRegion elements below.
+        announcer.announceTransition(status, '');
+        break;
+    }
+  }, [dialogOpen, status, progress, announcer, t]);
 
   const resetState = useCallback(() => {
     setStatus('idle');
@@ -279,14 +314,18 @@ export function UpdateChecker({ checkSignal }: UpdateCheckerProps) {
               <Progress value={progress} aria-labelledby={downloadProgressLabelId} />
             </div>
           )}
-          {status === 'error' && error && (
-            <p className="text-sm text-destructive">{error}</p>
-          )}
-          {readyToInstall && (
-            <p className="text-sm text-muted-foreground">
-              {t('updateChecker.restartToFinish')}
-            </p>
-          )}
+          <LiveRegion
+            politeness="assertive"
+            className={status === 'error' && error ? 'text-sm text-destructive' : 'sr-only'}
+          >
+            {status === 'error' && error ? error : null}
+          </LiveRegion>
+          <LiveRegion
+            politeness="polite"
+            className={readyToInstall ? 'text-sm text-muted-foreground' : 'sr-only'}
+          >
+            {readyToInstall ? t('updateChecker.restartToFinish') : null}
+          </LiveRegion>
         </div>
 
         <AlertDialogFooter>

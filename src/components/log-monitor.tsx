@@ -42,6 +42,7 @@ import { Button } from "./ui/button";
 import { IconButton } from "./ui/icon-button";
 import { IconToggle } from "./ui/icon-toggle";
 import { Input } from "./ui/input";
+import { useStatusAnnouncer } from "@/hooks/use-status-announcer";
 import {
   type LogLevel,
   LOG_LEVELS,
@@ -252,6 +253,9 @@ export function LogMonitor({
   const discoveredForRef = useRef<string | null>(null);
   const attemptRef = useRef(0);
   const [retryNonce, setRetryNonce] = useState(0);
+  const announcer = useStatusAnnouncer({ debounceMs: 300 });
+  const wasLoadingRef = useRef(false);
+  const emptyReadRef = useRef<{ host: string; source: string } | null>(null);
 
   // ── Source discovery ──
 
@@ -372,7 +376,10 @@ export function LogMonitor({
         path = selectedSource.path;
       }
 
-      if (!isAutoRefresh) setIsLoading(true);
+      if (!isAutoRefresh) {
+        emptyReadRef.current = null;
+        setIsLoading(true);
+      }
 
       try {
         const requestedFor = connectionId;
@@ -389,7 +396,7 @@ export function LogMonitor({
 
         if (currentConnectionRef.current !== requestedFor) return;
 
-        if (result.success && result.output) {
+        if (result.success && typeof result.output === "string") {
           const _prevScrollHeight = scrollRef.current?.scrollHeight ?? 0;
           const wasAtBottom = scrollRef.current
             ? scrollRef.current.scrollHeight -
@@ -398,7 +405,10 @@ export function LogMonitor({
               50
             : true;
 
-          setRawLines(result.output.split("\n"));
+          if (!result.output && !isAutoRefresh) {
+            emptyReadRef.current = { host: requestedFor, source: selectedSourceId };
+          }
+          setRawLines(result.output ? result.output.split("\n") : []);
 
           // Auto-scroll to bottom if locked
           if (scrollLocked || wasAtBottom) {
@@ -509,6 +519,63 @@ export function LogMonitor({
     }
     return counts;
   }, [parsedLines]);
+
+  // ── Accessible status announcements ──
+
+  // Hidden tabs remain mounted. A pending filter result belongs to the old view.
+  useEffect(() => () => {
+    announcer.cancelPending();
+    announcer.resetTransitions();
+    wasLoadingRef.current = false;
+  }, [active, connectionId, selectedSourceId, announcer]);
+
+  useEffect(() => {
+    if (!active) return;
+    if (isLoading && !wasLoadingRef.current) {
+      announcer.announceTransition("loading", t("logMonitor.loadingLogs"));
+    } else if (!isLoading && wasLoadingRef.current) {
+      announcer.resetTransitions();
+      if (selectedSourceId && rawLines.length === 0 && emptyReadRef.current?.host === connectionId &&
+          emptyReadRef.current?.source === selectedSourceId) {
+        announcer.announcePolite(t("logMonitor.noLogContent"));
+      }
+    }
+    wasLoadingRef.current = isLoading;
+  }, [active, connectionId, isLoading, selectedSourceId, rawLines.length, announcer, t]);
+
+  const filterSignature = useMemo(() => {
+    const levels = Array.from(activeFilters).sort().join(",");
+    return `${searchTerm}\0${isRegex ? "1" : "0"}\0${levels}`;
+  }, [searchTerm, isRegex, activeFilters]);
+  const prevFilterSignatureRef = useRef(filterSignature);
+
+  useEffect(() => {
+    if (prevFilterSignatureRef.current === filterSignature) return;
+    prevFilterSignatureRef.current = filterSignature;
+    if (!active || !selectedSourceId) return;
+
+    const message =
+      filteredLines.length === 0
+        ? rawLines.length > 0
+          ? t("logMonitor.noMatchingLines")
+          : t("logMonitor.noLogContent")
+        : filteredLines.length === parsedLines.length
+          ? t("logMonitor.nLines", { count: parsedLines.length })
+          : t("logMonitor.a11y.announceFilteredLines", {
+              filtered: filteredLines.length,
+              total: parsedLines.length,
+            });
+    announcer.announceDebounced(message);
+  }, [
+    filterSignature,
+    active,
+    selectedSourceId,
+    filteredLines.length,
+    parsedLines.length,
+    rawLines.length,
+    announcer,
+    t,
+  ]);
 
   // ── Event handlers ──
 

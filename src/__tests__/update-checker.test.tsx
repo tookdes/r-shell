@@ -477,4 +477,85 @@ describe('UpdateChecker', () => {
       expect(screen.queryByRole('dialog')).toBeNull();
     });
   });
+
+  // ── Live region accessibility ─────────────────────────────────────────
+
+  describe('live region accessibility', () => {
+    it('pre-mounts polite status and assertive alert regions and avoids duplicate assertive speech on error', async () => {
+      const { resetAnnouncer } = await import('../lib/live-announcer');
+      resetAnnouncer();
+      const rafSpy = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => {
+        cb(0);
+        return 1;
+      });
+
+      mockCheck.mockResolvedValue(makeUpdate('6.0.0'));
+      mockDownload.mockRejectedValue(new Error('disk full'));
+
+      render(<UpdateChecker />);
+      await waitFor(() => expect(screen.getByRole('dialog')).toBeTruthy());
+
+      // Both live regions are pre-mounted while dialog is open
+      const inlineAlert = screen.getByRole('alert');
+      const inlineStatus = screen.getByRole('status');
+      expect(inlineAlert.getAttribute('aria-live')).toBe('assertive');
+      expect(inlineAlert.getAttribute('aria-atomic')).toBe('true');
+      expect(inlineAlert.textContent).toBe('');
+      expect(inlineStatus.getAttribute('aria-live')).toBe('polite');
+      expect(inlineStatus.textContent).toBe('');
+
+      // Trigger download failure
+      await act(async () => {
+        screen.getByText('Download update').click();
+        await new Promise((r) => setTimeout(r, 50));
+      });
+
+      await waitFor(() => {
+        expect(screen.getByRole('alert')).toBe(inlineAlert);
+        expect(inlineAlert.textContent).toBe('disk full');
+      });
+
+      // Only the inline alert exists — no duplicate global live-announcer alert
+      expect(document.querySelectorAll('[role="alert"]')).toHaveLength(1);
+
+      rafSpy.mockRestore();
+      resetAnnouncer();
+    });
+
+    it('announces ready-to-restart status in the pre-mounted polite live region', async () => {
+      const { resetAnnouncer } = await import('../lib/live-announcer');
+      resetAnnouncer();
+      const rafSpy = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => {
+        cb(0);
+        return 1;
+      });
+
+      mockCheck.mockResolvedValue(makeUpdate('6.1.0'));
+      mockDownload.mockImplementation(async (onEvent: (e: any) => void) => {
+        onEvent({ event: 'Started', data: { contentLength: 100 } });
+        onEvent({ event: 'Progress', data: { chunkLength: 50 } });
+        onEvent({ event: 'Finished' });
+      });
+
+      render(<UpdateChecker />);
+      await waitFor(() => expect(screen.getByRole('dialog')).toBeTruthy());
+
+      const inlineStatus = screen.getByRole('status');
+      expect(inlineStatus.textContent).toBe('');
+
+      await act(async () => {
+        screen.getByText('Download update').click();
+        await new Promise((r) => setTimeout(r, 50));
+      });
+
+      await waitFor(() => {
+        expect(inlineStatus.textContent).toBe(
+          'The update has been downloaded. Restart now to finish installing.',
+        );
+      });
+
+      rafSpy.mockRestore();
+      resetAnnouncer();
+    });
+  });
 });

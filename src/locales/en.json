@@ -769,7 +769,8 @@
     "checkFailedFallback": "Failed to check for updates.",
     "downloadFailedFallback": "Failed to download update.",
     "installFailedFallback": "Failed to install update.",
-    "availableFallback": "A new version is available with improvements and fixes."
+    "availableFallback": "A new version is available with improvements and fixes.",
+    "announceDownloadProgress": "Update download {{percent}}% complete"
   },
   "syncDialog": {
     "title": "Directory Sync",
@@ -850,7 +851,10 @@
     "compareButton": "Compare",
     "syncingItem": "Syncing: {{item}}",
     "recompareButton": "Re-compare",
-    "selectEntry": "Select {{path}}"
+    "selectEntry": "Select {{path}}",
+    "announceComparisonComplete_one": "Comparison complete: {{count}} item to sync",
+    "announceComparisonComplete_other": "Comparison complete: {{count}} items to sync",
+    "announceProgress": "Sync {{percent}}% complete"
   },
   "directoryTransfer": {
     "title": "Directory Transfer",
@@ -1048,6 +1052,9 @@
       "complete_download": "Download complete: {{processedFiles}} file(s), {{processedDirs}} dir(s)",
       "failed": "Transfer finished with {{errorCount}} error(s)",
       "error": "Directory transfer failed"
+    },
+    "announce": {
+      "progress": "Transfer {{percent}}% complete"
     }
   },
   "statusBar": {
@@ -1158,7 +1165,9 @@
     "useRegex": "Use Regular Expression",
     "previousMatch": "Previous Match (Shift+F3)",
     "nextMatch": "Next Match (F3)",
-    "close": "Close (Esc)"
+    "close": "Close (Esc)",
+    "matchFound": "Match found",
+    "noMatchFound": "No match found"
   },
   "ptyTerminal": {
     "terminalNotConnected": "Terminal not connected",
@@ -1299,6 +1308,7 @@
       "searchLogs": "Search logs",
       "clearSearch": "Clear search",
       "lineCount": "Number of log lines",
+      "announceFilteredLines": "Showing {{filtered}} of {{total}} lines",
       "refreshInterval": "Auto-refresh interval: {{interval}}",
       "toggleScrollLock": "Auto-scroll to bottom"
     }
