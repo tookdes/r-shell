@@ -2,6 +2,7 @@ mod commands;
 mod connection_manager;
 mod desktop_protocol;
 mod ftp_client;
+mod gpu_cache;
 mod host_key_prompt;
 mod known_hosts;
 mod ls_parser;

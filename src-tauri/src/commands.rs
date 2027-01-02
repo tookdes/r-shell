@@ -1314,7 +1314,7 @@ pub async fn list_log_files(
 
 // ── Enhanced Log Monitor Commands ──
 
-#[derive(Debug, Serialize, Deserialize, Clone)]
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
 pub struct LogSource {
     pub id: String,
     pub name: String,
@@ -1398,108 +1398,108 @@ mod log_discovery_command_tests {
             fs::File::open(private).is_ok()
         );
     }
+
+    #[test]
+    fn compound_log_discovery_script_handles_spaces_special_chars_and_sizes() {
+        use super::{parse_discover_log_sources_output, LOG_DISCOVERY_COMPOUND_SCRIPT};
+
+        let dir = tempfile::tempdir().unwrap();
+        let private = dir.path().join("private.log");
+        fs::write(&private, "secret").unwrap();
+        fs::set_permissions(&private, fs::Permissions::from_mode(0o000)).unwrap();
+        fs::write(dir.path().join("with spaces.log"), "hello world\n").unwrap();
+        fs::write(dir.path().join("app [1] 'quote'.log"), "line1\nline2\n").unwrap();
+        fs::write(dir.path().join("other.txt"), "ignored").unwrap();
+
+        // Never contact the developer's local Docker or systemd daemon in this test.
+        let script = format!(
+            "docker() {{ :; }}; systemctl() {{ :; }};\n{}",
+            LOG_DISCOVERY_COMPOUND_SCRIPT.replacen("/var/log", ".", 1)
+        );
+        let output = Command::new("sh")
+            .args(["-c", &script])
+            .current_dir(dir.path())
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        let sources = parse_discover_log_sources_output(&stdout)
+            .expect("compound log discovery output should parse");
+
+        let with_spaces = sources
+            .iter()
+            .find(|s| s.path == "./with spaces.log")
+            .expect("filename with spaces should be discovered");
+        assert!(
+            with_spaces.size_human.is_some(),
+            "du -h should populate size_human for filename with spaces"
+        );
+
+        let special = sources
+            .iter()
+            .find(|s| s.path == "./app [1] 'quote'.log")
+            .expect("filename with globs and quotes should be discovered");
+        assert!(
+            special.size_human.is_some(),
+            "du -h should populate size_human for filename with special chars"
+        );
+
+        assert!(!sources.iter().any(|s| s.path == "./other.txt"));
+        assert_eq!(
+            sources.iter().any(|s| s.path == "./private.log"),
+            fs::File::open(private).is_ok()
+        );
+    }
 }
 
-#[tauri::command]
-pub async fn discover_log_sources(
-    connection_id: String,
-    state: State<'_, Arc<ConnectionManager>>,
-) -> Result<LogSourcesResponse, String> {
-    let connection = state
-        .get_connection(&connection_id)
-        .await
-        .ok_or("Connection not found")?;
-    let client = connection.read().await;
+const LOG_DISCOVER_MARKER_FILES: &str = "===RSHELL_LOG_FILES===";
+const LOG_DISCOVER_MARKER_SIZES: &str = "===RSHELL_LOG_SIZES===";
+const LOG_DISCOVER_MARKER_SERVICES: &str = "===RSHELL_LOG_SERVICES===";
+const LOG_DISCOVER_MARKER_DOCKER: &str = "===RSHELL_LOG_DOCKER===";
+const LOG_DISCOVER_MARKER_END: &str = "===RSHELL_LOG_END===";
 
-    let mut sources: Vec<LogSource> = Vec::new();
+const LOG_DISCOVERY_COMPOUND_SCRIPT: &str = concat!(
+    "printf '%s\\n' '===RSHELL_LOG_FILES==='\n",
+    "files=$(",
+    "find /var/log -maxdepth 3 -type f \\( ",
+    "-name '*.log' -o -name '*.log.*' -o ",
+    "-name 'syslog' -o -name 'syslog.*' -o ",
+    "-name 'messages' -o -name 'messages.*' -o ",
+    "-name 'auth.log' -o -name 'auth.log.*' -o ",
+    "-name 'secure' -o -name 'secure.*' -o ",
+    "-name 'kern.log' -o -name 'daemon.log' -o ",
+    "-name 'dmesg' -o -name 'mail.log' -o ",
+    "-name 'cron' -o -name 'cron.log' -o ",
+    "-name 'boot.log' -o -name 'dpkg.log' -o ",
+    "-name 'yum.log' -o -name 'alternatives.log' ",
+    "\\) -exec test -r {} \\; -print 2>/dev/null | head -80",
+    ")\n",
+    "if [ -n \"$files\" ]; then\n",
+    "  printf '%s\\n' \"$files\"\n",
+    "fi\n",
+    "printf '%s\\n' '===RSHELL_LOG_SIZES==='\n",
+    "if [ -n \"$files\" ]; then\n",
+    "  set --\n",
+    "  old_ifs=$IFS\n",
+    "  IFS='\n'\n",
+    "  set -f\n",
+    "  for f in $files; do\n",
+    "    [ -n \"$f\" ] && set -- \"$@\" \"$f\"\n",
+    "  done\n",
+    "  set +f\n",
+    "  IFS=$old_ifs\n",
+    "  if [ $# -gt 0 ]; then\n",
+    "    du -h -- \"$@\" 2>/dev/null\n",
+    "  fi\n",
+    "fi\n",
+    "printf '%s\\n' '===RSHELL_LOG_SERVICES==='\n",
+    "systemctl list-units --type=service --state=running --no-pager --no-legend 2>/dev/null | awk '{print $1}' | head -30\n",
+    "printf '%s\\n' '===RSHELL_LOG_DOCKER==='\n",
+    "docker ps --format '{{.Names}}\\t{{.Status}}' 2>/dev/null | head -20\n",
+    "printf '%s\\n' '===RSHELL_LOG_END==='\n"
+);
 
-    if let Ok(output) = client.execute_command(LOG_DISCOVERY_COMMAND).await {
-        for line in output.lines() {
-            let path = line.trim().to_string();
-            if path.is_empty() {
-                continue;
-            }
-            let name = path.rsplit('/').next().unwrap_or(&path).to_string();
-            let category = categorize_log_file(&name);
-            sources.push(LogSource {
-                id: format!("file:{}", path),
-                name,
-                source_type: "file".into(),
-                path,
-                category,
-                size_human: None,
-            });
-        }
-    }
-
-    // Get file sizes using du -h
-    if !sources.is_empty() {
-        let file_paths: Vec<&str> = sources
-            .iter()
-            .filter(|s| s.source_type == "file")
-            .map(|s| s.path.as_str())
-            .collect();
-
-        if !file_paths.is_empty() {
-            let size_cmd = log_sizes_command(&file_paths);
-            if let Ok(output) = client.execute_command(&size_cmd).await {
-                for line in output.lines() {
-                    let parts: Vec<&str> = line.trim().split('\t').collect();
-                    if parts.len() >= 2 {
-                        let size = parts[0].trim();
-                        let path = parts[1].trim();
-                        if let Some(src) = sources.iter_mut().find(|s| s.path == path) {
-                            src.size_human = Some(size.to_string());
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    // 2. Discover journalctl services
-    let journal_cmd = "systemctl list-units --type=service --state=running --no-pager --no-legend 2>/dev/null | awk '{print $1}' | head -30";
-    if let Ok(output) = client.execute_command(journal_cmd).await {
-        for line in output.lines() {
-            let unit = line.trim().to_string();
-            if unit.is_empty() || unit.starts_with("UNIT") {
-                continue;
-            }
-            let name = unit.strip_suffix(".service").unwrap_or(&unit).to_string();
-            sources.push(LogSource {
-                id: format!("journal:{}", unit),
-                name,
-                source_type: "journal".into(),
-                path: unit,
-                category: "service".to_string(),
-                size_human: None,
-            });
-        }
-    }
-
-    // 3. Discover docker containers
-    let docker_cmd = r#"docker ps --format '{{.Names}}\t{{.Status}}' 2>/dev/null | head -20"#;
-    if let Ok(output) = client.execute_command(docker_cmd).await {
-        if !output.contains("command not found") && !output.contains("Cannot connect") {
-            for line in output.lines() {
-                let parts: Vec<&str> = line.trim().splitn(2, '\t').collect();
-                if parts.is_empty() || parts[0].is_empty() {
-                    continue;
-                }
-                let container = parts[0].to_string();
-                let status = parts.get(1).map(|s| s.to_string());
-                sources.push(LogSource {
-                    id: format!("docker:{}", container),
-                    name: container.clone(),
-                    source_type: "docker".into(),
-                    path: container,
-                    category: "container".to_string(),
-                    size_human: status,
-                });
-            }
-        }
-    }
-
+fn sort_log_sources(sources: &mut [LogSource]) {
     // Sort: files first (by category), then journals, then docker
     sources.sort_by(|a, b| {
         let type_order = |t: &str| match t {
@@ -1513,6 +1513,191 @@ pub async fn discover_log_sources(
             .then(a.category.cmp(&b.category))
             .then(a.name.cmp(&b.name))
     });
+}
+
+fn parse_log_file_lines(output: &str, sources: &mut Vec<LogSource>) {
+    for line in output.lines() {
+        let path = line.trim().to_string();
+        if path.is_empty() {
+            continue;
+        }
+        let name = path.rsplit('/').next().unwrap_or(&path).to_string();
+        let category = categorize_log_file(&name);
+        sources.push(LogSource {
+            id: format!("file:{}", path),
+            name,
+            source_type: "file".into(),
+            path,
+            category,
+            size_human: None,
+        });
+    }
+}
+
+fn apply_log_size_lines(output: &str, sources: &mut [LogSource]) {
+    for line in output.lines() {
+        let parts: Vec<&str> = line.trim().split('\t').collect();
+        if parts.len() >= 2 {
+            let size = parts[0].trim();
+            let path = parts[1].trim();
+            if let Some(src) = sources.iter_mut().find(|s| s.path == path) {
+                src.size_human = Some(size.to_string());
+            }
+        }
+    }
+}
+
+fn parse_log_service_lines(output: &str, sources: &mut Vec<LogSource>) {
+    for line in output.lines() {
+        let unit = line.trim().to_string();
+        if unit.is_empty() || unit.starts_with("UNIT") {
+            continue;
+        }
+        let name = unit.strip_suffix(".service").unwrap_or(&unit).to_string();
+        sources.push(LogSource {
+            id: format!("journal:{}", unit),
+            name,
+            source_type: "journal".into(),
+            path: unit,
+            category: "service".to_string(),
+            size_human: None,
+        });
+    }
+}
+
+fn parse_log_docker_lines(output: &str, sources: &mut Vec<LogSource>) {
+    if !output.contains("command not found") && !output.contains("Cannot connect") {
+        for line in output.lines() {
+            let parts: Vec<&str> = line.trim().splitn(2, '\t').collect();
+            if parts.is_empty() || parts[0].is_empty() {
+                continue;
+            }
+            let container = parts[0].to_string();
+            let status = parts.get(1).map(|s| s.to_string());
+            sources.push(LogSource {
+                id: format!("docker:{}", container),
+                name: container.clone(),
+                source_type: "docker".into(),
+                path: container,
+                category: "container".to_string(),
+                size_human: status,
+            });
+        }
+    }
+}
+
+/// Match whole framing lines, not a marker inside a path, GPU name, or shell banner.
+fn split_marker_line<'a>(text: &'a str, marker: &str) -> Option<(&'a str, &'a str)> {
+    let mut offset = 0;
+    for line in text.split_inclusive('\n') {
+        if line.trim_end_matches(['\r', '\n']) == marker {
+            return Some((&text[..offset], &text[offset + line.len()..]));
+        }
+        offset += line.len();
+    }
+    None
+}
+
+fn extract_marker_section<'a>(text: &'a str, start: &str, end: &str) -> Option<&'a str> {
+    let (_, tail) = split_marker_line(text, start)?;
+    Some(split_marker_line(tail, end)?.0)
+}
+
+pub(crate) fn parse_discover_log_sources_output(output: &str) -> Option<Vec<LogSource>> {
+    let files_section =
+        extract_marker_section(output, LOG_DISCOVER_MARKER_FILES, LOG_DISCOVER_MARKER_SIZES)?;
+    let sizes_section = extract_marker_section(
+        output,
+        LOG_DISCOVER_MARKER_SIZES,
+        LOG_DISCOVER_MARKER_SERVICES,
+    )?;
+    let services_section = extract_marker_section(
+        output,
+        LOG_DISCOVER_MARKER_SERVICES,
+        LOG_DISCOVER_MARKER_DOCKER,
+    )?;
+    let docker_section =
+        extract_marker_section(output, LOG_DISCOVER_MARKER_DOCKER, LOG_DISCOVER_MARKER_END)?;
+
+    let mut sources = Vec::new();
+    parse_log_file_lines(files_section, &mut sources);
+    apply_log_size_lines(sizes_section, &mut sources);
+    parse_log_service_lines(services_section, &mut sources);
+    parse_log_docker_lines(docker_section, &mut sources);
+    sort_log_sources(&mut sources);
+    Some(sources)
+}
+
+/// Legacy 4-command sequential fallback used when a non-POSIX remote shell
+/// rejects the compound POSIX script.
+pub(crate) async fn discover_log_sources_individual(
+    client: &crate::ssh::SshClient,
+) -> Vec<LogSource> {
+    let mut sources: Vec<LogSource> = Vec::new();
+
+    if let Ok(output) = client.execute_command(LOG_DISCOVERY_COMMAND).await {
+        parse_log_file_lines(&output, &mut sources);
+    }
+
+    // Get file sizes using du -h
+    if !sources.is_empty() {
+        let file_paths: Vec<&str> = sources
+            .iter()
+            .filter(|s| s.source_type == "file")
+            .map(|s| s.path.as_str())
+            .collect();
+
+        if !file_paths.is_empty() {
+            let size_cmd = log_sizes_command(&file_paths);
+            if let Ok(output) = client.execute_command(&size_cmd).await {
+                apply_log_size_lines(&output, &mut sources);
+            }
+        }
+    }
+
+    // 2. Discover journalctl services
+    let journal_cmd = "systemctl list-units --type=service --state=running --no-pager --no-legend 2>/dev/null | awk '{print $1}' | head -30";
+    if let Ok(output) = client.execute_command(journal_cmd).await {
+        parse_log_service_lines(&output, &mut sources);
+    }
+
+    // 3. Discover docker containers
+    let docker_cmd = r#"docker ps --format '{{.Names}}\t{{.Status}}' 2>/dev/null | head -20"#;
+    if let Ok(output) = client.execute_command(docker_cmd).await {
+        parse_log_docker_lines(&output, &mut sources);
+    }
+
+    sort_log_sources(&mut sources);
+    sources
+}
+
+/// Discover log sources over SSH in a single compound POSIX command, falling
+/// back to sequential probes if a non-POSIX remote shell rejects compound syntax.
+pub(crate) async fn collect_log_sources(client: &crate::ssh::SshClient) -> Vec<LogSource> {
+    let compound_cmd = crate::ssh::remote_shell::sh_with_args(
+        r#"exec sh -c "$1""#,
+        &[LOG_DISCOVERY_COMPOUND_SCRIPT],
+    );
+    if let Ok(output) = client.execute_command(&compound_cmd).await {
+        if let Some(sources) = parse_discover_log_sources_output(&output) {
+            return sources;
+        }
+    }
+    discover_log_sources_individual(client).await
+}
+
+#[tauri::command]
+pub async fn discover_log_sources(
+    connection_id: String,
+    state: State<'_, Arc<ConnectionManager>>,
+) -> Result<LogSourcesResponse, String> {
+    let connection = state
+        .get_connection(&connection_id)
+        .await
+        .ok_or("Connection not found")?;
+    let client = connection.read().await;
+
+    let sources = collect_log_sources(&client).await;
 
     Ok(LogSourcesResponse {
         success: true,
@@ -2072,7 +2257,7 @@ pub enum GpuVendor {
     Unknown,
 }
 
-#[derive(Debug, Serialize, Deserialize, Clone)]
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq)]
 pub struct GpuInfo {
     pub index: u32,
     pub name: String,
@@ -2081,7 +2266,7 @@ pub struct GpuInfo {
     pub cuda_version: Option<String>, // NVIDIA only
 }
 
-#[derive(Debug, Serialize, Deserialize, Clone)]
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq)]
 pub struct GpuStats {
     pub index: u32,
     pub name: String,
@@ -2098,7 +2283,7 @@ pub struct GpuStats {
     pub decoder_util: Option<f64>, // NVIDIA NVDEC %
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq)]
 pub struct GpuDetectionResult {
     pub available: bool,
     pub vendor: GpuVendor,
@@ -2113,18 +2298,213 @@ pub struct GpuStatsResponse {
     pub error: Option<String>,
 }
 
-#[tauri::command]
-pub async fn detect_gpu(
-    connection_id: String,
-    state: State<'_, Arc<ConnectionManager>>,
-) -> Result<GpuDetectionResult, String> {
-    let connection = state
-        .get_connection(&connection_id)
-        .await
-        .ok_or("Connection not found")?;
+const GPU_DETECT_MARKER_START: &str = "===RSHELL_GPU_DETECT_START===";
+const GPU_DETECT_MARKER_METHOD: &str = "===RSHELL_GPU_METHOD===";
+const GPU_DETECT_MARKER_DATA: &str = "===RSHELL_GPU_DATA===";
+const GPU_DETECT_MARKER_CUDA: &str = "===RSHELL_GPU_CUDA===";
+const GPU_DETECT_MARKER_END: &str = "===RSHELL_GPU_DETECT_END===";
 
-    let client = connection.read().await;
+const GPU_DETECT_COMPOUND_SCRIPT: &str = concat!(
+    "printf '%s\\n' '===RSHELL_GPU_DETECT_START==='\n",
+    "if command -v nvidia-smi >/dev/null 2>&1; then\n",
+    "  nv_out=$(nvidia-smi --query-gpu=index,name,driver_version --format=csv,noheader 2>/dev/null)\n",
+    "  if [ -n \"$nv_out\" ] && printf '%s\\n' \"$nv_out\" | grep -q ','; then\n",
+    "    printf '%s\\n' '===RSHELL_GPU_METHOD==='\n",
+    "    printf '%s\\n' 'nvidia-smi'\n",
+    "    printf '%s\\n' '===RSHELL_GPU_DATA==='\n",
+    "    printf '%s\\n' \"$nv_out\"\n",
+    "    printf '%s\\n' '===RSHELL_GPU_CUDA==='\n",
+    "    nvidia-smi 2>/dev/null | sed -n 's/.*CUDA Version: \\([0-9.]*\\).*/\\1/p' | head -1\n",
+    "    printf '%s\\n' '===RSHELL_GPU_DETECT_END==='\n",
+    "    exit 0\n",
+    "  fi\n",
+    "fi\n",
+    "if command -v rocm-smi >/dev/null 2>&1; then\n",
+    "  rocm_out=$(rocm-smi --showid --showproductname 2>/dev/null)\n",
+    "  if [ -n \"$rocm_out\" ] && printf '%s\\n' \"$rocm_out\" | grep -q 'GPU'; then\n",
+    "    printf '%s\\n' '===RSHELL_GPU_METHOD==='\n",
+    "    printf '%s\\n' 'rocm-smi'\n",
+    "    printf '%s\\n' '===RSHELL_GPU_DATA==='\n",
+    "    printf '%s\\n' \"$rocm_out\"\n",
+    "    printf '%s\\n' '===RSHELL_GPU_DETECT_END==='\n",
+    "    exit 0\n",
+    "  fi\n",
+    "fi\n",
+    "sysfs_cards=$(ls -d /sys/class/drm/card[0-9]*/device/gpu_busy_percent 2>/dev/null)\n",
+    "if [ -n \"$sysfs_cards\" ]; then\n",
+    "  printf '%s\\n' '===RSHELL_GPU_METHOD==='\n",
+    "  printf '%s\\n' 'sysfs'\n",
+    "  printf '%s\\n' '===RSHELL_GPU_DATA==='\n",
+    "  printf '%s\\n' \"$sysfs_cards\"\n",
+    "  printf '%s\\n' '===RSHELL_GPU_DETECT_END==='\n",
+    "  exit 0\n",
+    "fi\n",
+    "printf '%s\\n' '===RSHELL_GPU_METHOD==='\n",
+    "printf '%s\\n' 'none'\n",
+    "printf '%s\\n' '===RSHELL_GPU_DETECT_END==='\n"
+);
 
+fn parse_nvidia_detection_rows(output: &str, cuda_version: Option<String>) -> Vec<GpuInfo> {
+    let mut gpus = Vec::new();
+    for line in output.lines() {
+        if line.contains("nvidia-smi") || line.trim().is_empty() {
+            continue;
+        }
+        let parts: Vec<&str> = line.split(',').map(|s| s.trim()).collect();
+        if parts.len() >= 2 {
+            let index = parts[0].parse::<u32>().unwrap_or(0);
+            let name = parts[1].to_string();
+            let driver_version = parts.get(2).map(|s| s.to_string());
+            gpus.push(GpuInfo {
+                index,
+                name,
+                vendor: GpuVendor::Nvidia,
+                driver_version,
+                cuda_version: cuda_version.clone(),
+            });
+        }
+    }
+    gpus
+}
+
+fn parse_rocm_detection_output(output: &str) -> Vec<GpuInfo> {
+    let output = output.trim();
+    if output.is_empty() || output.contains("not found") || !output.contains("GPU") {
+        return Vec::new();
+    }
+    let mut current_index = 0u32;
+    let mut current_name = String::new();
+
+    for line in output.lines() {
+        if line.contains("rocm-smi") || line.trim().is_empty() || line.starts_with('=') {
+            continue;
+        }
+        if line.contains("GPU[") {
+            if let Some(start) = line.find("GPU[") {
+                if let Some(end) = line[start..].find(']') {
+                    let idx_str = &line[start + 4..start + end];
+                    current_index = idx_str.parse::<u32>().unwrap_or(current_index);
+                }
+            }
+        }
+        if line.contains("Card series:") || line.contains("Card model:") {
+            if let Some(name) = line.split(':').nth(1) {
+                current_name = name.trim().to_string();
+            }
+        }
+    }
+
+    if current_name.is_empty() {
+        current_name = "AMD GPU".to_string();
+    }
+
+    vec![GpuInfo {
+        index: current_index,
+        name: current_name,
+        vendor: GpuVendor::Amd,
+        driver_version: None,
+        cuda_version: None,
+    }]
+}
+
+fn build_sysfs_gpu_list(card_count: u32) -> Vec<GpuInfo> {
+    (0..card_count)
+        .map(|i| GpuInfo {
+            index: i,
+            name: format!("AMD GPU {}", i),
+            vendor: GpuVendor::Amd,
+            driver_version: None,
+            cuda_version: None,
+        })
+        .collect()
+}
+
+pub(crate) fn parse_gpu_detection_compound_output(output: &str) -> Option<GpuDetectionResult> {
+    let frame = extract_marker_section(output, GPU_DETECT_MARKER_START, GPU_DETECT_MARKER_END)?;
+    let (_, after_method) = split_marker_line(frame, GPU_DETECT_MARKER_METHOD)?;
+    let method_line = after_method.lines().next()?.trim();
+
+    match method_line {
+        "nvidia-smi" => {
+            let data_section = extract_marker_section(
+                after_method,
+                GPU_DETECT_MARKER_DATA,
+                GPU_DETECT_MARKER_CUDA,
+            )?;
+            let cuda_section = split_marker_line(after_method, GPU_DETECT_MARKER_CUDA)?.1;
+            let cuda_version = cuda_section
+                .lines()
+                .map(str::trim)
+                .find(|s| !s.is_empty())
+                .map(ToString::to_string);
+            let gpus = parse_nvidia_detection_rows(data_section, cuda_version);
+            if gpus.is_empty() {
+                return Some(GpuDetectionResult {
+                    available: false,
+                    vendor: GpuVendor::Unknown,
+                    gpus: Vec::new(),
+                    detection_method: "none".to_string(),
+                });
+            }
+            Some(GpuDetectionResult {
+                available: true,
+                vendor: GpuVendor::Nvidia,
+                gpus,
+                detection_method: "nvidia-smi".to_string(),
+            })
+        }
+        "rocm-smi" => {
+            let data_section = split_marker_line(after_method, GPU_DETECT_MARKER_DATA)?.1;
+            let gpus = parse_rocm_detection_output(data_section);
+            if gpus.is_empty() {
+                return Some(GpuDetectionResult {
+                    available: false,
+                    vendor: GpuVendor::Unknown,
+                    gpus: Vec::new(),
+                    detection_method: "none".to_string(),
+                });
+            }
+            Some(GpuDetectionResult {
+                available: true,
+                vendor: GpuVendor::Amd,
+                gpus,
+                detection_method: "rocm-smi".to_string(),
+            })
+        }
+        "sysfs" => {
+            let data_section = split_marker_line(after_method, GPU_DETECT_MARKER_DATA)?.1;
+            let card_count = data_section
+                .lines()
+                .filter(|line| line.contains("gpu_busy_percent"))
+                .count() as u32;
+            if card_count == 0 {
+                return Some(GpuDetectionResult {
+                    available: false,
+                    vendor: GpuVendor::Unknown,
+                    gpus: Vec::new(),
+                    detection_method: "none".to_string(),
+                });
+            }
+            Some(GpuDetectionResult {
+                available: true,
+                vendor: GpuVendor::Amd,
+                gpus: build_sysfs_gpu_list(card_count),
+                detection_method: "sysfs".to_string(),
+            })
+        }
+        "none" => Some(GpuDetectionResult {
+            available: false,
+            vendor: GpuVendor::Unknown,
+            gpus: Vec::new(),
+            detection_method: "none".to_string(),
+        }),
+        _ => None,
+    }
+}
+
+/// Legacy sequential GPU detection fallback used when a non-POSIX remote shell
+/// rejects the compound POSIX script.
+pub(crate) async fn detect_gpu_individual(client: &crate::ssh::SshClient) -> GpuDetectionResult {
     // Check for NVIDIA GPU first (most common)
     let nvidia_check = client
         .execute_command("which nvidia-smi 2>/dev/null && nvidia-smi --query-gpu=index,name,driver_version --format=csv,noheader 2>/dev/null")
@@ -2147,7 +2527,9 @@ pub async fn detect_gpu(
 
                     // Get CUDA version from nvidia-smi header (more reliable than query flag)
                     let cuda_version = client
-                        .execute_command("nvidia-smi | sed -n 's/.*CUDA Version: \\([0-9.]*\\).*/\\1/p' | head -1")
+                        .execute_command(
+                            "nvidia-smi | sed -n 's/.*CUDA Version: \\([0-9.]*\\).*/\\1/p' | head -1",
+                        )
                         .await
                         .ok()
                         .map(|s| s.trim().to_string())
@@ -2164,12 +2546,12 @@ pub async fn detect_gpu(
             }
 
             if !gpus.is_empty() {
-                return Ok(GpuDetectionResult {
+                return GpuDetectionResult {
                     available: true,
                     vendor: GpuVendor::Nvidia,
                     gpus,
                     detection_method: "nvidia-smi".to_string(),
-                });
+                };
             }
         }
     }
@@ -2182,54 +2564,14 @@ pub async fn detect_gpu(
         .await;
 
     if let Ok(output) = amd_rocm_check {
-        let output = output.trim();
-        if !output.is_empty() && !output.contains("not found") && output.contains("GPU") {
-            let mut gpus = Vec::new();
-            let mut current_index = 0u32;
-            let mut current_name = String::new();
-
-            for line in output.lines() {
-                if line.contains("rocm-smi") || line.trim().is_empty() || line.starts_with("=") {
-                    continue;
-                }
-                // Parse rocm-smi output format
-                if line.contains("GPU[") {
-                    // Extract GPU index from GPU[X]
-                    if let Some(start) = line.find("GPU[") {
-                        if let Some(end) = line[start..].find(']') {
-                            let idx_str = &line[start + 4..start + end];
-                            current_index = idx_str.parse::<u32>().unwrap_or(current_index);
-                        }
-                    }
-                }
-                if line.contains("Card series:") || line.contains("Card model:") {
-                    if let Some(name) = line.split(':').nth(1) {
-                        current_name = name.trim().to_string();
-                    }
-                }
-            }
-
-            // If we couldn't parse properly, create a generic entry
-            if current_name.is_empty() {
-                current_name = "AMD GPU".to_string();
-            }
-
-            gpus.push(GpuInfo {
-                index: current_index,
-                name: current_name,
+        let gpus = parse_rocm_detection_output(&output);
+        if !gpus.is_empty() {
+            return GpuDetectionResult {
+                available: true,
                 vendor: GpuVendor::Amd,
-                driver_version: None,
-                cuda_version: None,
-            });
-
-            if !gpus.is_empty() {
-                return Ok(GpuDetectionResult {
-                    available: true,
-                    vendor: GpuVendor::Amd,
-                    gpus,
-                    detection_method: "rocm-smi".to_string(),
-                });
-            }
+                gpus,
+                detection_method: "rocm-smi".to_string(),
+            };
         }
     }
 
@@ -2251,197 +2593,62 @@ pub async fn detect_gpu(
                 .and_then(|s| s.trim().parse::<u32>().ok())
                 .unwrap_or(1);
 
-            let gpus: Vec<GpuInfo> = (0..card_count)
-                .map(|i| GpuInfo {
-                    index: i,
-                    name: format!("AMD GPU {}", i),
-                    vendor: GpuVendor::Amd,
-                    driver_version: None,
-                    cuda_version: None,
-                })
-                .collect();
-
-            return Ok(GpuDetectionResult {
+            return GpuDetectionResult {
                 available: true,
                 vendor: GpuVendor::Amd,
-                gpus,
+                gpus: build_sysfs_gpu_list(card_count),
                 detection_method: "sysfs".to_string(),
-            });
+            };
         }
     }
 
     // No GPU detected
-    Ok(GpuDetectionResult {
+    GpuDetectionResult {
         available: false,
         vendor: GpuVendor::Unknown,
         gpus: Vec::new(),
         detection_method: "none".to_string(),
-    })
+    }
+}
+
+/// Detect GPU hardware over SSH using a single compound POSIX command, falling
+/// back to individual probes if a non-POSIX remote shell rejects compound syntax.
+pub(crate) async fn detect_gpu_uncached(client: &crate::ssh::SshClient) -> GpuDetectionResult {
+    let compound_cmd =
+        crate::ssh::remote_shell::sh_with_args(r#"exec sh -c "$1""#, &[GPU_DETECT_COMPOUND_SCRIPT]);
+    if let Ok(output) = client.execute_command(&compound_cmd).await {
+        if let Some(result) = parse_gpu_detection_compound_output(&output) {
+            return result;
+        }
+    }
+    detect_gpu_individual(client).await
+}
+
+pub(crate) async fn detect_gpu_with_cache(client: &crate::ssh::SshClient) -> GpuDetectionResult {
+    client
+        .gpu_cache
+        .get_or_init(|| detect_gpu_uncached(client))
+        .await
 }
 
 #[tauri::command]
-pub async fn get_gpu_stats(
+pub async fn detect_gpu(
     connection_id: String,
     state: State<'_, Arc<ConnectionManager>>,
-) -> Result<GpuStatsResponse, String> {
+) -> Result<GpuDetectionResult, String> {
     let connection = state
         .get_connection(&connection_id)
         .await
         .ok_or("Connection not found")?;
 
     let client = connection.read().await;
+    Ok(detect_gpu_with_cache(&client).await)
+}
 
-    // Try NVIDIA first
-    let nvidia_cmd = "nvidia-smi --query-gpu=index,name,utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw,power.limit,fan.speed,utilization.encoder,utilization.decoder --format=csv,noheader,nounits 2>/dev/null";
-
-    if let Ok(output) = client.execute_command(nvidia_cmd).await {
-        let output = output.trim();
-        if !output.is_empty() && !output.contains("not found") && !output.contains("Failed") {
-            let mut gpus = Vec::new();
-
-            for line in output.lines() {
-                if line.trim().is_empty() {
-                    continue;
-                }
-
-                let parts: Vec<&str> = line.split(',').map(|s| s.trim()).collect();
-                if parts.len() >= 5 {
-                    let index = parts[0].parse::<u32>().unwrap_or(0);
-                    let name = parts[1].to_string();
-                    let utilization = parts[2].parse::<f64>().unwrap_or(0.0);
-                    let memory_used = parts[3].parse::<u64>().unwrap_or(0);
-                    let memory_total = parts[4].parse::<u64>().unwrap_or(1);
-                    let memory_percent = if memory_total > 0 {
-                        (memory_used as f64 / memory_total as f64) * 100.0
-                    } else {
-                        0.0
-                    };
-
-                    let temperature = parts.get(5).and_then(|s| s.parse::<f64>().ok());
-                    let power_draw = parts.get(6).and_then(|s| s.parse::<f64>().ok());
-                    let power_limit = parts.get(7).and_then(|s| s.parse::<f64>().ok());
-                    let fan_speed = parts.get(8).and_then(|s| s.parse::<f64>().ok());
-                    let encoder_util = parts.get(9).and_then(|s| s.parse::<f64>().ok());
-                    let decoder_util = parts.get(10).and_then(|s| s.parse::<f64>().ok());
-
-                    gpus.push(GpuStats {
-                        index,
-                        name,
-                        vendor: GpuVendor::Nvidia,
-                        utilization,
-                        memory_used,
-                        memory_total,
-                        memory_percent,
-                        temperature,
-                        power_draw,
-                        power_limit,
-                        fan_speed,
-                        encoder_util,
-                        decoder_util,
-                    });
-                }
-            }
-
-            if !gpus.is_empty() {
-                return Ok(GpuStatsResponse {
-                    success: true,
-                    gpus,
-                    error: None,
-                });
-            }
-        }
-    }
-
-    // Try AMD rocm-smi with JSON output
-    let amd_rocm_cmd =
-        "rocm-smi --showuse --showmeminfo vram --showtemp --showpower --showfan --json 2>/dev/null";
-
-    if let Ok(output) = client.execute_command(amd_rocm_cmd).await {
-        let output = output.trim();
-        if !output.is_empty() && output.starts_with('{') {
-            // Parse JSON output from rocm-smi
-            if let Ok(json) = serde_json::from_str::<serde_json::Value>(output) {
-                let mut gpus = Vec::new();
-
-                // rocm-smi JSON format varies, try to extract data
-                if let Some(obj) = json.as_object() {
-                    for (key, value) in obj {
-                        if key.starts_with("card") {
-                            let index = key.trim_start_matches("card").parse::<u32>().unwrap_or(0);
-
-                            let utilization = value
-                                .get("GPU use (%)")
-                                .and_then(|v| v.as_str())
-                                .and_then(|s| s.trim_end_matches('%').parse::<f64>().ok())
-                                .unwrap_or(0.0);
-
-                            let memory_used = value
-                                .get("VRAM Total Used Memory (B)")
-                                .and_then(|v| v.as_str())
-                                .and_then(|s| s.parse::<u64>().ok())
-                                .map(|b| b / (1024 * 1024)) // Convert to MiB
-                                .unwrap_or(0);
-
-                            let memory_total = value
-                                .get("VRAM Total Memory (B)")
-                                .and_then(|v| v.as_str())
-                                .and_then(|s| s.parse::<u64>().ok())
-                                .map(|b| b / (1024 * 1024))
-                                .unwrap_or(1);
-
-                            let memory_percent = if memory_total > 0 {
-                                (memory_used as f64 / memory_total as f64) * 100.0
-                            } else {
-                                0.0
-                            };
-
-                            let temperature = value
-                                .get("Temperature (Sensor edge) (C)")
-                                .and_then(|v| v.as_str())
-                                .and_then(|s| s.parse::<f64>().ok());
-
-                            let power_draw = value
-                                .get("Average Graphics Package Power (W)")
-                                .and_then(|v| v.as_str())
-                                .and_then(|s| s.parse::<f64>().ok());
-
-                            let fan_speed = value
-                                .get("Fan speed (%)")
-                                .and_then(|v| v.as_str())
-                                .and_then(|s| s.trim_end_matches('%').parse::<f64>().ok());
-
-                            gpus.push(GpuStats {
-                                index,
-                                name: format!("AMD GPU {}", index),
-                                vendor: GpuVendor::Amd,
-                                utilization,
-                                memory_used,
-                                memory_total,
-                                memory_percent,
-                                temperature,
-                                power_draw,
-                                power_limit: None,
-                                fan_speed,
-                                encoder_util: None,
-                                decoder_util: None,
-                            });
-                        }
-                    }
-                }
-
-                if !gpus.is_empty() {
-                    return Ok(GpuStatsResponse {
-                        success: true,
-                        gpus,
-                        error: None,
-                    });
-                }
-            }
-        }
-    }
-
-    // Fallback: AMD sysfs
-    let amd_sysfs_cmd = r#"
+const NVIDIA_GPU_STATS_CMD: &str = "nvidia-smi --query-gpu=index,name,utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw,power.limit,fan.speed,utilization.encoder,utilization.decoder --format=csv,noheader,nounits 2>/dev/null";
+const AMD_ROCM_GPU_STATS_CMD: &str =
+    "rocm-smi --showuse --showmeminfo vram --showtemp --showpower --showfan --json 2>/dev/null";
+const AMD_SYSFS_GPU_STATS_CMD: &str = r#"
 for card in /sys/class/drm/card[0-9]*; do
     if [ -f "$card/device/gpu_busy_percent" ]; then
         idx=$(basename $card | sed 's/card//')
@@ -2465,72 +2672,294 @@ for card in /sys/class/drm/card[0-9]*; do
 done
 "#;
 
-    if let Ok(output) = client.execute_command(amd_sysfs_cmd).await {
-        let output = output.trim();
-        if !output.is_empty() {
-            let mut gpus = Vec::new();
+async fn query_nvidia_gpu_stats(client: &crate::ssh::SshClient) -> Option<Vec<GpuStats>> {
+    let output = client.execute_command(NVIDIA_GPU_STATS_CMD).await.ok()?;
+    let output = output.trim();
+    if output.is_empty() || output.contains("not found") || output.contains("Failed") {
+        return None;
+    }
 
-            for line in output.lines() {
-                if line.trim().is_empty() {
-                    continue;
-                }
+    let mut gpus = Vec::new();
+    for line in output.lines() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let parts: Vec<&str> = line.split(',').map(|s| s.trim()).collect();
+        if parts.len() >= 5 {
+            let index = parts[0].parse::<u32>().unwrap_or(0);
+            let name = parts[1].to_string();
+            let utilization = parts[2].parse::<f64>().unwrap_or(0.0);
+            let memory_used = parts[3].parse::<u64>().unwrap_or(0);
+            let memory_total = parts[4].parse::<u64>().unwrap_or(1);
+            let memory_percent = if memory_total > 0 {
+                (memory_used as f64 / memory_total as f64) * 100.0
+            } else {
+                0.0
+            };
 
-                let parts: Vec<&str> = line.split('|').collect();
-                if parts.len() >= 8 {
-                    let index = parts[0].parse::<u32>().unwrap_or(0);
-                    let utilization = parts[1].parse::<f64>().unwrap_or(0.0);
-                    let memory_used = parts[2].parse::<u64>().unwrap_or(0) / (1024 * 1024); // bytes to MiB
-                    let memory_total = parts[3].parse::<u64>().unwrap_or(1) / (1024 * 1024);
-                    let memory_percent = if memory_total > 0 {
-                        (memory_used as f64 / memory_total as f64) * 100.0
-                    } else {
-                        0.0
-                    };
+            let temperature = parts.get(5).and_then(|s| s.parse::<f64>().ok());
+            let power_draw = parts.get(6).and_then(|s| s.parse::<f64>().ok());
+            let power_limit = parts.get(7).and_then(|s| s.parse::<f64>().ok());
+            let fan_speed = parts.get(8).and_then(|s| s.parse::<f64>().ok());
+            let encoder_util = parts.get(9).and_then(|s| s.parse::<f64>().ok());
+            let decoder_util = parts.get(10).and_then(|s| s.parse::<f64>().ok());
 
-                    // Temperature is in millidegrees
-                    let temperature = parts[4].parse::<f64>().ok().map(|t| t / 1000.0);
-                    // Power is in microwatts
-                    let power_draw = parts[5].parse::<f64>().ok().map(|p| p / 1_000_000.0);
-                    // Fan speed as percentage of max
-                    let fan_speed = match (parts[6].parse::<f64>(), parts[7].parse::<f64>()) {
-                        (Ok(fan), Ok(max)) if max > 0.0 => Some((fan / max) * 100.0),
-                        _ => None,
-                    };
-
-                    gpus.push(GpuStats {
-                        index,
-                        name: format!("AMD GPU {}", index),
-                        vendor: GpuVendor::Amd,
-                        utilization,
-                        memory_used,
-                        memory_total,
-                        memory_percent,
-                        temperature,
-                        power_draw,
-                        power_limit: None,
-                        fan_speed,
-                        encoder_util: None,
-                        decoder_util: None,
-                    });
-                }
-            }
-
-            if !gpus.is_empty() {
-                return Ok(GpuStatsResponse {
-                    success: true,
-                    gpus,
-                    error: None,
-                });
-            }
+            gpus.push(GpuStats {
+                index,
+                name,
+                vendor: GpuVendor::Nvidia,
+                utilization,
+                memory_used,
+                memory_total,
+                memory_percent,
+                temperature,
+                power_draw,
+                power_limit,
+                fan_speed,
+                encoder_util,
+                decoder_util,
+            });
         }
     }
 
-    // No GPU stats available
-    Ok(GpuStatsResponse {
+    (!gpus.is_empty()).then_some(gpus)
+}
+
+async fn query_amd_rocm_gpu_stats(client: &crate::ssh::SshClient) -> Option<Vec<GpuStats>> {
+    let output = client.execute_command(AMD_ROCM_GPU_STATS_CMD).await.ok()?;
+    let output = output.trim();
+    if output.is_empty() || !output.starts_with('{') {
+        return None;
+    }
+
+    let json = serde_json::from_str::<serde_json::Value>(output).ok()?;
+    let obj = json.as_object()?;
+    let mut gpus = Vec::new();
+
+    for (key, value) in obj {
+        if key.starts_with("card") {
+            let index = key.trim_start_matches("card").parse::<u32>().unwrap_or(0);
+
+            let utilization = value
+                .get("GPU use (%)")
+                .and_then(|v| v.as_str())
+                .and_then(|s| s.trim_end_matches('%').parse::<f64>().ok())
+                .unwrap_or(0.0);
+
+            let memory_used = value
+                .get("VRAM Total Used Memory (B)")
+                .and_then(|v| v.as_str())
+                .and_then(|s| s.parse::<u64>().ok())
+                .map(|b| b / (1024 * 1024)) // Convert to MiB
+                .unwrap_or(0);
+
+            let memory_total = value
+                .get("VRAM Total Memory (B)")
+                .and_then(|v| v.as_str())
+                .and_then(|s| s.parse::<u64>().ok())
+                .map(|b| b / (1024 * 1024))
+                .unwrap_or(1);
+
+            let memory_percent = if memory_total > 0 {
+                (memory_used as f64 / memory_total as f64) * 100.0
+            } else {
+                0.0
+            };
+
+            let temperature = value
+                .get("Temperature (Sensor edge) (C)")
+                .and_then(|v| v.as_str())
+                .and_then(|s| s.parse::<f64>().ok());
+
+            let power_draw = value
+                .get("Average Graphics Package Power (W)")
+                .and_then(|v| v.as_str())
+                .and_then(|s| s.parse::<f64>().ok());
+
+            let fan_speed = value
+                .get("Fan speed (%)")
+                .and_then(|v| v.as_str())
+                .and_then(|s| s.trim_end_matches('%').parse::<f64>().ok());
+
+            gpus.push(GpuStats {
+                index,
+                name: format!("AMD GPU {}", index),
+                vendor: GpuVendor::Amd,
+                utilization,
+                memory_used,
+                memory_total,
+                memory_percent,
+                temperature,
+                power_draw,
+                power_limit: None,
+                fan_speed,
+                encoder_util: None,
+                decoder_util: None,
+            });
+        }
+    }
+
+    (!gpus.is_empty()).then_some(gpus)
+}
+
+async fn query_amd_sysfs_gpu_stats(client: &crate::ssh::SshClient) -> Option<Vec<GpuStats>> {
+    let output = client.execute_command(AMD_SYSFS_GPU_STATS_CMD).await.ok()?;
+    let output = output.trim();
+    if output.is_empty() {
+        return None;
+    }
+
+    let mut gpus = Vec::new();
+    for line in output.lines() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let parts: Vec<&str> = line.split('|').collect();
+        if parts.len() >= 8 {
+            let index = parts[0].parse::<u32>().unwrap_or(0);
+            let utilization = parts[1].parse::<f64>().unwrap_or(0.0);
+            let memory_used = parts[2].parse::<u64>().unwrap_or(0) / (1024 * 1024); // bytes to MiB
+            let memory_total = parts[3].parse::<u64>().unwrap_or(1) / (1024 * 1024);
+            let memory_percent = if memory_total > 0 {
+                (memory_used as f64 / memory_total as f64) * 100.0
+            } else {
+                0.0
+            };
+
+            // Temperature is in millidegrees
+            let temperature = parts[4].parse::<f64>().ok().map(|t| t / 1000.0);
+            // Power is in microwatts
+            let power_draw = parts[5].parse::<f64>().ok().map(|p| p / 1_000_000.0);
+            // Fan speed as percentage of max
+            let fan_speed = match (parts[6].parse::<f64>(), parts[7].parse::<f64>()) {
+                (Ok(fan), Ok(max)) if max > 0.0 => Some((fan / max) * 100.0),
+                _ => None,
+            };
+
+            gpus.push(GpuStats {
+                index,
+                name: format!("AMD GPU {}", index),
+                vendor: GpuVendor::Amd,
+                utilization,
+                memory_used,
+                memory_total,
+                memory_percent,
+                temperature,
+                power_draw,
+                power_limit: None,
+                fan_speed,
+                encoder_util: None,
+                decoder_util: None,
+            });
+        }
+    }
+
+    (!gpus.is_empty()).then_some(gpus)
+}
+
+async fn query_gpu_stats_by_method(
+    client: &crate::ssh::SshClient,
+    method: &str,
+) -> Option<Vec<GpuStats>> {
+    match method {
+        "nvidia-smi" => query_nvidia_gpu_stats(client).await,
+        "rocm-smi" => query_amd_rocm_gpu_stats(client).await,
+        "sysfs" => query_amd_sysfs_gpu_stats(client).await,
+        _ => None,
+    }
+}
+
+fn no_gpu_stats_response() -> GpuStatsResponse {
+    GpuStatsResponse {
         success: false,
         gpus: Vec::new(),
         error: Some("No GPU detected or drivers not installed".to_string()),
-    })
+    }
+}
+
+/// Legacy uncached vendor probe chain (`nvidia-smi` -> `rocm-smi` -> `sysfs`).
+pub(crate) async fn collect_gpu_stats_individual(
+    client: &crate::ssh::SshClient,
+) -> GpuStatsResponse {
+    for method in ["nvidia-smi", "rocm-smi", "sysfs"] {
+        if let Some(gpus) = query_gpu_stats_by_method(client, method).await {
+            return GpuStatsResponse {
+                success: true,
+                gpus,
+                error: None,
+            };
+        }
+    }
+    no_gpu_stats_response()
+}
+
+/// Collect GPU stats using the per-connection cached backend when available.
+///
+/// On cache hit, runs only the cached backend (or returns immediately for `"none"`).
+/// On cache miss or transient backend failure, falls back once to the remaining
+/// vendor probe chain and updates the cache when a working backend succeeds.
+pub(crate) async fn collect_gpu_stats_with_cache(
+    client: &crate::ssh::SshClient,
+) -> GpuStatsResponse {
+    let cache = &client.gpu_cache;
+    if let Some(cached) = cache.working_method().await {
+        match cached.as_str() {
+            "none" => return no_gpu_stats_response(),
+            method @ ("nvidia-smi" | "rocm-smi" | "sysfs") => {
+                if let Some(gpus) = query_gpu_stats_by_method(client, method).await {
+                    return GpuStatsResponse {
+                        success: true,
+                        gpus,
+                        error: None,
+                    };
+                }
+                // Cached backend returned no data — fall back once to remaining backends.
+                for fallback in ["nvidia-smi", "rocm-smi", "sysfs"] {
+                    if fallback == method {
+                        continue;
+                    }
+                    if let Some(gpus) = query_gpu_stats_by_method(client, fallback).await {
+                        cache.record_working_method(fallback).await;
+                        return GpuStatsResponse {
+                            success: true,
+                            gpus,
+                            error: None,
+                        };
+                    }
+                }
+                return no_gpu_stats_response();
+            }
+            _ => {}
+        }
+    }
+
+    // Cache miss (or unrecognized method) — run full probe chain once and cache winner.
+    for method in ["nvidia-smi", "rocm-smi", "sysfs"] {
+        if let Some(gpus) = query_gpu_stats_by_method(client, method).await {
+            cache.record_working_method(method).await;
+            return GpuStatsResponse {
+                success: true,
+                gpus,
+                error: None,
+            };
+        }
+    }
+
+    no_gpu_stats_response()
+}
+
+#[tauri::command]
+pub async fn get_gpu_stats(
+    connection_id: String,
+    state: State<'_, Arc<ConnectionManager>>,
+) -> Result<GpuStatsResponse, String> {
+    let connection = state
+        .get_connection(&connection_id)
+        .await
+        .ok_or("Connection not found")?;
+
+    let client = connection.read().await;
+    Ok(collect_gpu_stats_with_cache(&client).await)
 }
 
 // ========== WebSocket Port ==========
@@ -5025,6 +5454,680 @@ up 2 days, 1 hour
         assert_eq!(baseline_stats.load_average, compound_stats.load_average);
 
         let _ = client.disconnect().await;
+    }
+
+    const SAMPLE_COMPOUND_GPU_NVIDIA_4X: &str = "\
+===RSHELL_GPU_DETECT_START===
+===RSHELL_GPU_METHOD===
+nvidia-smi
+===RSHELL_GPU_DATA===
+0, NVIDIA A100-SXM4-80GB, 550.54.15
+1, NVIDIA A100-SXM4-80GB, 550.54.15
+2, NVIDIA A100-SXM4-80GB, 550.54.15
+3, NVIDIA A100-SXM4-80GB, 550.54.15
+===RSHELL_GPU_CUDA===
+12.4
+===RSHELL_GPU_DETECT_END===
+";
+
+    const SAMPLE_COMPOUND_GPU_ROCM: &str = "\
+===RSHELL_GPU_DETECT_START===
+===RSHELL_GPU_METHOD===
+rocm-smi
+===RSHELL_GPU_DATA===
+========================= ROCm System Management Interface =========================
+GPU[0]		: Card series: Instinct MI250X
+GPU[0]		: Card model: 0x0b0c
+====================================================================================
+===RSHELL_GPU_DETECT_END===
+";
+
+    const SAMPLE_COMPOUND_GPU_SYSFS_2X: &str = "\
+===RSHELL_GPU_DETECT_START===
+===RSHELL_GPU_METHOD===
+sysfs
+===RSHELL_GPU_DATA===
+/sys/class/drm/card0/device/gpu_busy_percent
+/sys/class/drm/card1/device/gpu_busy_percent
+===RSHELL_GPU_DETECT_END===
+";
+
+    const SAMPLE_COMPOUND_GPU_NONE: &str = "\
+===RSHELL_GPU_DETECT_START===
+===RSHELL_GPU_METHOD===
+none
+===RSHELL_GPU_DETECT_END===
+";
+
+    const SAMPLE_COMPOUND_LOG_DISCOVERY: &str = "\
+===RSHELL_LOG_FILES===
+/var/log/syslog
+/var/log/auth.log
+/var/log/app with spaces.log
+/var/log/nginx/access.log
+===RSHELL_LOG_SIZES===
+1.2M\t/var/log/syslog
+48K\t/var/log/auth.log
+12K\t/var/log/app with spaces.log
+512K\t/var/log/nginx/access.log
+===RSHELL_LOG_SERVICES===
+UNIT
+sshd.service
+nginx.service
+===RSHELL_LOG_DOCKER===
+api-server\tUp 3 hours
+worker\tUp 2 days
+===RSHELL_LOG_END===
+";
+
+    const SAMPLE_AMD_ROCM_STATS_JSON: &str = r#"{
+  "card0": {
+    "GPU use (%)": "42%",
+    "VRAM Total Used Memory (B)": "4294967296",
+    "VRAM Total Memory (B)": "17179869184",
+    "Temperature (Sensor edge) (C)": "61.0",
+    "Average Graphics Package Power (W)": "185.5",
+    "Fan speed (%)": "35%"
+  }
+}"#;
+
+    const SAMPLE_AMD_SYSFS_STATS: &str = "\
+0|55|2147483648|8589934592|64000|125000000|1500|3000
+1|20|1073741824|8589934592|58000|90000000|1200|3000
+";
+
+    #[test]
+    fn framing_does_not_split_paths_or_gpu_names_containing_delimiters() {
+        let name = "/var/log/prefix===RSHELL_LOG_SIZES===suffix.log";
+        let logs = SAMPLE_COMPOUND_LOG_DISCOVERY
+            .replace("/var/log/syslog", name)
+            .replace('\n', "\r\n");
+        let found = parse_discover_log_sources_output(&logs).unwrap();
+        assert!(found
+            .iter()
+            .any(|s| s.path == name && s.size_human.is_some()));
+        let name = "NVIDIA ===RSHELL_GPU_DETECT_END=== A100";
+        let gpu = SAMPLE_COMPOUND_GPU_NVIDIA_4X.replace("NVIDIA A100-SXM4-80GB", name);
+        let found = parse_gpu_detection_compound_output(&gpu).unwrap();
+        assert_eq!(found.gpus[0].name, name);
+        assert_eq!(found.gpus[0].cuda_version.as_deref(), Some("12.4"));
+    }
+
+    #[test]
+    fn parse_gpu_detection_compound_output_handles_all_vendors_and_cpu_only() {
+        let nv = parse_gpu_detection_compound_output(SAMPLE_COMPOUND_GPU_NVIDIA_4X)
+            .expect("nvidia output should parse");
+        assert!(nv.available);
+        assert_eq!(nv.vendor, GpuVendor::Nvidia);
+        assert_eq!(nv.detection_method, "nvidia-smi");
+        assert_eq!(nv.gpus.len(), 4);
+        for (i, gpu) in nv.gpus.iter().enumerate() {
+            assert_eq!(gpu.index, i as u32);
+            assert_eq!(gpu.name, "NVIDIA A100-SXM4-80GB");
+            assert_eq!(gpu.driver_version.as_deref(), Some("550.54.15"));
+            assert_eq!(gpu.cuda_version.as_deref(), Some("12.4"));
+        }
+
+        let rocm = parse_gpu_detection_compound_output(SAMPLE_COMPOUND_GPU_ROCM)
+            .expect("rocm output should parse");
+        assert!(rocm.available);
+        assert_eq!(rocm.vendor, GpuVendor::Amd);
+        assert_eq!(rocm.detection_method, "rocm-smi");
+        assert_eq!(rocm.gpus.len(), 1);
+        assert_eq!(rocm.gpus[0].index, 0);
+        assert_eq!(rocm.gpus[0].name, "Card model");
+
+        let sysfs = parse_gpu_detection_compound_output(SAMPLE_COMPOUND_GPU_SYSFS_2X)
+            .expect("sysfs output should parse");
+        assert!(sysfs.available);
+        assert_eq!(sysfs.vendor, GpuVendor::Amd);
+        assert_eq!(sysfs.detection_method, "sysfs");
+        assert_eq!(sysfs.gpus.len(), 2);
+        assert_eq!(sysfs.gpus[0].name, "AMD GPU 0");
+        assert_eq!(sysfs.gpus[1].name, "AMD GPU 1");
+
+        let none = parse_gpu_detection_compound_output(SAMPLE_COMPOUND_GPU_NONE)
+            .expect("cpu-only output should parse");
+        assert!(!none.available);
+        assert_eq!(none.vendor, GpuVendor::Unknown);
+        assert_eq!(none.detection_method, "none");
+        assert!(none.gpus.is_empty());
+
+        // Non-POSIX / malformed output returns None so caller falls back safely.
+        assert!(parse_gpu_detection_compound_output(
+            "'printf' is not recognized as an internal or external command.\r\n"
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn parse_discover_log_sources_output_handles_spaces_missing_tools_and_sorting() {
+        let sources = parse_discover_log_sources_output(SAMPLE_COMPOUND_LOG_DISCOVERY)
+            .expect("compound log output should parse");
+
+        // Files sorted by category then name, followed by journals, followed by docker.
+        let ids: Vec<&str> = sources.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            vec![
+                "file:/var/log/nginx/access.log",
+                "file:/var/log/app with spaces.log",
+                "file:/var/log/auth.log",
+                "file:/var/log/syslog",
+                "journal:nginx.service",
+                "journal:sshd.service",
+                "docker:api-server",
+                "docker:worker",
+            ]
+        );
+        assert_eq!(sources[0].category, "application");
+        assert_eq!(sources[0].size_human.as_deref(), Some("512K"));
+        assert_eq!(sources[1].category, "application");
+        assert_eq!(sources[1].size_human.as_deref(), Some("12K"));
+        assert_eq!(sources[2].category, "auth");
+        assert_eq!(sources[3].category, "system");
+        assert_eq!(sources[4].name, "nginx");
+        assert_eq!(sources[6].size_human.as_deref(), Some("Up 3 hours"));
+
+        // Missing systemctl and docker (or docker daemon unavailable).
+        let minimal = "\
+===RSHELL_LOG_FILES===
+/var/log/kern.log
+===RSHELL_LOG_SIZES===
+8.0K\t/var/log/kern.log
+===RSHELL_LOG_SERVICES===
+===RSHELL_LOG_DOCKER===
+Cannot connect to the Docker daemon
+===RSHELL_LOG_END===
+";
+        let min_sources =
+            parse_discover_log_sources_output(minimal).expect("minimal output should parse");
+        assert_eq!(min_sources.len(), 1);
+        assert_eq!(min_sources[0].id, "file:/var/log/kern.log");
+        assert_eq!(min_sources[0].category, "kernel");
+        assert_eq!(min_sources[0].size_human.as_deref(), Some("8.0K"));
+
+        // Non-POSIX output returns None so caller falls back safely.
+        assert!(parse_discover_log_sources_output("'sh' is not recognized\r\n").is_none());
+    }
+
+    #[tokio::test]
+    async fn detect_gpu_opens_one_channel_per_vendor_and_reuses_cache() {
+        let scenarios: [(&str, &str, bool, &str, usize); 4] = [
+            (
+                "conn-nv",
+                SAMPLE_COMPOUND_GPU_NVIDIA_4X,
+                true,
+                "nvidia-smi",
+                4,
+            ),
+            ("conn-rocm", SAMPLE_COMPOUND_GPU_ROCM, true, "rocm-smi", 1),
+            ("conn-sysfs", SAMPLE_COMPOUND_GPU_SYSFS_2X, true, "sysfs", 2),
+            ("conn-none", SAMPLE_COMPOUND_GPU_NONE, false, "none", 0),
+        ];
+
+        for (_conn_id, payload, expected_avail, expected_method, expected_len) in scenarios {
+            let payload_owned = payload.to_string();
+            let (mut client, state) =
+                spawn_stats_test_server(std::time::Duration::ZERO, move |_cmd| {
+                    (payload_owned.clone(), 0)
+                })
+                .await;
+
+            let first = detect_gpu_with_cache(&client).await;
+            assert_eq!(
+                state
+                    .channel_opens
+                    .load(std::sync::atomic::Ordering::SeqCst),
+                1,
+                "detect_gpu for {} must open exactly 1 SSH channel",
+                expected_method
+            );
+            assert_eq!(first.available, expected_avail);
+            assert_eq!(first.detection_method, expected_method);
+            assert_eq!(first.gpus.len(), expected_len);
+
+            // Second call on the same connection reuses cache with 0 extra SSH channels.
+            let second = detect_gpu_with_cache(&client).await;
+            assert_eq!(second, first);
+            assert_eq!(
+                state
+                    .channel_opens
+                    .load(std::sync::atomic::Ordering::SeqCst),
+                1,
+                "cached detect_gpu for {} must open 0 additional SSH channels",
+                expected_method
+            );
+
+            let _ = client.disconnect().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn detect_gpu_non_posix_falls_back_gracefully() {
+        let (mut client, state) = spawn_stats_test_server(std::time::Duration::ZERO, |cmd| {
+            if cmd.contains(GPU_DETECT_MARKER_START) {
+                (
+                    "'sh' is not recognized as an internal or external command.\r\n".to_string(),
+                    1,
+                )
+            } else {
+                (String::new(), 1)
+            }
+        })
+        .await;
+
+        let result = detect_gpu_uncached(&client).await;
+        assert!(!result.available);
+        assert_eq!(result.detection_method, "none");
+        // 1 compound attempt + 3 individual vendor probes (nvidia, rocm, sysfs).
+        assert_eq!(
+            state
+                .channel_opens
+                .load(std::sync::atomic::Ordering::SeqCst),
+            4
+        );
+
+        let _ = client.disconnect().await;
+    }
+
+    #[tokio::test]
+    async fn get_gpu_stats_uses_one_channel_when_cached_and_recovers_on_miss_or_failure() {
+        // 1. Cached AMD rocm-smi opens 1 SSH channel per poll.
+        let (mut rocm_client, rocm_state) =
+            spawn_stats_test_server(std::time::Duration::ZERO, |cmd| {
+                if cmd.contains("rocm-smi") {
+                    (SAMPLE_AMD_ROCM_STATS_JSON.to_string(), 0)
+                } else {
+                    (String::new(), 1)
+                }
+            })
+            .await;
+        rocm_client
+            .gpu_cache
+            .get_or_init(|| async {
+                parse_gpu_detection_compound_output(SAMPLE_COMPOUND_GPU_ROCM).unwrap()
+            })
+            .await;
+        let rocm_resp = collect_gpu_stats_with_cache(&rocm_client).await;
+        assert!(rocm_resp.success);
+        assert_eq!(rocm_resp.gpus.len(), 1);
+        assert_eq!(
+            rocm_state
+                .channel_opens
+                .load(std::sync::atomic::Ordering::SeqCst),
+            1
+        );
+        let _ = rocm_client.disconnect().await;
+
+        // 2. Cached AMD sysfs opens 1 SSH channel per poll.
+        let (mut sysfs_client, sysfs_state) =
+            spawn_stats_test_server(std::time::Duration::ZERO, |cmd| {
+                if cmd.contains("gpu_busy_percent") {
+                    (SAMPLE_AMD_SYSFS_STATS.to_string(), 0)
+                } else {
+                    (String::new(), 1)
+                }
+            })
+            .await;
+        sysfs_client
+            .gpu_cache
+            .get_or_init(|| async {
+                parse_gpu_detection_compound_output(SAMPLE_COMPOUND_GPU_SYSFS_2X).unwrap()
+            })
+            .await;
+        let sysfs_resp = collect_gpu_stats_with_cache(&sysfs_client).await;
+        assert!(sysfs_resp.success);
+        assert_eq!(sysfs_resp.gpus.len(), 2);
+        assert_eq!(
+            sysfs_state
+                .channel_opens
+                .load(std::sync::atomic::Ordering::SeqCst),
+            1
+        );
+        let _ = sysfs_client.disconnect().await;
+
+        // 3. Cached "none" opens 0 SSH channels.
+        let (mut cpu_client, cpu_state) =
+            spawn_stats_test_server(std::time::Duration::ZERO, |_cmd| (String::new(), 1)).await;
+        cpu_client
+            .gpu_cache
+            .get_or_init(|| async {
+                parse_gpu_detection_compound_output(SAMPLE_COMPOUND_GPU_NONE).unwrap()
+            })
+            .await;
+        let cpu_resp = collect_gpu_stats_with_cache(&cpu_client).await;
+        assert!(!cpu_resp.success);
+        assert_eq!(
+            cpu_state
+                .channel_opens
+                .load(std::sync::atomic::Ordering::SeqCst),
+            0
+        );
+        let _ = cpu_client.disconnect().await;
+
+        // 4. Cache miss probes once, caches winning backend, and next poll opens 1 channel.
+        let (mut miss_client, miss_state) =
+            spawn_stats_test_server(std::time::Duration::ZERO, |cmd| {
+                if cmd.contains("gpu_busy_percent") {
+                    (SAMPLE_AMD_SYSFS_STATS.to_string(), 0)
+                } else {
+                    (String::new(), 1)
+                }
+            })
+            .await;
+        let miss_resp = collect_gpu_stats_with_cache(&miss_client).await;
+        assert!(miss_resp.success);
+        assert_eq!(
+            miss_client.gpu_cache.working_method().await.unwrap(),
+            "sysfs"
+        );
+        let after_miss = miss_state
+            .channel_opens
+            .load(std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(after_miss, 3);
+        let next_resp = collect_gpu_stats_with_cache(&miss_client).await;
+        assert!(next_resp.success);
+        assert_eq!(
+            miss_state
+                .channel_opens
+                .load(std::sync::atomic::Ordering::SeqCst)
+                - after_miss,
+            1
+        );
+        let _ = miss_client.disconnect().await;
+
+        // 5. Transient failure of cached backend falls back once and updates cache.
+        let (mut fb_client, fb_state) = spawn_stats_test_server(std::time::Duration::ZERO, |cmd| {
+            if cmd.contains("gpu_busy_percent") {
+                (SAMPLE_AMD_SYSFS_STATS.to_string(), 0)
+            } else {
+                (String::new(), 1)
+            }
+        })
+        .await;
+        fb_client
+            .gpu_cache
+            .get_or_init(|| async {
+                parse_gpu_detection_compound_output(SAMPLE_COMPOUND_GPU_ROCM).unwrap()
+            })
+            .await;
+        let fb_resp = collect_gpu_stats_with_cache(&fb_client).await;
+        assert!(fb_resp.success);
+        assert_eq!(fb_client.gpu_cache.working_method().await.unwrap(), "sysfs");
+        let after_fb = fb_state
+            .channel_opens
+            .load(std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(after_fb, 3); // rocm-smi (cached, failed) -> nvidia-smi -> sysfs
+        let steady_resp = collect_gpu_stats_with_cache(&fb_client).await;
+        assert!(steady_resp.success);
+        assert_eq!(
+            fb_state
+                .channel_opens
+                .load(std::sync::atomic::Ordering::SeqCst)
+                - after_fb,
+            1
+        );
+        let _ = fb_client.disconnect().await;
+    }
+
+    #[tokio::test]
+    async fn discover_log_sources_uses_one_channel_and_falls_back_on_non_posix() {
+        let (mut client, state) = spawn_stats_test_server(std::time::Duration::ZERO, |_cmd| {
+            (SAMPLE_COMPOUND_LOG_DISCOVERY.to_string(), 0)
+        })
+        .await;
+
+        let sources = collect_log_sources(&client).await;
+        assert_eq!(
+            state
+                .channel_opens
+                .load(std::sync::atomic::Ordering::SeqCst),
+            1
+        );
+        assert_eq!(sources.len(), 8);
+        let _ = client.disconnect().await;
+
+        // Non-POSIX rejection falls back to individual probes cleanly.
+        let (mut win_client, win_state) =
+            spawn_stats_test_server(std::time::Duration::ZERO, |cmd| {
+                if cmd.contains(LOG_DISCOVER_MARKER_FILES) {
+                    ("'sh' is not recognized\r\n".to_string(), 1)
+                } else {
+                    (String::new(), 1)
+                }
+            })
+            .await;
+        let win_sources = collect_log_sources(&win_client).await;
+        assert!(win_sources.is_empty());
+        // 1 compound attempt + 3 individual probes (find, systemctl, docker; du skipped when no files).
+        assert_eq!(
+            win_state
+                .channel_opens
+                .load(std::sync::atomic::Ordering::SeqCst),
+            4
+        );
+        let _ = win_client.disconnect().await;
+    }
+
+    #[tokio::test]
+    async fn compound_ssh_probes_rtt_benchmark_150ms() {
+        let rtt = std::time::Duration::from_millis(150);
+
+        // 1. detect_gpu (4 NVIDIA GPUs): baseline 5 channels (1 + 4 CUDA calls) vs compound 1 channel.
+        let (mut nv_client, nv_state) = spawn_stats_test_server(rtt, |cmd| {
+            if cmd.contains(GPU_DETECT_MARKER_START) {
+                (SAMPLE_COMPOUND_GPU_NVIDIA_4X.to_string(), 0)
+            } else if cmd.contains("--query-gpu=index,name,driver_version") {
+                (
+                    "/usr/bin/nvidia-smi\n\
+0, NVIDIA A100-SXM4-80GB, 550.54.15\n\
+1, NVIDIA A100-SXM4-80GB, 550.54.15\n\
+2, NVIDIA A100-SXM4-80GB, 550.54.15\n\
+3, NVIDIA A100-SXM4-80GB, 550.54.15\n"
+                        .to_string(),
+                    0,
+                )
+            } else if cmd.contains("CUDA Version") {
+                ("12.4\n".to_string(), 0)
+            } else {
+                (String::new(), 1)
+            }
+        })
+        .await;
+
+        let b_ch = nv_state
+            .channel_opens
+            .load(std::sync::atomic::Ordering::SeqCst);
+        let b_t0 = std::time::Instant::now();
+        let nv_baseline = detect_gpu_individual(&nv_client).await;
+        let nv_baseline_elapsed = b_t0.elapsed();
+        let nv_baseline_channels = nv_state
+            .channel_opens
+            .load(std::sync::atomic::Ordering::SeqCst)
+            - b_ch;
+
+        let c_ch = nv_state
+            .channel_opens
+            .load(std::sync::atomic::Ordering::SeqCst);
+        let c_t0 = std::time::Instant::now();
+        let nv_compound = detect_gpu_uncached(&nv_client).await;
+        let nv_compound_elapsed = c_t0.elapsed();
+        let nv_compound_channels = nv_state
+            .channel_opens
+            .load(std::sync::atomic::Ordering::SeqCst)
+            - c_ch;
+
+        let nv_reduction =
+            (1.0 - (nv_compound_elapsed.as_secs_f64() / nv_baseline_elapsed.as_secs_f64())) * 100.0;
+        eprintln!(
+            "detect_gpu (4x NVIDIA) 150ms RTT: baseline={} ch ({:?}), compound={} ch ({:?}), reduction={:.1}%",
+            nv_baseline_channels, nv_baseline_elapsed, nv_compound_channels, nv_compound_elapsed, nv_reduction
+        );
+        assert_eq!(nv_baseline_channels, 5);
+        assert_eq!(nv_compound_channels, 1);
+        assert_eq!(nv_baseline, nv_compound);
+        let _ = nv_client.disconnect().await;
+
+        // 2. detect_gpu (AMD sysfs): baseline 4 channels vs compound 1 channel.
+        let (mut amd_det_client, amd_det_state) = spawn_stats_test_server(rtt, |cmd| {
+            if cmd.contains(GPU_DETECT_MARKER_START) {
+                (SAMPLE_COMPOUND_GPU_SYSFS_2X.to_string(), 0)
+            } else if cmd.contains("head -1") && cmd.contains("gpu_busy_percent") {
+                (
+                    "/sys/class/drm/card0/device/gpu_busy_percent\n".to_string(),
+                    0,
+                )
+            } else if cmd.contains("wc -l") && cmd.contains("gpu_busy_percent") {
+                ("2\n".to_string(), 0)
+            } else {
+                (String::new(), 1)
+            }
+        })
+        .await;
+
+        let b_ch = amd_det_state
+            .channel_opens
+            .load(std::sync::atomic::Ordering::SeqCst);
+        let b_t0 = std::time::Instant::now();
+        let amd_det_baseline = detect_gpu_individual(&amd_det_client).await;
+        let amd_det_baseline_elapsed = b_t0.elapsed();
+        let amd_det_baseline_channels = amd_det_state
+            .channel_opens
+            .load(std::sync::atomic::Ordering::SeqCst)
+            - b_ch;
+
+        let c_ch = amd_det_state
+            .channel_opens
+            .load(std::sync::atomic::Ordering::SeqCst);
+        let c_t0 = std::time::Instant::now();
+        let amd_det_compound = detect_gpu_uncached(&amd_det_client).await;
+        let amd_det_compound_elapsed = c_t0.elapsed();
+        let amd_det_compound_channels = amd_det_state
+            .channel_opens
+            .load(std::sync::atomic::Ordering::SeqCst)
+            - c_ch;
+
+        let amd_det_reduction = (1.0
+            - (amd_det_compound_elapsed.as_secs_f64() / amd_det_baseline_elapsed.as_secs_f64()))
+            * 100.0;
+        eprintln!(
+            "detect_gpu (AMD sysfs) 150ms RTT: baseline={} ch ({:?}), compound={} ch ({:?}), reduction={:.1}%",
+            amd_det_baseline_channels, amd_det_baseline_elapsed, amd_det_compound_channels, amd_det_compound_elapsed, amd_det_reduction
+        );
+        assert_eq!(amd_det_baseline_channels, 4);
+        assert_eq!(amd_det_compound_channels, 1);
+        assert_eq!(amd_det_baseline, amd_det_compound);
+        let _ = amd_det_client.disconnect().await;
+
+        // 3. get_gpu_stats (AMD sysfs): baseline 3 channels vs cached 1 channel.
+        let (mut stats_client, stats_state) = spawn_stats_test_server(rtt, |cmd| {
+            if cmd.contains("gpu_busy_percent") {
+                (SAMPLE_AMD_SYSFS_STATS.to_string(), 0)
+            } else {
+                (String::new(), 1)
+            }
+        })
+        .await;
+        stats_client
+            .gpu_cache
+            .get_or_init(|| async { amd_det_compound.clone() })
+            .await;
+
+        let b_ch = stats_state
+            .channel_opens
+            .load(std::sync::atomic::Ordering::SeqCst);
+        let b_t0 = std::time::Instant::now();
+        let stats_baseline = collect_gpu_stats_individual(&stats_client).await;
+        let stats_baseline_elapsed = b_t0.elapsed();
+        let stats_baseline_channels = stats_state
+            .channel_opens
+            .load(std::sync::atomic::Ordering::SeqCst)
+            - b_ch;
+
+        let c_ch = stats_state
+            .channel_opens
+            .load(std::sync::atomic::Ordering::SeqCst);
+        let c_t0 = std::time::Instant::now();
+        let stats_cached = collect_gpu_stats_with_cache(&stats_client).await;
+        let stats_cached_elapsed = c_t0.elapsed();
+        let stats_cached_channels = stats_state
+            .channel_opens
+            .load(std::sync::atomic::Ordering::SeqCst)
+            - c_ch;
+
+        let stats_reduction = (1.0
+            - (stats_cached_elapsed.as_secs_f64() / stats_baseline_elapsed.as_secs_f64()))
+            * 100.0;
+        eprintln!(
+            "get_gpu_stats (AMD sysfs) 150ms RTT: baseline={} ch ({:?}), cached={} ch ({:?}), reduction={:.1}%",
+            stats_baseline_channels, stats_baseline_elapsed, stats_cached_channels, stats_cached_elapsed, stats_reduction
+        );
+        assert_eq!(stats_baseline_channels, 3);
+        assert_eq!(stats_cached_channels, 1);
+        assert_eq!(stats_baseline.success, stats_cached.success);
+        assert_eq!(stats_baseline.gpus, stats_cached.gpus);
+        let _ = stats_client.disconnect().await;
+
+        // 4. discover_log_sources: baseline 4 channels vs compound 1 channel.
+        let (mut log_client, log_state) = spawn_stats_test_server(rtt, |cmd| {
+            if cmd.contains(LOG_DISCOVER_MARKER_FILES) {
+                (SAMPLE_COMPOUND_LOG_DISCOVERY.to_string(), 0)
+            } else if cmd.contains("find /var/log") {
+                (
+                    "/var/log/syslog\n/var/log/auth.log\n/var/log/app with spaces.log\n/var/log/nginx/access.log\n"
+                        .to_string(),
+                    0,
+                )
+            } else if cmd.contains("du -h") {
+                (
+                    "1.2M\t/var/log/syslog\n48K\t/var/log/auth.log\n12K\t/var/log/app with spaces.log\n512K\t/var/log/nginx/access.log\n"
+                        .to_string(),
+                    0,
+                )
+            } else if cmd.contains("systemctl list-units") {
+                ("UNIT\nsshd.service\nnginx.service\n".to_string(), 0)
+            } else if cmd.contains("docker ps") {
+                ("api-server\tUp 3 hours\nworker\tUp 2 days\n".to_string(), 0)
+            } else {
+                (String::new(), 1)
+            }
+        })
+        .await;
+
+        let b_ch = log_state
+            .channel_opens
+            .load(std::sync::atomic::Ordering::SeqCst);
+        let b_t0 = std::time::Instant::now();
+        let log_baseline = discover_log_sources_individual(&log_client).await;
+        let log_baseline_elapsed = b_t0.elapsed();
+        let log_baseline_channels = log_state
+            .channel_opens
+            .load(std::sync::atomic::Ordering::SeqCst)
+            - b_ch;
+
+        let c_ch = log_state
+            .channel_opens
+            .load(std::sync::atomic::Ordering::SeqCst);
+        let c_t0 = std::time::Instant::now();
+        let log_compound = collect_log_sources(&log_client).await;
+        let log_compound_elapsed = c_t0.elapsed();
+        let log_compound_channels = log_state
+            .channel_opens
+            .load(std::sync::atomic::Ordering::SeqCst)
+            - c_ch;
+
+        let log_reduction = (1.0
+            - (log_compound_elapsed.as_secs_f64() / log_baseline_elapsed.as_secs_f64()))
+            * 100.0;
+        eprintln!(
+            "discover_log_sources 150ms RTT: baseline={} ch ({:?}), compound={} ch ({:?}), reduction={:.1}%",
+            log_baseline_channels, log_baseline_elapsed, log_compound_channels, log_compound_elapsed, log_reduction
+        );
+        assert_eq!(log_baseline_channels, 4);
+        assert_eq!(log_compound_channels, 1);
+        assert_eq!(log_baseline, log_compound);
+        let _ = log_client.disconnect().await;
     }
 }
 
