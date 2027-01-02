@@ -47,16 +47,22 @@ function ConfirmDialog({
   const [isConfirming, setIsConfirming] = React.useState(false);
   const previousFocusRef = React.useRef<HTMLElement | null>(null);
 
-  React.useEffect(() => {
+  const session = React.useRef(0);
+  const inFlight = React.useRef(false);
+  const [error, setError] = React.useState<string | null>(null);
+  React.useLayoutEffect(() => {
+    inFlight.current = false;
     if (open) {
       setIsConfirming(false);
+      setError(null);
     }
+    return () => { session.current++; };
   }, [open]);
 
   const isBusy = pending || isConfirming;
 
   const handleOpenChange = (nextOpen: boolean) => {
-    if (!nextOpen && isBusy) return;
+    if (!nextOpen && (pending || inFlight.current)) return;
     onOpenChange(nextOpen);
   };
 
@@ -64,14 +70,22 @@ function ConfirmDialog({
     event: React.MouseEvent<HTMLButtonElement>,
   ) => {
     event.preventDefault();
-    if (isBusy) return;
+    if (pending || inFlight.current) return;
+    const owner = session.current;
+    inFlight.current = true;
+    setError(null);
 
     setIsConfirming(true);
     try {
       await onConfirm();
-      onOpenChange(false);
+      if (session.current === owner) onOpenChange(false);
+    } catch (err) {
+      if (session.current === owner) setError(err instanceof Error ? err.message : String(err));
     } finally {
-      setIsConfirming(false);
+      if (session.current === owner) {
+        inFlight.current = false;
+        setIsConfirming(false);
+      }
     }
   };
 
@@ -98,6 +112,7 @@ function ConfirmDialog({
           <AlertDialogTitle>{title}</AlertDialogTitle>
           <AlertDialogDescription>{description}</AlertDialogDescription>
         </AlertDialogHeader>
+        {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
         <AlertDialogFooter>
           <AlertDialogCancel
             disabled={isBusy}

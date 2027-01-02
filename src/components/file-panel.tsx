@@ -134,6 +134,12 @@ export const FilePanel = forwardRef<FilePanelRef, FilePanelProps>(
     >(null);
     const promptReturnFocusRef = useRef<HTMLElement | null>(null);
     const pendingRenamedEntryRef = useRef<string | null>(null);
+    // Opening a non-blocking prompt authorizes only the original panel target.
+    const promptEpoch = useRef(0);
+    React.useLayoutEffect(() => {
+      setPromptState(null);
+      return () => { promptEpoch.current++; };
+    }, [currentPath, mode, disabled, onRename, onCreateDirectory]);
     const [loading, setLoading] = useState(false);
     const [showOverlay, setShowOverlay] = useState(false);
     const overlayTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -395,13 +401,15 @@ export const FilePanel = forwardRef<FilePanelRef, FilePanelProps>(
 
     const submitRename = async (oldName: string, rawNewName: string) => {
       if (!onRename) return;
-      const newName = rawNewName.trim();
-      if (!newName || newName === oldName) return;
+      const epoch = promptEpoch.current;
+      const newName = rawNewName;
+      if (!newName.trim() || newName === oldName) return;
       try {
         await onRename(
           pathJoin(currentPath, oldName),
           pathJoin(currentPath, newName),
         );
+        if (promptEpoch.current !== epoch) return;
         pendingRenamedEntryRef.current = newName;
         toast.success(t('filePanel.toast.renamed'), { description: `${oldName} → ${newName}` });
         loadDirectory(currentPath);
@@ -423,10 +431,12 @@ export const FilePanel = forwardRef<FilePanelRef, FilePanelProps>(
 
     const submitCreateDir = async (rawName: string) => {
       if (!onCreateDirectory) return;
-      const name = rawName.trim();
-      if (!name) return;
+      const epoch = promptEpoch.current;
+      const name = rawName;
+      if (!name.trim()) return;
       try {
         await onCreateDirectory(pathJoin(currentPath, name));
+        if (promptEpoch.current !== epoch) return;
         toast.success(t('filePanel.toast.directoryCreated'), { description: name });
         loadDirectory(currentPath);
       } catch (err) {
@@ -1030,7 +1040,7 @@ export const FilePanel = forwardRef<FilePanelRef, FilePanelProps>(
                 ? t('filePanel.prompt.nameRequired')
                 : t('filePanel.prompt.directoryNameRequired');
             }
-            if (promptState?.mode === "rename" && trimmed === promptState.oldName) {
+            if (promptState?.mode === "rename" && value === promptState.oldName) {
               return t('filePanel.prompt.nameUnchanged');
             }
             return null;

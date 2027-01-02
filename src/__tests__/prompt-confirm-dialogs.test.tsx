@@ -203,6 +203,20 @@ describe('PromptDialog shared primitive', () => {
 });
 
 describe('ConfirmDialog shared primitive', () => {
+  it('focuses the safe action and keeps a rejected confirmation retryable', async () => {
+    const onConfirm = vi.fn().mockRejectedValueOnce(new Error('Could not reset'));
+    const onOpenChange = vi.fn();
+    render(<ConfirmDialog open title="Reset?" description="Cannot undo" onConfirm={onConfirm}
+      variant="destructive" cancelLabel="Keep" confirmLabel="Proceed" onOpenChange={onOpenChange}/>);
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', {name: 'Keep'})));
+    fireEvent.click(screen.getByRole('button', {name:'Proceed'}));
+    expect((await screen.findByRole('alert')).textContent).toBe('Could not reset');
+    expect(onOpenChange).not.toHaveBeenCalledWith(false);
+    fireEvent.click(screen.getByRole('button', {name:'Proceed'}));
+    await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
+    expect(onConfirm).toHaveBeenCalledTimes(2);
+  });
+
   it('exposes alertdialog role, supports destructive variant, Escape dismissal, and focus restoration', async () => {
     const onConfirm = vi.fn();
 
@@ -259,6 +273,38 @@ describe('IntegratedFileBrowser prompt flows', () => {
       if (cmd === 'create_directory' || cmd === 'create_file') return true;
       return null;
     });
+  });
+
+  it('cancels an open create prompt on session change, even at the same path', async () => {
+    const view = render(<IntegratedFileBrowser connectionId="session-A" isConnected />);
+    fireEvent.click(screen.getByRole('button', {name: 'New Folder'}));
+    const input = screen.getByLabelText('Folder name');
+    fireEvent.change(input, {target: {value: 'for-A'}});
+    view.rerender(<IntegratedFileBrowser connectionId="session-B" isConnected />);
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(mocks.invoke.mock.calls.some(([cmd]) => cmd === 'create_directory')).toBe(false);
+  });
+
+  it('does not refresh a stale session or close the next prompt on completion', async () => {
+    let finish!: () => void;
+    mocks.invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === 'create_directory') return new Promise<void>(res => { finish = res; });
+      return [];
+    });
+    const view = render(<IntegratedFileBrowser connectionId="async-A" isConnected />);
+    fireEvent.click(screen.getByRole('button', {name: 'New Folder'}));
+    const input = screen.getByLabelText('Folder name');
+    fireEvent.change(input, {target: {value: 'kept space '}});
+    fireEvent.submit(input.closest('form')!);
+    expect(mocks.invoke).toHaveBeenCalledWith('create_directory', {connectionId: 'async-A', path:'/home/kept space '});
+    view.rerender(<IntegratedFileBrowser connectionId="async-B" isConnected />);
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    fireEvent.click(screen.getByRole('button', {name: 'New Folder'}));
+    fireEvent.change(screen.getByLabelText('Folder name'), {target: {value: 'for-B'}});
+    mocks.invoke.mockClear();
+    await act(async () => { finish(); });
+    expect((screen.getByLabelText('Folder name') as HTMLInputElement).value).toBe('for-B');
+    expect(mocks.invoke).not.toHaveBeenCalledWith('list_files', expect.objectContaining({connectionId: 'async-A'}));
   });
 
   it('opens PromptDialog for New Folder from toolbar, submits via Enter, and restores focus on Escape', async () => {
@@ -343,6 +389,22 @@ describe('FilePanel prompt flows', () => {
       permissions: '-rw-r--r--',
     },
   ];
+
+  it('invalidates rename when directory changes behind the modal', async () => {
+    const panel = React.createRef<import('@/components/file-panel').FilePanelRef>();
+    const onLoadDirectory = vi.fn().mockResolvedValue(sampleEntries);
+    const onRename = vi.fn();
+    render(<FilePanel ref={panel} mode="remote" label="Remote" isActive initialPath="/first"
+      onLoadDirectory={onLoadDirectory} onRename={onRename} onFocus={vi.fn()}/>);
+    const actions = await screen.findByRole('button', {name: 'Actions for readme.md'});
+    fireEvent.keyDown(actions, {key: 'Enter'});
+    fireEvent.click(await screen.findByRole('menuitem', {name: 'Rename'}));
+    await screen.findByRole('dialog');
+    await act(async () => {panel.current!.navigateTo('/second');});
+    expect(panel.current!.getCurrentPath()).toBe('/second');
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(onRename).not.toHaveBeenCalled();
+  });
 
   it('opens pre-filled PromptDialog for Rename, validates empty/unchanged, submits, and restores focus to row on Escape', async () => {
     const promptSpy = vi.spyOn(window, 'prompt').mockImplementation(() => null);

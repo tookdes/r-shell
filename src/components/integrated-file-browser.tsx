@@ -229,6 +229,11 @@ export function IntegratedFileBrowser({ connectionId, host: _host, isConnected, 
   const [deletingFile, setDeletingFile] = useState<FileItem | null>(null);
   const [promptDialogMode, setPromptDialogMode] = useState<'folder' | 'file' | null>(null);
   const promptReturnFocusRef = useRef<HTMLElement | null>(null);
+  const promptEpoch = useRef(0);
+  React.useLayoutEffect(() => {
+    setPromptDialogMode(null);
+    return () => { promptEpoch.current++; };
+  }, [connectionId, currentPath, isConnected]);
   const browserRootRef = useRef<HTMLDivElement>(null);
   const [directoryTransfer, setDirectoryTransfer] = useState<{
     sourcePath: string;
@@ -388,7 +393,8 @@ export function IntegratedFileBrowser({ connectionId, host: _host, isConnected, 
   // Keyboard shortcuts
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (isEditableTarget(event.target)) {
+      if (isEditableTarget(event.target) ||
+          (event.target instanceof Element && event.target.closest('[role="dialog"],[role="alertdialog"]'))) {
         return;
       }
 
@@ -1140,14 +1146,16 @@ export function IntegratedFileBrowser({ connectionId, host: _host, isConnected, 
   };
 
   const handleCreateFolderSubmit = async (rawName: string) => {
-    const folderName = rawName.trim();
-    if (!folderName) return;
+    const epoch = promptEpoch.current;
+    const folderName = rawName;
+    if (!isConnected || !folderName.trim()) return;
     try {
       const folderPath = remoteChildPath(currentPath, folderName);
       await invoke<boolean>('create_directory', {
         connectionId,
         path: folderPath
       });
+      if (promptEpoch.current !== epoch) return;
       toast.success(t('fileBrowser.toast.folderCreated', { name: folderName }));
       void loadFiles();
     } catch (error) {
@@ -1294,8 +1302,9 @@ export function IntegratedFileBrowser({ connectionId, host: _host, isConnected, 
   };
 
   const handleNewFileSubmit = async (rawName: string) => {
-    const fileName = rawName.trim();
-    if (!fileName) return;
+    const epoch = promptEpoch.current;
+    const fileName = rawName;
+    if (!isConnected || !fileName.trim()) return;
     try {
       const filePath = remoteChildPath(currentPath, fileName);
       await invoke<boolean>('create_file', {
@@ -1303,6 +1312,7 @@ export function IntegratedFileBrowser({ connectionId, host: _host, isConnected, 
         path: filePath,
         content: ''
       });
+      if (promptEpoch.current !== epoch) return;
       toast.success(t('fileBrowser.toast.fileCreated', { name: fileName }));
       void loadFiles();
     } catch (error) {
