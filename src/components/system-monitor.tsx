@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useId } from 'react';
 import { useTranslation, Trans } from 'react-i18next';
 import { invoke } from '@tauri-apps/api/core';
 import { withRetry, CancelledError } from '@/lib/async-retry';
@@ -9,7 +9,8 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '.
 import { Progress } from './ui/progress';
 import { Badge } from './ui/badge';
 import { ScrollArea } from './ui/scroll-area';
-import { LineChart, Line, AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, ReferenceLine } from 'recharts';
+import { LineChart, Line, AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip, ReferenceLine } from 'recharts';
+import { AccessibleChartFrame } from './ui/accessible-chart-frame';
 import { IconButton } from './ui/icon-button';
 import { SortableColumnHeader } from './ui/sortable-column-header';
 import {
@@ -103,7 +104,7 @@ interface GpuStats {
   memory_used: number;      // MiB
   memory_total: number;     // MiB
   memory_percent: number;
-  temperature?: number;     // Celsius
+  temperature?: number | null;     // Celsius
   power_draw?: number;      // Watts
   power_limit?: number;     // Watts
   fan_speed?: number;       // %
@@ -122,7 +123,7 @@ interface GpuHistoryData {
   time: string;
   utilization: number;
   memory: number;
-  temperature?: number;
+  temperature?: number | null;
   timestamp: number;
 }
 
@@ -156,8 +157,17 @@ const getProgressColor = (usage: number): string => {
   return '[&>div]:bg-green-500';
 };
 
+const formatBandwidthKbps = (kbps: number): string => {
+  const absValue = Math.abs(kbps);
+  if (absValue >= 1024) {
+    return `${(absValue / 1024).toFixed(1)} MB/s`;
+  }
+  return `${absValue.toFixed(0)} KB/s`;
+};
+
 export function SystemMonitor({ connectionId, active = true }: SystemMonitorProps) {
   const { t } = useTranslation();
+  const idPrefix = useId();
   const [stats, setStats] = useState<SystemStats>({
     cpu: 0,
     memory: 0,
@@ -752,22 +762,30 @@ export function SystemMonitor({ connectionId, active = true }: SystemMonitorProp
             <CardContent className="p-2 space-y-1">
               <div className="space-y-1">
                 <div className="flex justify-between items-center gap-1">
-                  <span className="text-xs font-medium">{t('systemMonitor.cpu')}</span>
+                  <span id={`${idPrefix}-cpu-label`} className="text-xs font-medium">{t('systemMonitor.cpu')}</span>
                   <span className={`text-xs font-semibold ${getUsageColor(stats.cpu)}`}>
                     {stats.cpu.toFixed(1)}%
                   </span>
                 </div>
-                <Progress value={stats.cpu} className={`h-1.5 ${getProgressColor(stats.cpu)}`} />
+                <Progress
+                  value={stats.cpu}
+                  aria-labelledby={`${idPrefix}-cpu-label`}
+                  className={`h-1.5 ${getProgressColor(stats.cpu)}`}
+                />
               </div>
               
               <div className="space-y-1">
                 <div className="flex justify-between items-center gap-1">
-                  <span className="text-xs font-medium">{t('systemMonitor.memory')}</span>
+                  <span id={`${idPrefix}-memory-label`} className="text-xs font-medium">{t('systemMonitor.memory')}</span>
                   <span className={`text-xs font-semibold ${getUsageColor(stats.memory)} truncate`} title={stats.memoryUsed && stats.memoryTotal ? `${stats.memoryUsed}MB / ${stats.memoryTotal}MB` : ''}>
                     {stats.memory.toFixed(1)}%
                   </span>
                 </div>
-                <Progress value={stats.memory} className={`h-1.5 ${getProgressColor(stats.memory)}`} />
+                <Progress
+                  value={stats.memory}
+                  aria-labelledby={`${idPrefix}-memory-label`}
+                  className={`h-1.5 ${getProgressColor(stats.memory)}`}
+                />
                 {stats.memoryUsed && stats.memoryTotal && (
                   <div className="text-[9px] text-muted-foreground text-right leading-tight">
                     {stats.memoryUsed}MB / {stats.memoryTotal}MB
@@ -779,12 +797,16 @@ export function SystemMonitor({ connectionId, active = true }: SystemMonitorProp
               {stats.swapTotal !== undefined && stats.swapTotal > 0 && (
                 <div className="space-y-1">
                   <div className="flex justify-between items-center gap-1">
-                    <span className="text-xs font-medium">{t('systemMonitor.swap')}</span>
+                    <span id={`${idPrefix}-swap-label`} className="text-xs font-medium">{t('systemMonitor.swap')}</span>
                     <span className={`text-xs font-semibold ${getUsageColor(stats.swap || 0)} truncate`} title={stats.swapUsed !== undefined && stats.swapTotal ? `${stats.swapUsed}MB / ${stats.swapTotal}MB` : ''}>
                       {(stats.swap || 0).toFixed(1)}%
                     </span>
                   </div>
-                  <Progress value={stats.swap || 0} className={`h-1.5 ${getProgressColor(stats.swap || 0)}`} />
+                  <Progress
+                    value={stats.swap || 0}
+                    aria-labelledby={`${idPrefix}-swap-label`}
+                    className={`h-1.5 ${getProgressColor(stats.swap || 0)}`}
+                  />
                   {stats.swapUsed !== undefined && stats.swapTotal && (
                     <div className="text-[9px] text-muted-foreground text-right leading-tight">
                       {stats.swapUsed}MB / {stats.swapTotal}MB
@@ -863,7 +885,11 @@ export function SystemMonitor({ connectionId, active = true }: SystemMonitorProp
                                   {(gpu.utilization ?? 0).toFixed(0)}%
                                 </span>
                               </div>
-                              <Progress value={gpu.utilization ?? 0} className={`h-1 ${getProgressColor(gpu.utilization ?? 0)}`} />
+                              <Progress
+                                value={gpu.utilization ?? 0}
+                                aria-label={t('systemMonitor.gpuIndexUtilization', { index: gpu.index })}
+                                className={`h-1 ${getProgressColor(gpu.utilization ?? 0)}`}
+                              />
                             </div>
                             <div className="space-y-0.5">
                               <div className="flex justify-between text-[9px]">
@@ -872,7 +898,11 @@ export function SystemMonitor({ connectionId, active = true }: SystemMonitorProp
                                   {(gpu.memory_percent ?? 0).toFixed(0)}%
                                 </span>
                               </div>
-                              <Progress value={gpu.memory_percent ?? 0} className={`h-1 ${getProgressColor(gpu.memory_percent ?? 0)}`} />
+                              <Progress
+                                value={gpu.memory_percent ?? 0}
+                                aria-label={t('systemMonitor.gpuIndexVram', { index: gpu.index })}
+                                className={`h-1 ${getProgressColor(gpu.memory_percent ?? 0)}`}
+                              />
                               <div className="text-[8px] text-muted-foreground text-right">
                                 {(gpu.memory_used ?? 0).toLocaleString()} MiB / {(gpu.memory_total ?? 0).toLocaleString()} MiB
                               </div>
@@ -901,11 +931,34 @@ export function SystemMonitor({ connectionId, active = true }: SystemMonitorProp
                     })}
                     
                     {/* Combined Usage History Chart for All GPUs */}
-                    {gpuStats.length > 0 && gpuHistory.size > 0 && (
+                    {gpuStats.length > 0 && gpuHistory.size > 0 && (() => {
+                      const combinedGpuSummary = gpuStats
+                        .map((gpu) => {
+                          const history = gpuHistory.get(gpu.index) || [];
+                          const current = (gpu.utilization ?? 0).toFixed(1);
+                          if (history.length === 0) {
+                            return t('systemMonitor.chartSummaryGpuEntryCurrentOnly', {
+                              index: gpu.index,
+                              current,
+                            });
+                          }
+                          const values = history.map((h) => h.utilization);
+                          return t('systemMonitor.chartSummaryGpuEntry', {
+                            index: gpu.index,
+                            current,
+                            min: Math.min(...values).toFixed(1),
+                            max: Math.max(...values).toFixed(1),
+                          });
+                        })
+                        .join('; ');
+                      return (
                       <div>
-                        <div className="text-[9px] text-muted-foreground mb-1">{t('systemMonitor.combinedUsageHistory')}</div>
-                        <div className="h-24 text-foreground">
-                          <ResponsiveContainer width="100%" height="100%">
+                        <div id={`${idPrefix}-combined-gpu-chart-label`} className="text-[9px] text-muted-foreground mb-1">{t('systemMonitor.combinedUsageHistory')}</div>
+                        <AccessibleChartFrame
+                          className="h-24 text-foreground"
+                          aria-labelledby={`${idPrefix}-combined-gpu-chart-label`}
+                          summary={combinedGpuSummary}
+                        >
                             <LineChart margin={{ top: 5, right: 2, left: 0, bottom: 5 }}>
                               <CartesianGrid strokeDasharray="3 3" className="stroke-border" opacity={0.2} />
                               <XAxis 
@@ -952,8 +1005,7 @@ export function SystemMonitor({ connectionId, active = true }: SystemMonitorProp
                                 );
                               })}
                             </LineChart>
-                          </ResponsiveContainer>
-                        </div>
+                        </AccessibleChartFrame>
                         <div className="flex gap-3 justify-center mt-1 flex-wrap">
                           {gpuStats.map((gpu, idx) => (
                             <div key={gpu.index} className="flex items-center gap-1">
@@ -966,7 +1018,8 @@ export function SystemMonitor({ connectionId, active = true }: SystemMonitorProp
                           ))}
                         </div>
                       </div>
-                    )}
+                      );
+                    })()}
                   </div>
                 ) : (
                   /* Single GPU Detailed View */
@@ -1005,23 +1058,31 @@ export function SystemMonitor({ connectionId, active = true }: SystemMonitorProp
                           {/* GPU Utilization */}
                           <div className="space-y-1">
                             <div className="flex justify-between items-center gap-1">
-                              <span className="text-xs font-medium">{t('systemMonitor.gpuUtilization')}</span>
+                              <span id={`${idPrefix}-gpu-util-label`} className="text-xs font-medium">{t('systemMonitor.gpuUtilization')}</span>
                               <span className={`text-xs font-semibold ${getUsageColor(currentGpu.utilization ?? 0)}`}>
                                 {(currentGpu.utilization ?? 0).toFixed(1)}%
                               </span>
                             </div>
-                            <Progress value={currentGpu.utilization ?? 0} className={`h-1.5 ${getProgressColor(currentGpu.utilization ?? 0)}`} />
+                            <Progress
+                              value={currentGpu.utilization ?? 0}
+                              aria-labelledby={`${idPrefix}-gpu-util-label`}
+                              className={`h-1.5 ${getProgressColor(currentGpu.utilization ?? 0)}`}
+                            />
                           </div>
 
                           {/* VRAM */}
                           <div className="space-y-1">
                             <div className="flex justify-between items-center gap-1">
-                              <span className="text-xs font-medium">{t('systemMonitor.vram')}</span>
+                              <span id={`${idPrefix}-gpu-vram-label`} className="text-xs font-medium">{t('systemMonitor.vram')}</span>
                               <span className={`text-xs font-semibold ${getUsageColor(currentGpu.memory_percent ?? 0)}`}>
                                 {(currentGpu.memory_percent ?? 0).toFixed(1)}%
                               </span>
                             </div>
-                            <Progress value={currentGpu.memory_percent ?? 0} className={`h-1.5 ${getProgressColor(currentGpu.memory_percent ?? 0)}`} />
+                            <Progress
+                              value={currentGpu.memory_percent ?? 0}
+                              aria-labelledby={`${idPrefix}-gpu-vram-label`}
+                              className={`h-1.5 ${getProgressColor(currentGpu.memory_percent ?? 0)}`}
+                            />
                             <div className="text-[9px] text-muted-foreground text-right leading-tight">
                               {currentGpu.memory_used ?? 0} MiB / {currentGpu.memory_total ?? 0} MiB
                             </div>
@@ -1073,13 +1134,28 @@ export function SystemMonitor({ connectionId, active = true }: SystemMonitorProp
                           </div>
 
                           {/* GPU Usage History Chart */}
-                          {gpuHistory.get(currentGpu.index)?.length ? (
+                          {gpuHistory.get(currentGpu.index)?.length ? (() => {
+                            const currentGpuHistory = gpuHistory.get(currentGpu.index) || [];
+                            const utils = currentGpuHistory.map((h) => h.utilization);
+                            const mems = currentGpuHistory.map((h) => h.memory);
+                            const singleGpuUsageSummary = t('systemMonitor.chartSummarySingleGpuUsage', {
+                              gpuCurrent: (currentGpu.utilization ?? utils[utils.length - 1]).toFixed(1),
+                              gpuMin: Math.min(...utils).toFixed(1),
+                              gpuMax: Math.max(...utils).toFixed(1),
+                              vramCurrent: (currentGpu.memory_percent ?? mems[mems.length - 1]).toFixed(1),
+                              vramMin: Math.min(...mems).toFixed(1),
+                              vramMax: Math.max(...mems).toFixed(1),
+                            });
+                            return (
                             <div>
                               <div className="text-[9px] text-muted-foreground mb-1">{t('systemMonitor.usageHistory')}</div>
-                              <div className="h-20 text-foreground">
-                                <ResponsiveContainer width="100%" height="100%">
+                              <AccessibleChartFrame
+                                className="h-20 text-foreground"
+                                aria-label={t('systemMonitor.chartGpuUsageHistory', { index: currentGpu.index })}
+                                summary={singleGpuUsageSummary}
+                              >
                                   <AreaChart 
-                                    data={gpuHistory.get(currentGpu.index) || []}
+                                    data={currentGpuHistory}
                                     margin={{ top: 5, right: 2, left: 0, bottom: 5 }}
                                   >
                                     <defs>
@@ -1140,8 +1216,7 @@ export function SystemMonitor({ connectionId, active = true }: SystemMonitorProp
                                       isAnimationActive={false}
                                     />
                                   </AreaChart>
-                                </ResponsiveContainer>
-                              </div>
+                              </AccessibleChartFrame>
                               <div className="flex gap-3 justify-center mt-1">
                                 <div className="flex items-center gap-1">
                                   <div className="w-2 h-2 rounded-full bg-[#8b5cf6]" />
@@ -1153,16 +1228,32 @@ export function SystemMonitor({ connectionId, active = true }: SystemMonitorProp
                                 </div>
                               </div>
                             </div>
-                          ) : null}
+                            );
+                          })() : null}
 
                           {/* Temperature History Chart */}
-                          {gpuHistory.get(currentGpu.index)?.some(h => h.temperature !== undefined) && (
+                          {(() => {
+                            const currentGpuHistory = gpuHistory.get(currentGpu.index) || [];
+                            const tempPoints = currentGpuHistory
+                              .map((h) => h.temperature)
+                              .filter((temp): temp is number => typeof temp === 'number' && Number.isFinite(temp));
+                            // The backend sends null for an unavailable temperature (Rust Option::None).
+                            if (tempPoints.length === 0) return null;
+                            const gpuTempSummary = t('systemMonitor.chartSummaryGpuTemp', {
+                              current: tempPoints[tempPoints.length - 1].toFixed(0),
+                              min: Math.min(...tempPoints).toFixed(0),
+                              max: Math.max(...tempPoints).toFixed(0),
+                            });
+                            return (
                             <div>
                               <div className="text-[9px] text-muted-foreground mb-1">{t('systemMonitor.temperatureHistory')}</div>
-                              <div className="h-16 text-foreground">
-                                <ResponsiveContainer width="100%" height="100%">
+                              <AccessibleChartFrame
+                                className="h-16 text-foreground"
+                                aria-label={t('systemMonitor.chartGpuTempHistory', { index: currentGpu.index })}
+                                summary={gpuTempSummary}
+                              >
                                   <LineChart 
-                                    data={gpuHistory.get(currentGpu.index) || []}
+                                    data={currentGpuHistory}
                                     margin={{ top: 5, right: 2, left: 0, bottom: 5 }}
                                   >
                                     <CartesianGrid strokeDasharray="3 3" className="stroke-border" opacity={0.2} />
@@ -1200,10 +1291,10 @@ export function SystemMonitor({ connectionId, active = true }: SystemMonitorProp
                                       isAnimationActive={false}
                                     />
                                   </LineChart>
-                                </ResponsiveContainer>
-                              </div>
+                              </AccessibleChartFrame>
                             </div>
-                          )}
+                            );
+                          })()}
                         </>
                       );
                     })()}
@@ -1392,8 +1483,27 @@ export function SystemMonitor({ connectionId, active = true }: SystemMonitorProp
               {/* Usage History Chart */}
               <div>
                 <div className="text-[9px] text-muted-foreground mb-1">{t('systemMonitor.history')}</div>
-                <div className="h-24 text-foreground">
-                  <ResponsiveContainer width="100%" height="100%">
+                <AccessibleChartFrame
+                  className="h-24 text-foreground"
+                  aria-label={t('systemMonitor.chartNetworkHistory')}
+                  summary={
+                    networkHistory.length === 0
+                      ? t('systemMonitor.chartSummaryNetworkCurrentOnly', {
+                          downloadCurrent: networkUsage.downloadFormatted,
+                          uploadCurrent: networkUsage.uploadFormatted,
+                        })
+                      : t('systemMonitor.chartSummaryNetwork', {
+                          downloadCurrent: networkUsage.downloadFormatted,
+                          downloadPeak: formatBandwidthKbps(
+                            Math.max(...networkHistory.map((item) => item.download)),
+                          ),
+                          uploadCurrent: networkUsage.uploadFormatted,
+                          uploadPeak: formatBandwidthKbps(
+                            Math.max(...networkHistory.map((item) => item.upload)),
+                          ),
+                        })
+                  }
+                >
                     <AreaChart 
                       data={networkHistory.map(item => ({
                         ...item,
@@ -1474,8 +1584,7 @@ export function SystemMonitor({ connectionId, active = true }: SystemMonitorProp
                         isAnimationActive={false}
                       />
                     </AreaChart>
-                  </ResponsiveContainer>
-                </div>
+                </AccessibleChartFrame>
               </div>
             </CardContent>
           </Card>
@@ -1485,12 +1594,30 @@ export function SystemMonitor({ connectionId, active = true }: SystemMonitorProp
         <div className="space-y-1">
           <div className="flex items-center gap-1.5">
             <Gauge className="w-3 h-3 shrink-0" />
-            <h3 className="text-xs font-medium truncate">{t('systemMonitor.networkLatency')}</h3>
+            <h3 id={`${idPrefix}-network-latency-label`} className="text-xs font-medium truncate">{t('systemMonitor.networkLatency')}</h3>
           </div>
           <Card>
             <CardContent className="p-2">
-              <div className="h-24 text-foreground">
-                <ResponsiveContainer width="100%" height="100%">
+              <AccessibleChartFrame
+                className="h-24 text-foreground"
+                aria-labelledby={`${idPrefix}-network-latency-label`}
+                summary={
+                  latencyData.length === 0
+                    ? t('systemMonitor.chartSummaryNoData')
+                    : (() => {
+                        const values = latencyData.map((d) => d.latency);
+                        const avg = Math.round(
+                          values.reduce((sum, v) => sum + v, 0) / values.length,
+                        );
+                        return t('systemMonitor.chartSummaryLatency', {
+                          current: values[values.length - 1],
+                          min: Math.min(...values),
+                          max: Math.max(...values),
+                          avg,
+                        });
+                      })()
+                }
+              >
                   <AreaChart data={latencyData} margin={{ top: 5, right: 2, left: -10, bottom: 5 }}>
                     <CartesianGrid strokeDasharray="3 3" className="stroke-border" opacity={0.2} />
                     <defs>
@@ -1538,8 +1665,7 @@ export function SystemMonitor({ connectionId, active = true }: SystemMonitorProp
                       isAnimationActive={false}
                     />
                   </AreaChart>
-                </ResponsiveContainer>
-              </div>
+              </AccessibleChartFrame>
             </CardContent>
           </Card>
         </div>

@@ -351,3 +351,7 @@ export {
   ChartLegendContent,
   ChartStyle,
 };
+export {
+  AccessibleChartFrame,
+  type AccessibleChartFrameProps,
+} from "./accessible-chart-frame";

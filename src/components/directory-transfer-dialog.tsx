@@ -9,7 +9,7 @@
  * 2. Create directory structure in destination
  * 3. Transfer all files one by one with progress
  */
-import React, { useState, useCallback, useRef, useEffect } from "react";
+import React, { useState, useCallback, useRef, useEffect, useId } from "react";
 import { useTranslation } from 'react-i18next';
 import { invoke } from "@tauri-apps/api/core";
 import { toast } from "sonner";
@@ -93,6 +93,7 @@ export function DirectoryTransferDialog({
   onComplete,
 }: DirectoryTransferDialogProps) {
   const { t } = useTranslation();
+  const statusLabelId = useId();
   const [progress, setProgress] = useState<TransferProgress>({
     ...initialProgress,
   });
@@ -110,8 +111,11 @@ export function DirectoryTransferDialog({
       setProgress({ ...initialProgress });
       runTransfer();
     }
-    if (!open) {
+    if (!open && startedRef.current) {
       startedRef.current = false;
+      // The next opening renders before its start effect. Drop the last run's
+      // phase here so its completion/error is not announced again on reopen.
+      setProgress({ ...initialProgress });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
@@ -460,7 +464,7 @@ export function DirectoryTransferDialog({
                   ) : (
                     <Download className="h-4 w-4 text-green-500" />
                   )}
-                  <span className="text-sm">
+                  <span id={statusLabelId} className="text-sm">
                     {progress.currentItem ?? t('directoryTransferDialog.status.preparing')}
                   </span>
                 </>
@@ -500,7 +504,11 @@ export function DirectoryTransferDialog({
           {/* Progress bar */}
           {progress.phase === "transferring" && (
             <div className="space-y-1">
-              <Progress value={progressPercent} className="h-1.5" />
+              <Progress
+                value={progressPercent}
+                aria-labelledby={statusLabelId}
+                className="h-1.5"
+              />
               <div className="flex items-center justify-between text-[10px] text-muted-foreground">
                 <span>
                   {t('directoryTransferDialog.progress.counts', {

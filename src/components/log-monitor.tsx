@@ -255,6 +255,7 @@ export function LogMonitor({
   const [retryNonce, setRetryNonce] = useState(0);
   const announcer = useStatusAnnouncer({ debounceMs: 300 });
   const wasLoadingRef = useRef(false);
+  const emptyReadRef = useRef<{ host: string; source: string } | null>(null);
 
   // ── Source discovery ──
 
@@ -375,7 +376,10 @@ export function LogMonitor({
         path = selectedSource.path;
       }
 
-      if (!isAutoRefresh) setIsLoading(true);
+      if (!isAutoRefresh) {
+        emptyReadRef.current = null;
+        setIsLoading(true);
+      }
 
       try {
         const requestedFor = connectionId;
@@ -392,7 +396,7 @@ export function LogMonitor({
 
         if (currentConnectionRef.current !== requestedFor) return;
 
-        if (result.success && result.output) {
+        if (result.success && typeof result.output === "string") {
           const _prevScrollHeight = scrollRef.current?.scrollHeight ?? 0;
           const wasAtBottom = scrollRef.current
             ? scrollRef.current.scrollHeight -
@@ -401,7 +405,10 @@ export function LogMonitor({
               50
             : true;
 
-          setRawLines(result.output.split("\n"));
+          if (!result.output && !isAutoRefresh) {
+            emptyReadRef.current = { host: requestedFor, source: selectedSourceId };
+          }
+          setRawLines(result.output ? result.output.split("\n") : []);
 
           // Auto-scroll to bottom if locked
           if (scrollLocked || wasAtBottom) {
@@ -515,18 +522,26 @@ export function LogMonitor({
 
   // ── Accessible status announcements ──
 
+  // Hidden tabs remain mounted. A pending filter result belongs to the old view.
+  useEffect(() => () => {
+    announcer.cancelPending();
+    announcer.resetTransitions();
+    wasLoadingRef.current = false;
+  }, [active, connectionId, selectedSourceId, announcer]);
+
   useEffect(() => {
     if (!active) return;
     if (isLoading && !wasLoadingRef.current) {
       announcer.announceTransition("loading", t("logMonitor.loadingLogs"));
     } else if (!isLoading && wasLoadingRef.current) {
       announcer.resetTransitions();
-      if (selectedSourceId && rawLines.length === 0) {
+      if (selectedSourceId && rawLines.length === 0 && emptyReadRef.current?.host === connectionId &&
+          emptyReadRef.current?.source === selectedSourceId) {
         announcer.announcePolite(t("logMonitor.noLogContent"));
       }
     }
     wasLoadingRef.current = isLoading;
-  }, [active, isLoading, selectedSourceId, rawLines.length, announcer, t]);
+  }, [active, connectionId, isLoading, selectedSourceId, rawLines.length, announcer, t]);
 
   const filterSignature = useMemo(() => {
     const levels = Array.from(activeFilters).sort().join(",");

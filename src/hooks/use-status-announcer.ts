@@ -83,7 +83,7 @@ export function useStatusAnnouncer(
 
   const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastTransitionKeyRef = useRef<string | null>(null);
-  const lastMilestoneByKeyRef = useRef<Map<string, number>>(new Map());
+  const lastMilestoneByKeyRef = useRef(new Map<string, { milestone: number; at: number }>());
 
   const cancelPending = useCallback(() => {
     if (debounceTimerRef.current !== null) {
@@ -181,15 +181,14 @@ export function useStatusAnnouncer(
 
       if (reachedMilestone <= 0) return;
 
-      const previousMilestone = lastMilestoneByKeyRef.current.get(key) ?? 0;
-      if (reachedMilestone <= previousMilestone) return;
+      const previous = lastMilestoneByKeyRef.current.get(key);
+      const now = Date.now();
+      if (previous && (reachedMilestone <= previous.milestone || now - previous.at < throttleMs)) return;
 
-      lastMilestoneByKeyRef.current.set(key, reachedMilestone);
-      announceLive(formatMessage(reachedMilestone), {
-        politeness: "polite",
-        throttleKey: key === DEFAULT_PROGRESS_KEY ? undefined : key,
-        throttleMs,
-      });
+      // A suppressed milestone may still be announced on a later update.
+      // Keep throttling local to this operation so reset and concurrent dialogs are independent.
+      lastMilestoneByKeyRef.current.set(key, { milestone: reachedMilestone, at: now });
+      announceLive(formatMessage(reachedMilestone), 'polite');
     },
     [defaultMilestones, defaultThrottleMs],
   );

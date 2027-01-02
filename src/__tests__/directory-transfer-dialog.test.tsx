@@ -214,6 +214,29 @@ describe('DirectoryTransferDialog download', () => {
     expect(onComplete).not.toHaveBeenCalled();
   });
 
+  it('does not replay the last completion when the dialog is reopened', async () => {
+    const { resetAnnouncer } = await import('../lib/live-announcer');
+    resetAnnouncer();
+    const frames: FrameRequestCallback[] = [];
+    const raf = vi.spyOn(window, 'requestAnimationFrame').mockImplementation(cb => { frames.push(cb); return frames.length; });
+    try {
+      mocks.invoke.mockResolvedValueOnce([]).mockResolvedValueOnce(undefined);
+      const dialog = (open: boolean) => <DirectoryTransferDialog open={open} onOpenChange={() => {}}
+        direction="download" connectionId="conn-1" sourcePath="/a/b" destPath="/b" onComplete={() => {}} />;
+      const { rerender } = render(dialog(true));
+      await waitFor(() => expect(mocks.success).toHaveBeenCalledOnce());
+      act(() => { for (const cb of frames.splice(0)) cb(0); });
+      rerender(dialog(false));
+      mocks.invoke.mockImplementationOnce(() => new Promise(() => {}));
+      rerender(dialog(true));
+      act(() => { for (const cb of frames.splice(0)) cb(0); });
+      expect(document.querySelector('[role="status"]')?.textContent).toBe('Enumerating files…');
+    } finally {
+      raf.mockRestore();
+      resetAnnouncer();
+    }
+  });
+
   it('pre-mounts an assertive alert region and announces phases and errors without duplicate assertive speech', async () => {
     const { resetAnnouncer } = await import('../lib/live-announcer');
     resetAnnouncer();

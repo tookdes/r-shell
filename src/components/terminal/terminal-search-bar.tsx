@@ -61,13 +61,19 @@ export function TerminalSearchBar({ searchAddon, visible, focusTrigger, onClose,
     }
   }, [visible, focusTrigger]);
 
-  useEffect(() => {
-    return () => {
-      if (statusRafRef.current !== null) {
-        cancelAnimationFrame(statusRafRef.current);
-      }
-    };
+  const cancelRepeat = useCallback(() => {
+    if (statusRafRef.current !== null) {
+      cancelAnimationFrame(statusRafRef.current);
+      statusRafRef.current = null;
+    }
   }, []);
+  const resetSearchStatus = useCallback(() => {
+    cancelRepeat();
+    setSearchStatus('idle');
+    setLiveMessage('');
+  }, [cancelRepeat]);
+
+  useEffect(() => cancelRepeat, [cancelRepeat]);
 
   const performSearch = useCallback((direction: 'next' | 'previous' = 'next') => {
     if (!query) return;
@@ -89,21 +95,19 @@ export function TerminalSearchBar({ searchAddon, visible, focusTrigger, onClose,
       : t('terminalSearchBar.noMatchFound');
 
     setSearchStatus(nextStatus);
-    if (statusRafRef.current !== null) {
-      cancelAnimationFrame(statusRafRef.current);
-      statusRafRef.current = null;
+    cancelRepeat();
+    if (nextMessage === liveMessage) {
+      // Repeat after a committed empty message. Keep scheduling outside the
+      // state updater, which React may re-run in StrictMode.
+      setLiveMessage('');
+      statusRafRef.current = requestAnimationFrame(() => {
+        statusRafRef.current = null;
+        setLiveMessage(nextMessage);
+      });
+    } else {
+      setLiveMessage(nextMessage);
     }
-    setLiveMessage((prev) => {
-      if (prev === nextMessage) {
-        statusRafRef.current = requestAnimationFrame(() => {
-          statusRafRef.current = null;
-          setLiveMessage(nextMessage);
-        });
-        return '';
-      }
-      return nextMessage;
-    });
-  }, [query, caseSensitive, useRegex, searchAddon, t]);
+  }, [query, caseSensitive, useRegex, searchAddon, t, liveMessage, cancelRepeat]);
 
   const handleSearch = useCallback((e: React.FormEvent) => {
     e.preventDefault();
@@ -135,10 +139,9 @@ export function TerminalSearchBar({ searchAddon, visible, focusTrigger, onClose,
   useEffect(() => {
     if (!visible) {
       setQuery('');
-      setSearchStatus('idle');
-      setLiveMessage('');
+      resetSearchStatus();
     }
-  }, [visible]);
+  }, [visible, resetSearchStatus]);
 
   if (!visible) return null;
 
@@ -159,8 +162,7 @@ export function TerminalSearchBar({ searchAddon, visible, focusTrigger, onClose,
           value={query}
           onChange={(e) => {
             setQuery(e.target.value);
-            setSearchStatus('idle');
-            setLiveMessage('');
+            resetSearchStatus();
           }}
           onKeyDown={handleKeyDown}
           onFocus={(e) => e.target.select()}
@@ -187,7 +189,7 @@ export function TerminalSearchBar({ searchAddon, visible, focusTrigger, onClose,
             variant={caseSensitive ? "default" : "ghost"}
             size="icon"
             className="h-8 w-8"
-            onClick={() => setCaseSensitive(!caseSensitive)}
+            onClick={() => { resetSearchStatus(); setCaseSensitive(!caseSensitive); }}
             aria-label={t('terminalSearchBar.matchCase')}
             aria-pressed={caseSensitive}
             title={t('terminalSearchBar.matchCase')}
@@ -200,7 +202,7 @@ export function TerminalSearchBar({ searchAddon, visible, focusTrigger, onClose,
             variant={useRegex ? "default" : "ghost"}
             size="icon"
             className="h-8 w-8"
-            onClick={() => setUseRegex(!useRegex)}
+            onClick={() => { resetSearchStatus(); setUseRegex(!useRegex); }}
             aria-label={t('terminalSearchBar.useRegex')}
             aria-pressed={useRegex}
             title={t('terminalSearchBar.useRegex')}

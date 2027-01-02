@@ -40,10 +40,6 @@ vi.mock('../components/ui/alert-dialog', () => ({
   AlertDialogFooter: ({ children }: { children: React.ReactNode }) => <>{children}</>,
 }));
 
-vi.mock('../components/ui/progress', () => ({
-  Progress: ({ value }: { value: number }) => <div data-testid="progress" data-value={value} />,
-}));
-
 vi.mock('../components/ui/button', () => ({
   Button: ({ children, onClick, disabled, ...rest }: React.ButtonHTMLAttributes<HTMLButtonElement> & { children: React.ReactNode }) => (
     <button onClick={onClick} disabled={disabled} {...rest}>{children}</button>
@@ -353,6 +349,44 @@ describe('UpdateChecker', () => {
       // After download completes, should show "Restart now"
       await waitFor(() => expect(screen.getByText('Restart now')).toBeTruthy());
       expect(screen.getByText('Update ready to install')).toBeTruthy();
+    });
+
+    it('exposes accessible name and numeric value on download progress bar', async () => {
+      mockCheck.mockResolvedValue(makeUpdate('5.0.0'));
+
+      let emitEvent!: (e: any) => void;
+      let finishDownload!: () => void;
+      mockDownload.mockImplementation(
+        (onEvent: (e: any) => void) =>
+          new Promise<void>((resolve) => {
+            emitEvent = onEvent;
+            finishDownload = resolve;
+          }),
+      );
+
+      render(<UpdateChecker />);
+      await waitFor(() => expect(screen.getByRole('dialog')).toBeTruthy());
+
+      await act(async () => {
+        screen.getByText('Download update').click();
+      });
+
+      await act(async () => {
+        emitEvent({ event: 'Started', data: { contentLength: 1000 } });
+        emitEvent({ event: 'Progress', data: { chunkLength: 420 } });
+      });
+
+      const progressBar = screen.getByRole('progressbar', { name: 'Downloading update...' });
+      expect(progressBar.getAttribute('aria-valuenow')).toBe('42');
+      expect(progressBar.getAttribute('aria-valuemin')).toBe('0');
+      expect(progressBar.getAttribute('aria-valuemax')).toBe('100');
+
+      await act(async () => {
+        emitEvent({ event: 'Finished' });
+        finishDownload();
+      });
+
+      await waitFor(() => expect(screen.getByText('Restart now')).toBeTruthy());
     });
 
     it('shows error toast when download fails', async () => {

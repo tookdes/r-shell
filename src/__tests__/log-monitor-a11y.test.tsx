@@ -100,6 +100,34 @@ describe('LogMonitor status announcements', () => {
     expect(document.querySelector('[role="status"]')?.textContent).toBe('Showing 1 of 3 lines');
   });
 
+  it.each([true, false])('announces an empty log only when the read succeeded (%s)', async (ok) => {
+    let finish: ((value: object) => void) | undefined;
+    invokeMock.mockImplementation((command: string) => command === 'read_log'
+      ? new Promise((resolve) => { finish = resolve; })
+      : Promise.resolve({ success: true, sources: [] }));
+    render(<LogMonitor active connectionId="conn-1" externalLogPath="/var/log/test.log" externalLogPathKey={1} />);
+    await act(async () => { await Promise.resolve(); });
+    expect(finish).toBeDefined();
+    await act(async () => { finish?.(ok ? { success: true, output: '' } : { success: false, error: 'denied' }); });
+    expect(document.querySelector('[role="status"]')?.textContent).toBe(ok ? 'No log content' : 'Loading logs…');
+  });
+
+  it('does not announce an old filter after leaving the log panel', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    invokeMock.mockImplementation(async (command: string) => command === 'read_log'
+      ? { success: true, output: 'first line\nsecond line' }
+      : { success: true, sources: [] });
+    const panel = (active: boolean) => <LogMonitor active={active} connectionId="conn-1"
+      externalLogPath="/var/log/app.log" externalLogPathKey={1} />;
+    const { rerender } = render(panel(true));
+    await act(async () => { await Promise.resolve(); });
+    fireEvent.change(screen.getByRole('textbox', { name: 'Search logs' }), { target: { value: 'first' } });
+    rerender(panel(false));
+    const previous = document.querySelector('[role="status"]')?.textContent;
+    act(() => { vi.advanceTimersByTime(350); });
+    expect(document.querySelector('[role="status"]')?.textContent).toBe(previous);
+  });
+
   it('does not spam announcements during autoRefresh background ticks', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] });
 

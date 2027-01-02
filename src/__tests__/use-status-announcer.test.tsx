@@ -83,6 +83,23 @@ describe('useStatusAnnouncer', () => {
     expect(document.querySelector('[role="status"]')?.textContent).toBe('Comparing again');
   });
 
+  it('scopes progress throttles to the job and retries a suppressed milestone on the next update', () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(0);
+    const { result } = renderHook(() => useStatusAnnouncer({ throttleMs: 1000 }));
+    const call = (n: number) => act(() => result.current.announceProgress(n, (m) => `${m}%`));
+    call(25);
+    vi.setSystemTime(100);
+    call(50);
+    expect(document.querySelector('[role="status"]')?.textContent).toBe('25%');
+    vi.setSystemTime(1100);
+    call(55);
+    expect(document.querySelector('[role="status"]')?.textContent).toBe('50%');
+    act(() => result.current.resetProgress());
+    call(25);
+    expect(document.querySelector('[role="status"]')?.textContent).toBe('25%');
+  });
+
   it('throttles progress updates to configured milestones and respects throttleMs', () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] });
     vi.setSystemTime(new Date('2026-01-01T00:00:00Z'));
