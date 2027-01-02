@@ -104,7 +104,7 @@ interface GpuStats {
   memory_used: number;      // MiB
   memory_total: number;     // MiB
   memory_percent: number;
-  temperature?: number;     // Celsius
+  temperature?: number | null;     // Celsius
   power_draw?: number;      // Watts
   power_limit?: number;     // Watts
   fan_speed?: number;       // %
@@ -123,7 +123,7 @@ interface GpuHistoryData {
   time: string;
   utilization: number;
   memory: number;
-  temperature?: number;
+  temperature?: number | null;
   timestamp: number;
 }
 
@@ -1228,19 +1228,18 @@ export function SystemMonitor({ connectionId, active = true }: SystemMonitorProp
                           })() : null}
 
                           {/* Temperature History Chart */}
-                          {gpuHistory.get(currentGpu.index)?.some(h => h.temperature !== undefined) && (() => {
+                          {(() => {
                             const currentGpuHistory = gpuHistory.get(currentGpu.index) || [];
                             const tempPoints = currentGpuHistory
                               .map((h) => h.temperature)
-                              .filter((temp): temp is number => temp !== undefined);
-                            const gpuTempSummary =
-                              tempPoints.length === 0
-                                ? t('systemMonitor.chartSummaryNoData')
-                                : t('systemMonitor.chartSummaryGpuTemp', {
-                                    current: (currentGpu.temperature ?? tempPoints[tempPoints.length - 1]).toFixed(0),
-                                    min: Math.min(...tempPoints).toFixed(0),
-                                    max: Math.max(...tempPoints).toFixed(0),
-                                  });
+                              .filter((temp): temp is number => typeof temp === 'number' && Number.isFinite(temp));
+                            // The backend sends null for an unavailable temperature (Rust Option::None).
+                            if (tempPoints.length === 0) return null;
+                            const gpuTempSummary = t('systemMonitor.chartSummaryGpuTemp', {
+                              current: tempPoints[tempPoints.length - 1].toFixed(0),
+                              min: Math.min(...tempPoints).toFixed(0),
+                              max: Math.max(...tempPoints).toFixed(0),
+                            });
                             return (
                             <div>
                               <div className="text-[9px] text-muted-foreground mb-1">{t('systemMonitor.temperatureHistory')}</div>

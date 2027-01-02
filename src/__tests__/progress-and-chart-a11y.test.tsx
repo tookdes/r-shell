@@ -102,6 +102,14 @@ describe('Progress primitive accessibility', () => {
     expect(bar.getAttribute('data-state')).toBe('loading');
   });
 
+  it('uses the same finite maximum for the visible and accessible progress', () => {
+    render(<Progress value={50} max={Infinity} aria-label="CPU" />);
+    const bar = screen.getByRole('progressbar', { name: 'CPU' });
+    expect(bar.getAttribute('aria-valuemax')).toBe('100');
+    expect(bar.getAttribute('aria-valuetext')).toBe('50%');
+    expect((bar.querySelector('[data-slot="progress-indicator"]') as HTMLElement).style.transform).toBe('translateX(-50%)');
+  });
+
   it('supports aria-labelledby, complete state, indeterminate state, and clamping', () => {
     const { rerender } = render(
       <>
@@ -210,7 +218,7 @@ describe('SystemMonitor progress bars and charts accessibility', () => {
     window.requestIdleCallback = originalRequestIdleCallback;
   });
 
-  it('exposes accessible names and values for CPU, Memory, Swap, single-GPU bars, and all single-GPU/network charts', async () => {
+  it.each([68, null])('exposes bars and available charts for GPU temperature %s', async (temperature) => {
     mocks.invoke.mockImplementation(async (cmd: string) => {
       if (cmd === 'get_system_stats') {
         return {
@@ -244,7 +252,7 @@ describe('SystemMonitor progress bars and charts accessibility', () => {
               memory_used: 12000,
               memory_total: 24000,
               memory_percent: 50,
-              temperature: 68,
+              temperature,
               power_draw: 220,
               power_limit: 450,
             },
@@ -280,17 +288,17 @@ describe('SystemMonitor progress bars and charts accessibility', () => {
     // Single-GPU usage history, temperature history, network usage history, and network latency charts
     await waitFor(() => {
       expect(screen.getByRole('img', { name: 'GPU 0 usage history' })).toBeTruthy();
-      expect(screen.getByRole('img', { name: 'GPU 0 temperature history' })).toBeTruthy();
+      if (temperature !== null) expect(screen.getByRole('img', { name: 'GPU 0 temperature history' })).toBeTruthy();
       expect(screen.getByRole('img', { name: 'Network usage history' })).toBeTruthy();
       expect(screen.getByRole('img', { name: 'Network Latency' })).toBeTruthy();
     });
 
     const gpuUsageChart = screen.getByRole('img', { name: 'GPU 0 usage history' });
-    const gpuTempChart = screen.getByRole('img', { name: 'GPU 0 temperature history' });
+    const gpuTempChart = screen.queryByRole('img', { name: 'GPU 0 temperature history' });
     const networkChart = screen.getByRole('img', { name: 'Network usage history' });
     const latencyChart = screen.getByRole('img', { name: 'Network Latency' });
 
-    for (const chart of [gpuUsageChart, gpuTempChart, networkChart, latencyChart]) {
+    for (const chart of [gpuUsageChart, ...(gpuTempChart ? [gpuTempChart] : []), networkChart, latencyChart]) {
       expect(chart.getAttribute('aria-live')).toBeNull();
       const canvas = chart.querySelector('[data-slot="accessible-chart-canvas"]');
       expect(canvas?.getAttribute('aria-hidden')).toBe('true');
@@ -300,7 +308,11 @@ describe('SystemMonitor progress bars and charts accessibility', () => {
     }
 
     expect(document.getElementById(gpuUsageChart.getAttribute('aria-describedby')!)?.textContent).toContain('64.0%');
-    expect(document.getElementById(gpuTempChart.getAttribute('aria-describedby')!)?.textContent).toContain('68°C');
+    if (temperature === null) {
+      expect(gpuTempChart).toBeNull();
+    } else {
+      expect(document.getElementById(gpuTempChart!.getAttribute('aria-describedby')!)?.textContent).toContain('68°C');
+    }
     expect(document.getElementById(latencyChart.getAttribute('aria-describedby')!)?.textContent).toContain('24 ms');
   });
 
