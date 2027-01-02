@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { check, type DownloadEvent, type Update } from '@tauri-apps/plugin-updater';
 import { relaunch } from '@tauri-apps/plugin-process';
@@ -54,6 +54,7 @@ const getUpdateProxy = () => {
 
 export function UpdateChecker({ checkSignal }: UpdateCheckerProps) {
   const { t } = useTranslation();
+  const downloadProgressLabelId = useId();
   const [status, setStatus] = useState<UpdateStatus>('idle');
   const [updateInfo, setUpdateInfo] = useState<Update | null>(null);
   const [progress, setProgress] = useState(0);
@@ -272,10 +273,10 @@ export function UpdateChecker({ checkSignal }: UpdateCheckerProps) {
           {status === 'downloading' && (
             <div className="space-y-2">
               <div className="flex items-center justify-between text-xs text-muted-foreground">
-                <span>{t('updateChecker.downloading')}</span>
+                <span id={downloadProgressLabelId}>{t('updateChecker.downloading')}</span>
                 <span>{progress}%</span>
               </div>
-              <Progress value={progress} />
+              <Progress value={progress} aria-labelledby={downloadProgressLabelId} />
             </div>
           )}
           {status === 'error' && error && (

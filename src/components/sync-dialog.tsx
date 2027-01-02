@@ -6,7 +6,7 @@
  *
  * Flow: Configure → Compare → Review → Sync
  */
-import React, { useState, useCallback, useRef } from "react";
+import React, { useState, useCallback, useRef, useId } from "react";
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
 import { invoke } from "@tauri-apps/api/core";
@@ -132,6 +132,7 @@ export function SyncDialog({
   onSyncComplete,
 }: SyncDialogProps) {
   const { t } = useTranslation();
+  const progressLabelId = useId();
   // Config
   const [config, setConfig] = useState<SyncConfig>({ ...DEFAULT_SYNC_CONFIG });
   const [excludeInput, setExcludeInput] = useState(
@@ -786,7 +787,7 @@ export function SyncDialog({
         {isBusy && (
           <div className="space-y-1 shrink-0">
             <div className="flex items-center justify-between text-xs text-muted-foreground">
-              <span>
+              <span id={progressLabelId}>
                 {progress.phase === "comparing"
                   ? t('syncDialog.comparing')
                   : t('syncDialog.syncingItem', { item: progress.currentItem ?? "" })}
@@ -795,7 +796,11 @@ export function SyncDialog({
                 {progress.processedItems}/{progress.totalItems}
               </span>
             </div>
-            <Progress value={progressPercent} className="h-1.5" />
+            <Progress
+              value={progressPercent}
+              aria-labelledby={progressLabelId}
+              className="h-1.5"
+            />
           </div>
         )}
 
