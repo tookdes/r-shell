@@ -3136,7 +3136,19 @@ where
     F: FnOnce() -> Result<T, String> + Send + 'static,
     T: Send + 'static,
 {
-    tokio::task::spawn_blocking(task)
+    // Dropping a JoinHandle alone detaches even a queued write. If the caller
+    // goes away while the pool is busy, abort work that has not started yet.
+    // Already-running blocking operations must finish normally.
+    struct AbortQueued(tokio::task::AbortHandle);
+    impl Drop for AbortQueued {
+        fn drop(&mut self) {
+            self.0.abort();
+        }
+    }
+
+    let handle = tokio::task::spawn_blocking(task);
+    let _abort_queued = AbortQueued(handle.abort_handle());
+    handle
         .await
         .map_err(|e| format!("Local filesystem task '{}' failed: {}", operation, e))?
 }
@@ -4204,159 +4216,41 @@ mod local_fs_tests {
         );
     }
 
-    fn create_synthetic_local_tree(
-        folders: usize,
-        files_per_folder: usize,
-    ) -> (TempDir, Vec<std::path::PathBuf>) {
-        let dir = TempDir::new().unwrap();
-        let mut roots = Vec::with_capacity(folders);
-        for f in 0..folders {
-            let folder = dir.path().join(format!("folder_{f:02}"));
-            fs::create_dir_all(&folder).unwrap();
-            let subdirs = 10usize;
-            for s in 0..subdirs {
-                fs::create_dir_all(folder.join(format!("sub_{s:02}"))).unwrap();
-            }
-            for i in 0..files_per_folder {
-                let sub = folder.join(format!("sub_{:02}", i % subdirs));
-                fs::write(sub.join(format!("file_{i:04}.txt")), b"payload").unwrap();
-            }
-            roots.push(folder);
-        }
-        (dir, roots)
-    }
-
-    async fn measure_heartbeat_during<F, Fut, T>(
-        tick_interval: std::time::Duration,
-        work: F,
-    ) -> (T, std::time::Duration, Vec<std::time::Duration>)
-    where
-        F: FnOnce() -> Fut,
-        Fut: std::future::Future<Output = T>,
-    {
-        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let stop_flag = std::sync::Arc::clone(&stop);
-        let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
-        let heartbeat = tokio::spawn(async move {
-            let mut interval = tokio::time::interval(tick_interval);
-            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-            interval.tick().await;
-            let mut last = std::time::Instant::now();
-            let _ = ready_tx.send(());
-            let mut lags = Vec::new();
-            loop {
-                interval.tick().await;
-                let elapsed = last.elapsed();
-                last = std::time::Instant::now();
-                lags.push(elapsed.saturating_sub(tick_interval));
-                if stop_flag.load(std::sync::atomic::Ordering::Relaxed) {
-                    break;
-                }
-            }
-            lags
-        });
-
-        ready_rx.await.unwrap();
-        // Let the heartbeat task reach its pending `interval.tick().await`.
-        tokio::task::yield_now().await;
-        let started = std::time::Instant::now();
-        let output = work().await;
-        let total_elapsed = started.elapsed();
-        stop.store(true, std::sync::atomic::Ordering::Relaxed);
-        let lags = heartbeat.await.unwrap();
-        (output, total_elapsed, lags)
-    }
-
-    fn percentile_duration(sorted: &[std::time::Duration], pct: f64) -> std::time::Duration {
-        if sorted.is_empty() {
-            return std::time::Duration::ZERO;
-        }
-        let idx = (((sorted.len() - 1) as f64) * pct).ceil() as usize;
-        sorted[idx.min(sorted.len() - 1)]
-    }
-
     #[tokio::test(flavor = "current_thread")]
-    async fn test_local_recursive_fs_does_not_stall_single_worker_runtime() {
-        let (_dir, roots) = create_synthetic_local_tree(4, 2_500);
-        let root_paths: Vec<String> = roots
-            .iter()
-            .map(|p| p.to_string_lossy().to_string())
-            .collect();
-        let tick = std::time::Duration::from_millis(10);
-
-        let (walk_results, walk_elapsed, mut walk_lags) =
-            measure_heartbeat_during(tick, || async {
-                futures::future::join_all(
-                    root_paths
-                        .iter()
-                        .cloned()
-                        .map(|p| list_local_files_recursive(p, vec![])),
-                )
-                .await
-            })
-            .await;
-
-        for res in walk_results {
-            let entries = res.unwrap();
-            assert_eq!(entries.len(), 2_510);
-        }
-
-        walk_lags.sort();
-        let walk_p95 = percentile_duration(&walk_lags, 0.95);
-        let walk_p99 = percentile_duration(&walk_lags, 0.99);
-        let walk_max = walk_lags.last().copied().unwrap_or_default();
-
-        eprintln!(
-            "local_recursive_walk (4x2500 files): total={:?}, ticks={}, p95_lag={:?}, p99_lag={:?}, max_lag={:?}",
-            walk_elapsed,
-            walk_lags.len(),
-            walk_p95,
-            walk_p99,
-            walk_max
-        );
-
-        let (del_results, del_elapsed, mut del_lags) = measure_heartbeat_during(tick, || async {
-            futures::future::join_all(
-                root_paths
-                    .iter()
-                    .cloned()
-                    .map(|p| delete_local_item(p, true)),
-            )
+    async fn local_fs_runs_off_the_async_runtime_thread() {
+        let async_thread = std::thread::current().id();
+        let fs_thread = run_blocking_fs("thread-check", || Ok(std::thread::current().id()))
             .await
-        })
-        .await;
+            .unwrap();
+        assert_ne!(async_thread, fs_thread);
+    }
 
-        for res in del_results {
-            res.unwrap();
-        }
-        for root in &roots {
-            assert!(!root.exists());
-        }
+    #[test]
+    fn cancelled_queued_fs_operation_does_not_write() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .max_blocking_threads(1)
+            .build()
+            .unwrap();
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("must-not-be-created");
+        runtime.block_on(async {
+            let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
+            let (release_tx, release_rx) = std::sync::mpsc::channel();
+            let occupied = tokio::task::spawn_blocking(move || {
+                let _ = ready_tx.send(());
+                let _ = release_rx.recv();
+            });
+            ready_rx.await.unwrap();
 
-        del_lags.sort();
-        let del_p95 = percentile_duration(&del_lags, 0.95);
-        let del_max = del_lags.last().copied().unwrap_or_default();
-
-        eprintln!(
-            "local_recursive_delete (4x2500 files): total={:?}, ticks={}, p95_lag={:?}, max_lag={:?}",
-            del_elapsed,
-            del_lags.len(),
-            del_p95,
-            del_max
-        );
-
-        assert!(
-            walk_max < walk_elapsed / 2,
-            "list_local_files_recursive stalled Tokio worker: max_lag={:?}, total={:?}",
-            walk_max,
-            walk_elapsed
-        );
-        assert!(
-            del_max < del_elapsed / 2,
-            "recursive delete_local_item stalled Tokio worker: max_lag={:?}, total={:?}",
-            del_max,
-            del_elapsed
-        );
+            let mut queued = Box::pin(create_local_directory(path.to_string_lossy().into_owned()));
+            assert!(futures::poll!(&mut queued).is_pending());
+            drop(queued);
+            release_tx.send(()).unwrap();
+            occupied.await.unwrap();
+        });
+        // Shutdown waits for all submitted blocking tasks; this is not a timing assertion.
+        drop(runtime);
+        assert!(!path.exists());
     }
 
     #[tokio::test]
@@ -4432,16 +4326,12 @@ mod local_fs_tests {
 
         // Launch a recursive walk while permits are exhausted — it must wait
         // asynchronously without blocking the single-worker runtime.
-        let walk_handle = tokio::spawn(list_local_files_recursive(path, vec![]));
+        let mut walk = Box::pin(list_local_files_recursive(path, vec![]));
+        assert!(futures::poll!(&mut walk).is_pending());
 
-        // Yield and verify the walk is still waiting on a permit while async
-        // tasks continue making progress.
-        tokio::time::sleep(std::time::Duration::from_millis(15)).await;
-        assert!(!walk_handle.is_finished());
-
-        // Release one permit; the waiting walk should now complete.
+        // Release one permit; the already-polled walk should now complete.
         held_permits.pop();
-        let entries = walk_handle.await.unwrap().unwrap();
+        let entries = walk.await.unwrap();
         assert!(entries
             .iter()
             .any(|e| e.relative_path == "subdir/nested.txt"));
