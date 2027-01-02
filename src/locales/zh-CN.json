@@ -40,6 +40,9 @@
   },
   "app": {
     "title": "R-Shell",
+    "documentTitleDefault": "R-Shell - SSH 客户端",
+    "documentTitleWithContext": "{{name}} - {{appName}}",
+    "untitledFile": "未命名",
     "description": "基于 Tauri 构建的现代 SSH/SFTP/FTP 客户端",
     "connectionsRestored": "连接已恢复",
     "connectionsRestoredDesc": "{{restoredCount}} 个连接已恢复，{{failedCount}} 个失败",
